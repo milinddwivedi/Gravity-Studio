@@ -11,7 +11,14 @@ const {
   isDestructivePermission,
   selectAutoAgent
 } = require('../electron/orchestrator.cjs');
-const { OpencodeBridge, isRawToolCallJsonText, isBrokenAgentReplyText } = require('../electron/opencodeBridge.cjs');
+const {
+  OpencodeBridge,
+  isRawToolCallJsonText,
+  isBrokenAgentReplyText,
+  isAbortedError,
+  getCooldownForError
+} = require('../electron/opencodeBridge.cjs');
+const ollamaManager = require('../electron/ollamaManager.cjs');
 const verifier = require('../electron/verifier.cjs');
 const integrations = require('../electron/integrations.cjs');
 const terminal = require('../electron/terminal.cjs');
@@ -367,6 +374,69 @@ async function main() {
     })
   );
 
+  tests.push(
+    await runCase('T-10', 'Abort Stop Guard, 429 Cooldown, Smart Auto-Skills & Local Model Catalog', async () => {
+      if (!isAbortedError({ type: 'aborted', message: 'Step interrupted' })) {
+        throw new Error('Expected aborted error object to match isAbortedError');
+      }
+      if (isAbortedError({ type: 'other', message: 'Network timeout' })) {
+        throw new Error('Did not expect non-abort error to match isAbortedError');
+      }
+
+      const cd429 = getCooldownForError({ type: 'provider.free-limit', status: 429, retryAfterMs: 3600000 });
+      if (cd429 < 900000) {
+        throw new Error(`Expected >= 15m cooldown for 429 limit, got ${cd429}`);
+      }
+
+      // Abort must stop immediately without cascading to model #2 or marking unhealthy
+      const abortBridge = new OpencodeBridge({ cwd: appRoot });
+      let sendCount = 0;
+      abortBridge.getMessages = async () => [];
+      abortBridge.getPermissions = async () => [];
+      abortBridge.interruptSession = async () => ({ ok: true });
+      abortBridge.sendPrompt = async () => {
+        sendCount++;
+        return { ok: true };
+      };
+      abortBridge.waitForTurnCompletion = async () => ({
+        messages: [],
+        assistant: null,
+        hasOutput: false,
+        error: { type: 'aborted', message: 'Step interrupted' }
+      });
+
+      const abortRes = await abortBridge.sendPromptAndWait({
+        sessionID: 's-abort',
+        text: 'test',
+        model: 'opencode/deepseek-v4.1-flash-free',
+        autoFailover: true
+      });
+      if (!abortRes.aborted || sendCount !== 1 || abortBridge.isModelCoolingDown('opencode/deepseek-v4.1-flash-free')) {
+        throw new Error(`Abort guard failed: sendCount=${sendCount}, aborted=${abortRes.aborted}`);
+      }
+
+      // Generic UI/chat prompt must NOT false-trigger external plugin skills like chat-sdk or is-agentic
+      const falseMatches = store.matchAutoSkills(
+        'Fix the chat area button and agent error messages and update design style',
+        appRoot,
+        2
+      );
+      if (falseMatches.some((s) => s.slug === 'chat-sdk' || s.slug === 'is-agentic')) {
+        throw new Error(`False auto-skills attached: ${falseMatches.map((s) => s.slug).join(',')}`);
+      }
+
+      const cat = await ollamaManager.getLocalModelCatalog();
+      if (!cat || !Array.isArray(cat.catalog) || cat.catalog.length < 5) {
+        throw new Error('Expected 5 recommended local Ollama models in catalog');
+      }
+      if (!cat.catalog.some((m) => m.tag === 'qwen3:8b') || !cat.catalog.some((m) => m.tag === 'qwen3-coder:30b')) {
+        throw new Error('Missing qwen3:8b or qwen3-coder:30b in local model catalog');
+      }
+
+      return `abortStop=1attempt, cd429=${Math.round(cd429 / 60000)}m, falseSkills=0, localCatalog=${cat.catalog.length}(ram=${cat.totalRamGb}GB)`;
+    })
+  );
+
   if (isQuick) {
     tests.push({
       id: 'T-05',
@@ -554,7 +624,10 @@ async function main() {
         if (!e2e.dedupeAndQueue?.pass) {
           throw new Error(`dedupeAndQueue failed: ${JSON.stringify(e2e.dedupeAndQueue)}`);
         }
-        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, cmdPalette=ok, terminalDrawer=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
+        if (!e2e.hoverAndFriendlyError?.pass) {
+          throw new Error(`hoverAndFriendlyError failed: ${JSON.stringify(e2e.hoverAndFriendlyError)}`);
+        }
+        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
       })
     );
   }

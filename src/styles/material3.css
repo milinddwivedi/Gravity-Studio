@@ -647,3 +647,15 @@ button.m3-card:hover {
   color: var(--md-sys-color-primary);
   font-weight: 600;
 }
+
+.ag-hover-reveal-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.ag-hover-reveal-target:hover .ag-hover-reveal-actions,
+.ag-hover-reveal-target:focus-within .ag-hover-reveal-actions {
+  opacity: 1;
+  pointer-events: auto;
+}

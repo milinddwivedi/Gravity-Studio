@@ -191,12 +191,12 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
         )}
       </div>
 
-      {/* Ground-Truth Verification Gate Card */}
+      {/* Ground-Truth Auto-Check Card */}
       <div className="m3-card" style={{ padding: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13 }}>
             <ShieldCheck size={15} color={verification?.ok === false ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-tertiary)'} />
-            Verification Gate
+            Auto-Check (Build &amp; Tests)
           </div>
           <button
             className="m3-btn m3-btn-tonal"
@@ -205,8 +205,11 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
             onClick={onRunVerificationNow}
           >
             <Play size={11} />
-            {verifyingNow ? 'Running...' : 'Verify Now'}
+            {verifyingNow ? 'Running...' : 'Check Now'}
           </button>
+        </div>
+        <div style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 6 }}>
+          Automatically checks that your code compiles and passes tests with zero errors after edits.
         </div>
 
         {verification ? (

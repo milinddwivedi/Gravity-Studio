@@ -108,7 +108,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   }
 
   useEffect(() => {
-    setUrlInput(activeTab.url || '');
+    if (urlInputRef.current !== document.activeElement) {
+      setUrlInput(activeTab.url || '');
+    }
   }, [activeTab.id, activeTab.url]);
 
   const updateTabMeta = (tabId: string, patch: Partial<BrowserTab>) => {

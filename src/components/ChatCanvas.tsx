@@ -134,6 +134,10 @@ interface ChatCanvasProps {
   onEditQueued?: (id: string) => void;
   onSendQueuedNow?: (id: string) => void;
   onRetryWithCloud?: (promptText: string) => void;
+  loadingSession?: boolean;
+  onOpenLocalModels?: () => void;
+  onOpenSettings?: () => void;
+  onSwitchToLocalModel?: () => void;
 }
 
 function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: string; toolName?: string } {
@@ -188,7 +192,66 @@ function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: str
   return { isBroken: false };
 }
 
-type RenderMessage = SessionMessage & { _collapsedRetries?: number };
+type RenderMessage = SessionMessage & {
+  _collapsedRetries?: number;
+  _groupedErrors?: SessionMessage[];
+};
+
+function isErrorOnlyAssistant(m: SessionMessage): boolean {
+  const parts = Array.isArray(m.content) ? m.content : [];
+  const hasTool = parts.some((p) => p.type === 'tool');
+  const textJoined = parts
+    .filter((p) => p.type === 'text' && p.text)
+    .map((p) => String(p.text || '').trim())
+    .join('\n')
+    .trim();
+  if (hasTool) return false;
+  if (m.error || m.metadata?.error) {
+    return textJoined.length === 0 || /^Error:/i.test(textJoined);
+  }
+  return /^Error:\s*\{/i.test(textJoined);
+}
+
+function summarizeFriendlyErrors(errs: SessionMessage[]) {
+  const joined = errs
+    .map((e) => JSON.stringify(e.error || e.metadata?.error || ''))
+    .join(' ');
+  if (/provider\.free-limit|FreeUsageLimitError|429/i.test(joined)) {
+    return {
+      kind: 'rate_limit' as const,
+      title: 'Free cloud models reached their temporary hourly limit',
+      desc: 'Your free cloud models need a cooldown break. Switch to an offline model on your PC, download a bigger 8B / 14B / 30B local model, or add a free Gemini / OpenRouter key.'
+    };
+  }
+  if (/"type"\s*:\s*"aborted"|step interrupted|cancelled/i.test(joined)) {
+    return {
+      kind: 'aborted' as const,
+      title: 'Generation stopped',
+      desc: 'This run was stopped before it finished. You can retry or send a new instruction below.'
+    };
+  }
+  if (/model is unavailable|provider\.invalid-request|400|503/i.test(joined)) {
+    return {
+      kind: 'unavailable' as const,
+      title: 'That free cloud model is temporarily offline',
+      desc: 'The upstream server is busy right now. Try again, switch to a local PC model, or add an API key.'
+    };
+  }
+  return {
+    kind: 'error' as const,
+    title: 'Could not get a response from AI',
+    desc: 'The model timed out or returned an error. Retry, use a local PC model, or check your connection.'
+  };
+}
+
+function formatConciseErrorLine(m: SessionMessage): string {
+  const modelName = m.model ? `${m.model.providerID}/${m.model.id}` : 'model';
+  const raw = m.error || m.metadata?.error;
+  if (!raw) return `${modelName}: unknown error`;
+  if (typeof raw === 'string') return `${modelName}: ${raw.slice(0, 140)}`;
+  const msg = raw.message || raw.type || JSON.stringify(raw);
+  return `${modelName}: ${String(msg).slice(0, 140)}`;
+}
 
 function collapseVisibleMessages(raw: SessionMessage[]): RenderMessage[] {
   const result: RenderMessage[] = [];
@@ -214,9 +277,20 @@ function collapseVisibleMessages(raw: SessionMessage[]): RenderMessage[] {
     const hasReason = parts.some((p) => p.type === 'reasoning' && p.text && p.text.trim());
     const hasTool = parts.some((p) => p.type === 'tool');
     const hasText = parts.some((p) => p.type === 'text' && p.text && p.text.trim());
-    if (!hasReason && !hasTool && !hasText && !m.error) {
+    if (!hasReason && !hasTool && !hasText && !m.error && !m.metadata?.error) {
       continue;
     }
+
+    if (isErrorOnlyAssistant(m)) {
+      const prev = result[result.length - 1];
+      if (prev && prev.type === 'assistant' && prev._groupedErrors) {
+        prev._groupedErrors.push(m);
+      } else {
+        result.push({ ...m, _groupedErrors: [m] });
+      }
+      continue;
+    }
+
     result.push({ ...m });
   }
   return result;
@@ -352,7 +426,11 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   onRemoveQueued,
   onEditQueued,
   onSendQueuedNow,
-  onRetryWithCloud
+  onRetryWithCloud,
+  loadingSession = false,
+  onOpenLocalModels,
+  onOpenSettings,
+  onSwitchToLocalModel
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -368,7 +446,6 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [expandedReason, setExpandedReason] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [hoveredMsgId, setHoveredMsgId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [planFeedback, setPlanFeedback] = useState('');
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
@@ -376,6 +453,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [busySeconds, setBusySeconds] = useState(0);
   const [composerDragOver, setComposerDragOver] = useState(false);
+  const [orchDetailsOpen, setOrchDetailsOpen] = useState(false);
+  const [expandedSkipped, setExpandedSkipped] = useState<Record<string, boolean>>({});
+  const [expandedErrorTech, setExpandedErrorTech] = useState<Record<string, boolean>>({});
   const userScrolledUpRef = useRef(false);
 
   // Voice Dictation State
@@ -968,60 +1048,22 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         </div>
       )}
 
-      {/* Live Orchestration Focus Strip */}
-      {isBusy &&
-        orchestration &&
-        orchestration.stage !== 'done' &&
-        orchestration.stage !== 'cancelled' &&
-        orchestration.stage !== 'error' && (
+      {/* Background Session / Project Loading Indicator */}
+      {loadingSession && (
         <div
           style={{
-            padding: '8px 16px',
+            padding: '6px 16px',
             background: 'var(--md-sys-color-surface-container-low)',
             borderBottom: '1px solid var(--md-sys-color-outline-variant)',
+            fontSize: 12,
+            color: 'var(--md-sys-color-on-surface-variant)',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            flexWrap: 'wrap'
+            gap: 8
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-            <Loader2 size={14} className="pulse-dot" color="var(--md-sys-color-primary)" />
-            <span style={{ fontWeight: 600 }}>{orchestration.focusText}</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {orchestration.steps.map((s) => (
-              <span
-                key={s.id}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  fontSize: 11,
-                  padding: '2px 8px',
-                  borderRadius: 9999,
-                  background:
-                    s.status === 'in_progress'
-                      ? 'var(--md-sys-color-primary-container)'
-                      : 'var(--md-sys-color-surface-container)',
-                  color:
-                    s.status === 'in_progress'
-                      ? 'var(--md-sys-color-on-primary-container)'
-                      : 'var(--md-sys-color-on-surface-variant)'
-                }}
-              >
-                {s.status === 'done' ? (
-                  <CheckCircle2 size={11} color="var(--md-sys-color-tertiary)" />
-                ) : s.status === 'in_progress' ? (
-                  <Loader2 size={11} className="pulse-dot" />
-                ) : (
-                  <Circle size={11} />
-                )}
-                {s.title}
-              </span>
-            ))}
-          </div>
+          <Loader2 size={13} className="pulse-dot" color="var(--md-sys-color-primary)" />
+          <span>Loading conversation history...</span>
         </div>
       )}
 
@@ -1153,12 +1195,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             </div>
           </div>
         ) : (
-          visibleMessages.map((msg) => {
-            const isHovered = hoveredMsgId === msg.id;
-
+          visibleMessages.map((msg, msgIdx) => {
             if (msg.type === 'user') {
               const display = msg.metadata?.displayPrompt || msg.text || '';
-              const activeSk = msg.metadata?.activeSkills || [];
               const isSearchHit =
                 chatSearchQuery.trim() &&
                 display.toLowerCase().includes(chatSearchQuery.toLowerCase());
@@ -1166,8 +1205,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 <div
                   key={msg.id}
                   data-testid="chat-user-message"
-                  onMouseEnter={() => setHoveredMsgId(msg.id)}
-                  onMouseLeave={() => setHoveredMsgId(null)}
+                  className="ag-hover-reveal-target"
                   style={{ alignSelf: 'flex-end', maxWidth: '76%', position: 'relative' }}
                 >
                   <div
@@ -1203,47 +1241,190 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         Auto-retried {msg._collapsedRetries}x on model failover (duplicates collapsed)
                       </div>
                     )}
-                    {activeSk.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
-                        {activeSk.map((sk) => (
-                          <span
-                            key={sk.slug}
-                            style={{
-                              fontSize: 10.5,
-                              padding: '2px 7px',
-                              borderRadius: 9999,
-                              background: 'var(--md-sys-color-surface-container-lowest)',
-                              color: 'var(--md-sys-color-on-surface)'
-                            }}
-                          >
-                            {sk.autoMatched ? 'Auto Skill: ' : 'Skill: '}
-                            {sk.name}
-                          </span>
+                  </div>
+
+                  <div
+                    data-testid="user-hover-actions"
+                    className="ag-hover-reveal-actions"
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'flex-end',
+                      alignItems: 'center',
+                      gap: 4,
+                      marginTop: 4,
+                      height: 26
+                    }}
+                  >
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => copyMessageText(msg.id, display)}
+                    >
+                      <Copy size={11} /> {copiedMsgId === msg.id ? 'Copied' : 'Copy'}
+                    </button>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => {
+                        onChangeDraft(display);
+                        textareaRef.current?.focus();
+                      }}
+                    >
+                      <Pencil size={11} /> Edit &amp; Resend
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+
+            if (msg._groupedErrors && msg._groupedErrors.length > 0) {
+              const errs = msg._groupedErrors;
+              let hasSuccessLaterInTurn = false;
+              for (let j = msgIdx + 1; j < visibleMessages.length; j++) {
+                const later = visibleMessages[j];
+                if (later.type === 'user') break;
+                if (later.type === 'assistant' && !later._groupedErrors?.length) {
+                  hasSuccessLaterInTurn = true;
+                  break;
+                }
+              }
+
+              if (hasSuccessLaterInTurn) {
+                const openSkip = Boolean(expandedSkipped[msg.id]);
+                return (
+                  <div key={msg.id} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <button
+                      className="m3-chip"
+                      style={{ alignSelf: 'flex-start', height: 25, fontSize: 11, borderRadius: 9999 }}
+                      onClick={() => setExpandedSkipped((p) => ({ ...p, [msg.id]: !p[msg.id] }))}
+                    >
+                      {openSkip ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      Skipped {errs.length} unavailable model attempt{errs.length > 1 ? 's' : ''}
+                    </button>
+                    {openSkip && (
+                      <div
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: 10,
+                          background: 'var(--md-sys-color-surface-container)',
+                          fontSize: 11.5,
+                          fontFamily: 'var(--md-font-mono)',
+                          color: 'var(--md-sys-color-on-surface-variant)'
+                        }}
+                      >
+                        {errs.map((er, k) => (
+                          <div key={k} style={{ marginBottom: k < errs.length - 1 ? 3 : 0 }}>
+                            {formatConciseErrorLine(er)}
+                          </div>
                         ))}
                       </div>
                     )}
                   </div>
+                );
+              }
 
-                  {isHovered && (
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4, marginTop: 4 }}>
+              const summary = summarizeFriendlyErrors(errs);
+              const techOpen = Boolean(expandedErrorTech[msg.id]);
+              return (
+                <div
+                  key={msg.id}
+                  data-testid="friendly-error-card"
+                  className="m3-card"
+                  style={{
+                    padding: '13px 16px',
+                    borderRadius: 14,
+                    background:
+                      summary.kind === 'aborted'
+                        ? 'var(--md-sys-color-surface-container)'
+                        : 'var(--md-sys-color-error-container)',
+                    color:
+                      summary.kind === 'aborted'
+                        ? 'var(--md-sys-color-on-surface)'
+                        : 'var(--md-sys-color-on-error-container)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8
+                  }}
+                >
+                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>{summary.title}</div>
+                  <div style={{ fontSize: 12.5, opacity: 0.9, lineHeight: 1.5 }}>{summary.desc}</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {summary.kind !== 'aborted' && onSwitchToLocalModel && (
                       <button
-                        className="m3-chip"
-                        style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                        onClick={() => copyMessageText(msg.id, display)}
-                      >
-                        <Copy size={11} /> {copiedMsgId === msg.id ? 'Copied' : 'Copy'}
-                      </button>
-                      <button
-                        className="m3-chip"
-                        style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                        className="m3-btn m3-btn-filled"
+                        style={{ height: 29, fontSize: 11.5, padding: '0 12px' }}
                         onClick={() => {
-                          onChangeDraft(display);
-                          textareaRef.current?.focus();
+                          onSwitchToLocalModel();
+                          const lastUser = [...visibleMessages]
+                            .slice(0, msgIdx)
+                            .reverse()
+                            .find((u) => u.type === 'user');
+                          if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '');
                         }}
                       >
-                        <Pencil size={11} /> Edit &amp; Resend
+                        Use Local PC Model
                       </button>
-                    </div>
+                    )}
+                    {summary.kind !== 'aborted' && onOpenLocalModels && (
+                      <button
+                        className="m3-btn m3-btn-tonal"
+                        style={{ height: 29, fontSize: 11.5, padding: '0 12px' }}
+                        onClick={onOpenLocalModels}
+                      >
+                        <Download size={12} /> Download Bigger Local Model
+                      </button>
+                    )}
+                    {summary.kind !== 'aborted' && onOpenSettings && (
+                      <button
+                        className="m3-chip"
+                        style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                        onClick={onOpenSettings}
+                      >
+                        Connect Free API Key
+                      </button>
+                    )}
+                    <button
+                      className="m3-chip"
+                      style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                      disabled={isBusy}
+                      onClick={() => {
+                        const lastUser = [...visibleMessages]
+                          .slice(0, msgIdx)
+                          .reverse()
+                          .find((u) => u.type === 'user');
+                        if (lastUser) {
+                          const p = lastUser.metadata?.displayPrompt || lastUser.text || '';
+                          (onRetryWithCloud || onSend)(p);
+                        }
+                      }}
+                    >
+                      <RotateCcw size={11} /> Retry
+                    </button>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 26, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => setExpandedErrorTech((p) => ({ ...p, [msg.id]: !p[msg.id] }))}
+                    >
+                      {techOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                      Technical details ({errs.length})
+                    </button>
+                  </div>
+                  {techOpen && (
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'rgba(0,0,0,0.08)',
+                        fontSize: 11,
+                        fontFamily: 'var(--md-font-mono)',
+                        whiteSpace: 'pre-wrap',
+                        maxHeight: 150,
+                        overflowY: 'auto'
+                      }}
+                    >
+                      {errs.map(formatConciseErrorLine).join('\n')}
+                    </pre>
                   )}
                 </div>
               );
@@ -1259,9 +1440,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             return (
               <div
                 key={msg.id}
-                onMouseEnter={() => setHoveredMsgId(msg.id)}
-                onMouseLeave={() => setHoveredMsgId(null)}
-                className="ag-assistant-turn"
+                className="ag-assistant-turn ag-hover-reveal-target"
               >
                 <div
                   style={{
@@ -1518,149 +1697,191 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   );
                 })()}
 
-                {isHovered && combinedText && (
-                  <div style={{ display: 'flex', gap: 4, marginTop: 8 }}>
-                    <button
-                      className="m3-chip"
-                      style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
-                      onClick={() => copyMessageText(msg.id, combinedText)}
-                    >
-                      <Copy size={11} /> {copiedMsgId === msg.id ? 'Copied' : 'Copy'}
-                    </button>
-                    <button
-                      className="m3-chip"
-                      style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
-                      onClick={() => quoteMessageText(combinedText)}
-                    >
-                      <Quote size={11} /> Quote
-                    </button>
-                    {'speechSynthesis' in window && (
-                      <button
-                        className="m3-chip"
-                        style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
-                        onClick={() => {
-                          window.speechSynthesis.cancel();
-                          const u = new SpeechSynthesisUtterance(combinedText.slice(0, 700));
-                          u.lang = voiceLanguage;
-                          window.speechSynthesis.speak(u);
-                        }}
-                      >
-                        <Volume2 size={11} /> Read
-                      </button>
-                    )}
-                    {onForkFromMessage && (
-                      <button
-                        className="m3-chip"
-                        style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
-                        onClick={() => onForkFromMessage(combinedText)}
-                      >
-                        <GitFork size={11} /> Fork
-                      </button>
-                    )}
+                <div
+                  className={combinedText ? 'ag-hover-reveal-actions' : undefined}
+                  style={{
+                    display: 'flex',
+                    gap: 4,
+                    marginTop: 6,
+                    height: 26,
+                    alignItems: 'center',
+                    opacity: combinedText ? undefined : 0,
+                    pointerEvents: combinedText ? undefined : 'none'
+                  }}
+                >
+                  <button
+                    className="m3-chip"
+                    style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
+                    onClick={() => copyMessageText(msg.id, combinedText)}
+                  >
+                    <Copy size={11} /> {copiedMsgId === msg.id ? 'Copied' : 'Copy'}
+                  </button>
+                  <button
+                    className="m3-chip"
+                    style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
+                    onClick={() => quoteMessageText(combinedText)}
+                  >
+                    <Quote size={11} /> Quote
+                  </button>
+                  {'speechSynthesis' in window && (
                     <button
                       className="m3-chip"
                       style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
                       onClick={() => {
-                        const lastUser = [...visibleMessages].reverse().find((m) => m.type === 'user');
-                        if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '');
+                        window.speechSynthesis.cancel();
+                        const u = new SpeechSynthesisUtterance(combinedText.slice(0, 700));
+                        u.lang = voiceLanguage;
+                        window.speechSynthesis.speak(u);
                       }}
                     >
-                      <RotateCcw size={11} /> Retry
+                      <Volume2 size={11} /> Read
                     </button>
-                  </div>
-                )}
+                  )}
+                  {onForkFromMessage && (
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
+                      onClick={() => onForkFromMessage(combinedText)}
+                    >
+                      <GitFork size={11} /> Fork
+                    </button>
+                  )}
+                  <button
+                    className="m3-chip"
+                    style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
+                    onClick={() => {
+                      const lastUser = [...visibleMessages].reverse().find((m) => m.type === 'user');
+                      if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '');
+                    }}
+                  >
+                    <RotateCcw size={11} /> Retry
+                  </button>
+                </div>
               </div>
             );
           })
         )}
 
-        {/* Live In-Chat Agent & Orchestration Activity Card */}
+        {/* Live Antigravity-Style Collapsible Progress Block */}
         {isBusy && (
           <div
             className="m3-card"
             data-testid="live-orchestration-card"
             style={{
-              padding: '12px 15px',
+              padding: '10px 14px',
               background: 'var(--md-sys-color-surface-container-low)',
               borderRadius: 14,
               display: 'flex',
               flexDirection: 'column',
-              gap: 8
+              gap: 8,
+              minWidth: 0,
+              overflow: 'hidden'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-                <Loader2 size={14} className="pulse-dot" color="var(--md-sys-color-primary)" />
-                <strong>{orchestration?.focusText || 'Starting AI team...'}</strong>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, minWidth: 0 }}>
+              <button
+                onClick={() => setOrchDetailsOpen((v) => !v)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  fontSize: 12.5,
+                  minWidth: 0,
+                  flex: 1,
+                  background: 'transparent',
+                  border: 'none',
+                  padding: 0,
+                  cursor: 'pointer',
+                  color: 'inherit',
+                  textAlign: 'left'
+                }}
+              >
+                <Loader2 size={14} className="pulse-dot" color="var(--md-sys-color-primary)" style={{ flexShrink: 0 }} />
+                <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {orchestration?.focusText || 'Working on your request...'}
+                </span>
+                {orchestration?.autoRoutedAgent && (
+                  <span style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', flexShrink: 0 }}>
+                    · {orchestration.autoRoutedAgent.name}
+                  </span>
+                )}
+              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <span style={{ fontSize: 11.5, fontFamily: 'var(--md-font-mono)', color: 'var(--md-sys-color-on-surface-variant)' }}>
+                  {Math.floor(busySeconds / 60)}:{String(busySeconds % 60).padStart(2, '0')}
+                </span>
+                {(orchestration?.steps?.length || 0) > 0 && (
+                  <button
+                    className="m3-chip"
+                    style={{ height: 22, fontSize: 10.5, padding: '0 8px', borderRadius: 9999 }}
+                    onClick={() => setOrchDetailsOpen((v) => !v)}
+                  >
+                    {orchDetailsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                    Steps
+                  </button>
+                )}
               </div>
-              <span style={{ fontSize: 11.5, fontFamily: 'var(--md-font-mono)', color: 'var(--md-sys-color-on-surface-variant)' }}>
-                {Math.floor(busySeconds / 60)}:{String(busySeconds % 60).padStart(2, '0')}
-              </span>
             </div>
 
-            {orchestration?.autoRoutedAgent && (
-              <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                Auto-routed to <strong>{orchestration.autoRoutedAgent.name}</strong> ({orchestration.autoRoutedAgent.reason})
-              </div>
-            )}
+            {orchDetailsOpen && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px solid var(--md-sys-color-outline-variant)' }}>
+                {orchestration?.steps && orchestration.steps.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {orchestration.steps.map((s) => (
+                      <div
+                        key={s.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          fontSize: 11.5,
+                          color:
+                            s.status === 'in_progress'
+                              ? 'var(--md-sys-color-primary)'
+                              : 'var(--md-sys-color-on-surface-variant)'
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          {s.status === 'done' ? (
+                            <CheckCircle2 size={12} color="var(--md-sys-color-tertiary)" />
+                          ) : s.status === 'in_progress' ? (
+                            <Loader2 size={12} className="pulse-dot" />
+                          ) : (
+                            <Circle size={12} />
+                          )}
+                          <span>{s.title}</span>
+                        </span>
+                        <span style={{ fontSize: 10.5, opacity: 0.75 }}>{s.model.split('/').pop()}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
-            {orchestration?.steps && orchestration.steps.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {orchestration.steps.map((s) => (
-                  <span
-                    key={s.id}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      fontSize: 11,
-                      padding: '2px 9px',
-                      borderRadius: 9999,
-                      background:
-                        s.status === 'in_progress'
-                          ? 'var(--md-sys-color-primary-container)'
-                          : 'var(--md-sys-color-surface-container)',
-                      color:
-                        s.status === 'in_progress'
-                          ? 'var(--md-sys-color-on-primary-container)'
-                          : 'var(--md-sys-color-on-surface-variant)'
-                    }}
-                  >
-                    {s.status === 'done' ? (
-                      <CheckCircle2 size={11} color="var(--md-sys-color-tertiary)" />
-                    ) : s.status === 'in_progress' ? (
-                      <Loader2 size={11} className="pulse-dot" />
-                    ) : (
-                      <Circle size={11} />
-                    )}
-                    {s.title}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {sideAgents.filter((sa) => sa.status === 'running').length > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)' }}>Parallel agents:</span>
-                {sideAgents
-                  .filter((sa) => sa.status === 'running')
-                  .map((sa) => (
-                    <button
-                      key={sa.id}
-                      className="m3-chip"
-                      style={{ height: 22, fontSize: 10.5, padding: '0 8px', borderRadius: 9999 }}
-                      onClick={onOpenTeamPanel}
-                    >
-                      <Loader2 size={10} className="pulse-dot" /> {sa.agentName}
-                    </button>
-                  ))}
+                {sideAgents.filter((sa) => sa.status === 'running').length > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)' }}>Helpers running:</span>
+                    {sideAgents
+                      .filter((sa) => sa.status === 'running')
+                      .map((sa) => (
+                        <button
+                          key={sa.id}
+                          className="m3-chip"
+                          style={{ height: 22, fontSize: 10.5, padding: '0 8px', borderRadius: 9999 }}
+                          onClick={onOpenTeamPanel}
+                        >
+                          <Loader2 size={10} className="pulse-dot" /> {sa.agentName}
+                        </button>
+                      ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
 
-        {/* Verification Gate Result Card */}
-        {verification && visibleMessages.length > 0 && (
+        {/* Auto-Check Result Card (only shown when actual build/test checks exist) */}
+        {verification && verification.checks.length > 0 && visibleMessages.length > 0 && (
           <div
             className="m3-card"
             style={{
@@ -1681,12 +1902,12 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <ShieldCheck size={16} />
-              <strong>Verification Gate:</strong>
+              <strong>Auto-Check (Build &amp; Tests):</strong>
               <span>{verification.summary}</span>
             </div>
             {verification.gitDiff?.isGit && (
               <span style={{ fontSize: 11.5 }}>
-                {verification.gitDiff.changedFiles.length} file(s) in Git diff
+                {verification.gitDiff.changedFiles.length} file(s) changed
               </span>
             )}
           </div>

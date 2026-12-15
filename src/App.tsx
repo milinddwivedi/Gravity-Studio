@@ -14,7 +14,7 @@ import { CommandPaletteModal, type PaletteAction } from './components/CommandPal
 import { CustomizePanel } from './components/CustomizePanel';
 import { FilesPanel } from './components/FilesPanel';
 import { LeftDrawer } from './components/LeftDrawer';
-import { ModelPickerModal } from './components/ModelPickerModal';
+import { ModelPickerModal, type PullProgressInfo } from './components/ModelPickerModal';
 import { NavRail } from './components/NavRail';
 import { NotepadPanel } from './components/NotepadPanel';
 import { ParityDashboardView } from './components/ParityDashboardView';
@@ -71,6 +71,7 @@ declare global {
       openTerminal?: (open: boolean) => void;
       verifyOptimisticMessage?: (text: string) => { pass: boolean; visibleCount: number };
       verifyDedupeAndQueue?: () => { ok: boolean };
+      verifyHoverAndErrorCollapse?: () => { ok: boolean };
     };
   }
 }
@@ -161,6 +162,9 @@ export default function App() {
   const [terminalLastExit, setTerminalLastExit] = useState<{ exitCode: number; durationMs: number } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<Array<{ id: string; text: string }>>([]);
+  const [loadingSession, setLoadingSession] = useState(false);
+  const [modelPickerInitialTab, setModelPickerInitialTab] = useState<'all' | 'favorites' | 'free' | 'offline'>('all');
+  const [ollamaPullProgress, setOllamaPullProgress] = useState<Record<string, PullProgressInfo>>({});
   const [gitInfo, setGitInfo] = useState<{ isGit: boolean; branch: string; dirtyCount: number }>({
     isGit: false,
     branch: '',
@@ -399,6 +403,25 @@ export default function App() {
           setRightTab('plan');
         } else if (evt.type === 'artifact-created' && evt.artifact) {
           setArtifacts((prev) => [evt.artifact, ...prev.filter((a) => a.id !== evt.artifact.id)]);
+        } else if (evt.type === 'ollama-pull-progress' && evt.tag) {
+          setOllamaPullProgress((prev) => ({
+            ...prev,
+            [evt.tag]: {
+              tag: evt.tag,
+              status: evt.status || 'Downloading...',
+              percent: Number(evt.percent || 0),
+              completed: evt.completed,
+              total: evt.total,
+              done: Boolean(evt.done),
+              error: evt.error
+            }
+          }));
+          if (evt.done && !evt.error) {
+            notify(`${evt.tag} installed and ready in Gravity Studio!`, 'success');
+            refreshEngineData(activeProjectRef.current?.path);
+          } else if (evt.error) {
+            notify(`Download paused (${evt.tag}): ${evt.error}`, 'error');
+          }
         } else if (evt.type === 'failover-notice') {
           if (evt.isChildSession) return;
           if (evt.sessionID && evt.sessionID !== activeSessionIdRef.current) return;
@@ -432,6 +455,7 @@ export default function App() {
       skipSessionLoadRef.current = null;
       return;
     }
+    setLoadingSession(true);
     window.gravityAPI
       .getMessages(activeSessionId)
       .then((msgs: SessionMessage[]) => {
@@ -439,7 +463,8 @@ export default function App() {
         lastMsgSigRef.current = msgSignature(merged);
         setMessages(merged);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setLoadingSession(false));
   }, [activeSessionId, mergeWithOptimistic]);
 
   // Keyboard shortcuts (bound once using ref so typing never tears down/re-attaches listeners)
@@ -568,6 +593,39 @@ export default function App() {
         setMessages(sample);
         setIsBusy(true);
         setQueuedMessages([{ id: 'q-audit-1', text: 'Now also verify database cleanup' }]);
+        return { ok: true };
+      },
+      verifyHoverAndErrorCollapse: () => {
+        const sid = 'audit-errors-' + Date.now();
+        skipSessionLoadRef.current = sid;
+        setActiveSessionId(sid);
+        const prompt = 'Fix bugs in my project cleanly';
+        const sample: SessionMessage[] = [
+          {
+            id: 'err-u-1',
+            type: 'user',
+            text: prompt,
+            metadata: { displayPrompt: prompt }
+          },
+          ...['deepseek-v4.1-flash-free', 'mimo-v2.6-flash-free', 'big-pickle', 'flint-v1.1-free', 'hy4-flash-free'].map(
+            (m, i) => ({
+              id: `err-a-${i}`,
+              type: 'assistant' as const,
+              model: { providerID: 'opencode', id: m },
+              time: { created: Date.now(), completed: Date.now() },
+              content: [],
+              error: {
+                type: 'provider.free-limit',
+                message: 'Free usage limit reached. Subscribe to keep going.',
+                status: 429
+              }
+            })
+          )
+        ];
+        lastMsgSigRef.current = msgSignature(sample);
+        setMessages(sample);
+        setIsBusy(false);
+        setQueuedMessages([]);
         return { ok: true };
       }
     };
@@ -1449,7 +1507,29 @@ export default function App() {
               onToggleFailover={() =>
                 updateSettings({ autoFailover: !(studioState?.settings.autoFailover ?? true) })
               }
-              onOpenModelPicker={() => setModelPickerOpen(true)}
+              onOpenModelPicker={() => {
+                setModelPickerInitialTab('all');
+                setModelPickerOpen(true);
+              }}
+              loadingSession={loadingSession}
+              onOpenLocalModels={() => {
+                setModelPickerInitialTab('offline');
+                setModelPickerOpen(true);
+              }}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onSwitchToLocalModel={() => {
+                const localPick =
+                  models.find((m) => m.key === 'ollama/qwen3-coder:30b') ||
+                  models.find((m) => m.key === 'ollama/qwen3:14b') ||
+                  models.find((m) => m.key === 'ollama/qwen2.5-coder:14b') ||
+                  models.find((m) => m.key === 'ollama/qwen3:8b') ||
+                  models.find((m) => m.key === 'ollama/qwen2.5-coder:7b') ||
+                  models.find((m) => m.isOffline);
+                if (localPick) {
+                  setSelectedModelKey(localPick.key);
+                  notify(`Switched to local PC model: ${localPick.name}`, 'success');
+                }
+              }}
               messages={messages}
               permissions={permissions}
               onReplyPermission={handleReplyPermission}
@@ -1718,6 +1798,9 @@ export default function App() {
         }
         favoriteModelKeys={studioState?.settings.favoriteModelKeys || []}
         onToggleFavoriteModel={handleToggleFavoriteModel}
+        initialFilter={modelPickerInitialTab}
+        pullProgress={ollamaPullProgress}
+        onModelsUpdated={() => refreshEngineData(activeProject?.path)}
       />
 
       <SettingsModal

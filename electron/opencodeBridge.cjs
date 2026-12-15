@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+const { syncOllamaModelsToOpenCodeConfig } = require('./ollamaManager.cjs');
 
 const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
@@ -113,11 +114,12 @@ class OpencodeBridge {
     this.authHeader = 'Basic ' + Buffer.from(`opencode:${this.password}`).toString('base64');
 
     const cliPath = resolveOpencodeCli();
+    await syncOllamaModelsToOpenCodeConfig().catch(() => {});
     const env = {
       ...process.env,
       OPENCODE_PASSWORD: this.password,
       OLLAMA_MODELS: process.env.OLLAMA_MODELS || 'M:\\OllamaModels',
-      OLLAMA_CONTEXT_LENGTH: process.env.OLLAMA_CONTEXT_LENGTH || '8192'
+      OLLAMA_CONTEXT_LENGTH: process.env.OLLAMA_CONTEXT_LENGTH || '32768'
     };
 
     this.proc = spawn(cliPath, ['serve', '--port', String(this.port)], {
@@ -436,17 +438,47 @@ class OpencodeBridge {
         bestFor: 'Free cloud experimental backup',
         rank: 12
       },
-      'ollama/qwen2.5-coder:3b': {
-        name: 'Offline Coding - Qwen 2.5 Coder 3B (Fast)',
+      'ollama/qwen3-coder:30b': {
+        name: 'Offline Pro Agent - Qwen 3 Coder 30B (MoE)',
+        badge: 'Offline 32 GB RAM · Unlimited',
+        bestFor: 'Pro 30B MoE coding agent (3.3B active) with full local tool calling',
+        rank: 55
+      },
+      'ollama/qwen3:14b': {
+        name: 'Offline Deep Reasoning - Qwen 3 14B',
+        badge: 'Offline 32 GB RAM · Unlimited',
+        bestFor: 'High-accuracy local 14B reasoning & planning across 32 GB RAM',
+        rank: 56
+      },
+      'ollama/qwen2.5-coder:14b': {
+        name: 'Offline Big Coder - Qwen 2.5 Coder 14B',
+        badge: 'Offline 32 GB RAM · Unlimited',
+        bestFor: 'Strong 14B local coder for multi-file debugging & edits',
+        rank: 57
+      },
+      'ollama/qwen3:8b': {
+        name: 'Offline Everyday Agent - Qwen 3 8B',
+        badge: 'Offline 32 GB RAM · Recommended',
+        bestFor: 'Balanced local tool calling + file editing at smooth speed',
+        rank: 58
+      },
+      'ollama/qwen2.5-coder:7b': {
+        name: 'Offline Fast Coder - Qwen 2.5 Coder 7B',
         badge: 'Offline GPU · Unlimited',
-        bestFor: '100% offline coding with zero limits on your GTX 1650',
-        rank: 60
+        bestFor: 'Fast 7B local coder for offline edits & bug fixes',
+        rank: 59
+      },
+      'ollama/qwen2.5-coder:3b': {
+        name: 'Offline Coding - Qwen 2.5 Coder 3B (Tiny)',
+        badge: 'Offline GPU · Unlimited',
+        bestFor: 'Tiny 3B fallback — download Qwen 3 8B / 30B in Models for strong edits',
+        rank: 62
       },
       'ollama/qwen3:1.7b': {
         name: 'Offline Thinking & Tools - Qwen 3 1.7B',
         badge: 'Offline GPU · Unlimited',
-        bestFor: 'Offline step-by-step thinking & planning without internet',
-        rank: 61
+        bestFor: 'Lightweight offline planning without internet',
+        rank: 63
       },
       'openrouter/openrouter/free': {
         name: 'OpenRouter Auto Free Router',
@@ -761,7 +793,8 @@ class OpencodeBridge {
     autoFailover = true,
     timeoutMs = 90000,
     isChildSession = false,
-    emitSessionUpdates = !isChildSession
+    emitSessionUpdates = !isChildSession,
+    isCancelled = null
   }) {
     const currentModel = parseModelRef(model);
     const candidates = [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];
@@ -776,7 +809,40 @@ class OpencodeBridge {
             { providerID: 'google', id: 'gemini-3-flash-preview', label: 'Google Gemini 3 Flash (AI Studio)' }
           ]
         : [];
-      for (const item of [...googleBackups, ...DEFAULT_FAILOVER_CHAIN]) {
+
+      // Discover any bigger local Ollama models installed (prefer 30B/14B/8B/7B over tiny 3B)
+      let dynamicLocalBackups = [];
+      try {
+        const res = await fetch('http://127.0.0.1:11434/api/tags', {
+          signal: AbortSignal.timeout(1000)
+        });
+        if (res.ok) {
+          const json = await res.json();
+          const prefOrder = [
+            'qwen3-coder:30b',
+            'qwen3:14b',
+            'qwen2.5-coder:14b',
+            'qwen3:8b',
+            'qwen2.5-coder:7b',
+            'qwen2.5-coder:3b'
+          ];
+          const installed = (json.models || []).map((m) => String(m.name || '').trim()).filter(Boolean);
+          installed.sort((a, b) => {
+            const ia = prefOrder.indexOf(a);
+            const ib = prefOrder.indexOf(b);
+            return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+          });
+          dynamicLocalBackups = installed.map((tag) => ({
+            providerID: 'ollama',
+            id: tag,
+            label: `Offline PC (${tag})`
+          }));
+        }
+      } catch {}
+
+      const cloudChain = DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID !== 'ollama');
+      const fallbackOllama = DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID === 'ollama');
+      for (const item of [...googleBackups, ...cloudChain, ...dynamicLocalBackups, ...fallbackOllama]) {
         if (candidates.some((c) => c.providerID === item.providerID && c.id === item.id)) continue;
         candidates.push(item);
       }
@@ -797,6 +863,9 @@ class OpencodeBridge {
     const turnGroupId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let lastError = null;
     for (let i = 0; i < orderedCandidates.length; i++) {
+      if (typeof isCancelled === 'function' && isCancelled()) {
+        return { ok: false, aborted: true, error: 'Stopped by user', messages: [] };
+      }
       const candidate = orderedCandidates[i];
       const candidateKey = `${candidate.providerID}/${candidate.id}`;
       try {
@@ -814,8 +883,8 @@ class OpencodeBridge {
           });
         }
         const effectiveText =
-          candidate.providerID === 'ollama' && String(text || '').length > 5500
-            ? `${String(text).slice(0, 1200)}\n\n...[condensed for local context]...\n\n${String(text).slice(-3800)}`
+          candidate.providerID === 'ollama' && String(text || '').length > 16000
+            ? `${String(text).slice(0, 4500)}\n\n...[condensed for local 32K context]...\n\n${String(text).slice(-10500)}`
             : text;
         await this.sendPrompt({
           sessionID,
@@ -833,6 +902,15 @@ class OpencodeBridge {
         const result = await this.waitForTurnCompletion(sessionID, existingIds, timeoutMs, {
           emitSessionUpdates
         });
+        if (isAbortedError(result.error) || (typeof isCancelled === 'function' && isCancelled())) {
+          return {
+            ok: false,
+            aborted: true,
+            error: 'Stopped by user',
+            messages: result.messages,
+            model: candidate
+          };
+        }
         const hasToolParts = Boolean(
           result.assistant &&
             Array.isArray(result.assistant.content) &&
@@ -841,7 +919,8 @@ class OpencodeBridge {
         const brokenAgentReply =
           !hasToolParts && isBrokenAgentReplyText(extractAssistantText(result.assistant));
         if (result.error || !result.hasOutput || brokenAgentReply) {
-          this.markModelUnhealthy(candidateKey, 90000);
+          const errForCooldown = result.error || (brokenAgentReply ? 'broken_agent_reply' : 'empty_response');
+          this.markModelUnhealthy(candidateKey, getCooldownForError(errForCooldown));
           lastError = new Error(
             brokenAgentReply
               ? 'Model returned unexecuted tool JSON or chatbot refusal without tool execution'
@@ -869,7 +948,10 @@ class OpencodeBridge {
           failedOverFrom: i > 0 ? `${currentModel.providerID}/${currentModel.id}` : null
         };
       } catch (err) {
-        this.markModelUnhealthy(candidateKey, 90000);
+        if (isAbortedError(err) || (typeof isCancelled === 'function' && isCancelled())) {
+          return { ok: false, aborted: true, error: 'Stopped by user', messages: [], model: candidate };
+        }
+        this.markModelUnhealthy(candidateKey, getCooldownForError(err));
         lastError = err;
         if (!autoFailover || i === orderedCandidates.length - 1) {
           throw err;
@@ -878,6 +960,34 @@ class OpencodeBridge {
     }
     throw lastError || new Error('All models failed');
   }
+}
+
+function isAbortedError(err) {
+  if (!err) return false;
+  if (typeof err === 'object' && err.type === 'aborted') return true;
+  const hay = typeof err === 'string' ? err : JSON.stringify(err);
+  return /"type"\s*:\s*"aborted"|step interrupted|aborted|cancelled by user/i.test(hay);
+}
+
+function getCooldownForError(err) {
+  if (!err) return 90000;
+  if (typeof err === 'object') {
+    if (err.type === 'provider.free-limit' || err.status === 429) {
+      const retryMs = Number(err.retryAfterMs) || 15 * 60 * 1000;
+      return Math.min(Math.max(retryMs, 90000), 45 * 60 * 1000);
+    }
+    if (err.status === 400 || err.status === 503) {
+      return 15 * 60 * 1000;
+    }
+  }
+  const msg = typeof err === 'string' ? err : JSON.stringify(err);
+  if (/free usage limit|FreeUsageLimitError|429/i.test(msg)) {
+    return 20 * 60 * 1000;
+  }
+  if (/model is unavailable|provider\.invalid-request|400/i.test(msg)) {
+    return 15 * 60 * 1000;
+  }
+  return 90000;
 }
 
 function isRawToolCallJsonText(text) {
@@ -953,5 +1063,7 @@ module.exports = {
   extractAssistantText,
   isRawToolCallJsonText,
   isBrokenAgentReplyText,
+  isAbortedError,
+  getCooldownForError,
   DEFAULT_FAILOVER_CHAIN
 };

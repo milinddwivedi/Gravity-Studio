@@ -9,6 +9,7 @@ const verifier = require('./verifier.cjs');
 const integrations = require('./integrations.cjs');
 const terminal = require('./terminal.cjs');
 const worktrees = require('./worktrees.cjs');
+const ollamaManager = require('./ollamaManager.cjs');
 
 let mainWindow = null;
 let bridge = null;
@@ -60,7 +61,8 @@ async function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      webviewTag: true
+      webviewTag: true,
+      backgroundThrottling: false
     }
   });
 
@@ -195,15 +197,19 @@ async function runVisualAudit(win) {
     // Test blocking file:// URL
     await win.webContents.executeJavaScript(`(() => {
       const inp = document.querySelector('[data-testid="browser-url-input"]');
-      const go = document.querySelector('[data-testid="browser-go"]');
-      if (inp && go) {
+      if (inp) {
+        inp.focus();
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
         setter.call(inp, 'file:///C:/Windows/System32/drivers/etc/hosts');
         inp.dispatchEvent(new Event('input', { bubbles: true }));
-        setTimeout(() => go.click(), 50);
       }
     })()`);
-    await settle(300);
+    await settle(150);
+    await win.webContents.executeJavaScript(`(() => {
+      const go = document.querySelector('[data-testid="browser-go"]');
+      if (go) go.click();
+    })()`);
+    await settle(350);
     const fileBlockedWarning = await win.webContents.executeJavaScript(
       `Boolean(document.querySelector('[data-testid="browser-security-warning"]'))`
     );
@@ -378,6 +384,45 @@ async function runVisualAudit(win) {
           dedupeCheck.hasRawToolNotice &&
           dedupeCheck.hasQueuedBar
       )
+    };
+
+    // 12. Zero-Shift Hover Stability + 5x Error Collapse into 1 Friendly Action Card
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.verifyHoverAndErrorCollapse && window.__gravityAudit.verifyHoverAndErrorCollapse()`
+    );
+    await settle(300);
+    const hoverTarget = await win.webContents.executeJavaScript(`(() => {
+      const el = document.querySelector('[data-testid="chat-user-message"]');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { height: r.height, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(20, r.height / 2)) };
+    })()`);
+    if (hoverTarget && typeof hoverTarget.x === 'number') {
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: hoverTarget.x, y: hoverTarget.y });
+    }
+    await settle(250);
+    const hoverAfter = await win.webContents.executeJavaScript(`(() => {
+      const el = document.querySelector('[data-testid="chat-user-message"]');
+      if (!el) return null;
+      const h = el.getBoundingClientRect().height;
+      const actions = el.querySelector('[data-testid="user-hover-actions"]');
+      const opacity = actions ? getComputedStyle(actions).opacity : '0';
+      return {
+        height: h,
+        opacity,
+        friendlyErrorCount: document.querySelectorAll('[data-testid="friendly-error-card"]').length
+      };
+    })()`);
+    await snap('10-friendly-error-and-local-models.png');
+    const hoverNoShift =
+      Boolean(hoverTarget && hoverAfter) &&
+      Math.abs(hoverAfter.height - hoverTarget.height) < 0.5 &&
+      hoverAfter.opacity === '1';
+    uiE2eResults.hoverAndFriendlyError = {
+      hoverBefore: hoverTarget?.height ?? null,
+      hoverAfter,
+      hoverNoShift,
+      pass: Boolean(hoverNoShift && hoverAfter?.friendlyErrorCount === 1)
     };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
@@ -743,6 +788,34 @@ function registerIpc() {
       emitToRenderer({ type: 'engine-ready' });
     } catch {}
     return { ok: true };
+  });
+
+  // Local Ollama Model Downloader & Registry
+  ipcMain.handle('ollama:catalog', async () => ollamaManager.getLocalModelCatalog());
+  ipcMain.handle('ollama:pull', async (_e, tag) => {
+    const res = await ollamaManager.pullLocalModel(tag, (progress) => {
+      emitToRenderer({ type: 'ollama-pull-progress', ...progress });
+    });
+    if (res?.ok && bridge) {
+      try {
+        bridge.stop();
+        await bridge.start();
+        emitToRenderer({ type: 'engine-ready' });
+      } catch {}
+    }
+    return res;
+  });
+  ipcMain.handle('ollama:cancel-pull', async (_e, tag) => ollamaManager.cancelLocalModelPull(tag));
+  ipcMain.handle('ollama:delete', async (_e, tag) => {
+    const res = await ollamaManager.deleteLocalModel(tag);
+    if (res?.ok && bridge) {
+      try {
+        bridge.stop();
+        await bridge.start();
+        emitToRenderer({ type: 'engine-ready' });
+      } catch {}
+    }
+    return res;
   });
 
   ipcMain.handle('spiral:create-backup', async () => store.createSpiralBackup());

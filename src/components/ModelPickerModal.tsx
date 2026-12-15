@@ -1,6 +1,27 @@
-import React, { useState } from 'react';
-import { Check, Cpu, Globe, Search, ShieldCheck, Sparkles, Star, X, Zap } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Cpu, Download, Globe, HardDrive, Search, ShieldCheck, Sparkles, Star, Trash2, X, Zap } from 'lucide-react';
 import type { ModelInfo } from '../types';
+
+export interface PullProgressInfo {
+  tag: string;
+  status: string;
+  percent: number;
+  completed?: number;
+  total?: number;
+  done?: boolean;
+  error?: string;
+}
+
+interface LocalCatalogEntry {
+  tag: string;
+  name: string;
+  sizeLabel: string;
+  tier: string;
+  recommended?: boolean;
+  description: string;
+  installed: boolean;
+  pulling?: boolean;
+}
 
 interface ModelPickerModalProps {
   open: boolean;
@@ -12,6 +33,9 @@ interface ModelPickerModalProps {
   onToggleFailover: () => void;
   favoriteModelKeys?: string[];
   onToggleFavoriteModel?: (key: string) => void;
+  initialFilter?: 'all' | 'favorites' | 'free' | 'offline';
+  pullProgress?: Record<string, PullProgressInfo>;
+  onModelsUpdated?: () => void;
 }
 
 export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
@@ -23,10 +47,36 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   autoFailover,
   onToggleFailover,
   favoriteModelKeys = [],
-  onToggleFavoriteModel
+  onToggleFavoriteModel,
+  initialFilter = 'all',
+  pullProgress = {},
+  onModelsUpdated
 }) => {
   const [query, setQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<'all' | 'favorites' | 'free' | 'offline'>('all');
+  const [filterMode, setFilterMode] = useState<'all' | 'favorites' | 'free' | 'offline'>(initialFilter);
+  const [catalogState, setCatalogState] = useState<{
+    ollamaRunning: boolean;
+    totalRamGb: number;
+    modelsDir: string;
+    catalog: LocalCatalogEntry[];
+  } | null>(null);
+
+  const loadCatalog = () => {
+    window.gravityAPI
+      ?.getLocalModelCatalog?.()
+      .then((res: any) => {
+        if (res) setCatalogState(res);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (open) {
+      setFilterMode(initialFilter);
+      loadCatalog();
+    }
+  }, [open, initialFilter]);
+
   if (!open) return null;
 
   const filtered = models.filter((m) => {
@@ -250,10 +300,150 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
           )}
 
           {renderGroup(
-            '100% Unlimited Offline (Your GTX 1650 GPU)',
-            'Zero limits, works without internet, stored on M:\\OllamaModels.',
+            '100% Unlimited Offline (Installed on Your PC)',
+            'Zero limits, works without internet, 32K context, stored on M:\\OllamaModels.',
             offlineLocal,
             <Cpu size={18} color="var(--md-sys-color-tertiary)" />
+          )}
+
+          {(filterMode === 'all' || filterMode === 'offline') && catalogState && (
+            <div style={{ marginBottom: 18 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <HardDrive size={18} color="var(--md-sys-color-primary)" />
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                      Download Bigger Free Local Models (Unlimited on Your PC)
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      Detected {catalogState.totalRamGb} GB RAM · Save folder: <code>{catalogState.modelsDir}</code>
+                      {!catalogState.ollamaRunning ? ' · Ollama not running right now' : ''}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 8 }}>
+                {catalogState.catalog.map((item) => {
+                  const prog = pullProgress[item.tag];
+                  const isPulling = Boolean(prog && !prog.done && !prog.error);
+                  const isInstalled = item.installed || Boolean(prog?.done && !prog?.error);
+                  const modelKey = `ollama/${item.tag}`;
+                  return (
+                    <div
+                      key={item.tag}
+                      className="m3-card"
+                      style={{
+                        padding: '11px 13px',
+                        borderRadius: 16,
+                        background: 'var(--md-sys-color-surface-container-low)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        gap: 8
+                      }}
+                    >
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span style={{ fontWeight: 600, fontSize: 13 }}>{item.name}</span>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                              padding: '2px 7px',
+                              borderRadius: 9999,
+                              background: 'var(--md-sys-color-secondary-container)',
+                              color: 'var(--md-sys-color-on-secondary-container)'
+                            }}
+                          >
+                            {item.sizeLabel}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--md-sys-color-primary)', fontWeight: 600, marginTop: 2 }}>
+                          {item.tier}
+                        </div>
+                        <div style={{ fontSize: 11.5, opacity: 0.85, lineHeight: 1.4, marginTop: 3 }}>
+                          {item.description}
+                        </div>
+                      </div>
+
+                      {isPulling && (
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
+                            <span>{prog.status}</span>
+                            <span>{prog.percent || 0}%</span>
+                          </div>
+                          <div style={{ height: 6, borderRadius: 9999, background: 'var(--md-sys-color-surface-container-highest)', overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                width: `${prog.percent || 4}%`,
+                                height: '100%',
+                                background: 'var(--md-sys-color-primary)',
+                                transition: 'width 200ms ease'
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {prog?.error && (
+                        <div style={{ fontSize: 11, color: 'var(--md-sys-color-error)' }}>{prog.error}</div>
+                      )}
+
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        {isPulling ? (
+                          <button
+                            className="m3-chip"
+                            style={{ height: 27, fontSize: 11.5 }}
+                            onClick={() => window.gravityAPI.cancelLocalModelPull(item.tag)}
+                          >
+                            <X size={12} /> Cancel
+                          </button>
+                        ) : isInstalled ? (
+                          <>
+                            <button
+                              className="m3-btn m3-btn-tonal"
+                              style={{ height: 27, fontSize: 11.5, padding: '0 10px' }}
+                              onClick={() => {
+                                onSelectModel(modelKey);
+                                onClose();
+                              }}
+                            >
+                              <Check size={12} /> Use Now
+                            </button>
+                            <button
+                              className="m3-icon-btn"
+                              style={{ width: 26, height: 26 }}
+                              title={`Remove ${item.tag} from disk`}
+                              onClick={async () => {
+                                await window.gravityAPI.deleteLocalModel(item.tag).catch(() => {});
+                                loadCatalog();
+                                onModelsUpdated?.();
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            className="m3-btn m3-btn-filled"
+                            style={{ height: 28, fontSize: 11.5, padding: '0 12px' }}
+                            disabled={!catalogState.ollamaRunning}
+                            onClick={async () => {
+                              await window.gravityAPI.pullLocalModel(item.tag);
+                              loadCatalog();
+                              onModelsUpdated?.();
+                            }}
+                          >
+                            <Download size={12} /> Download ({item.sizeLabel})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           )}
 
           {renderGroup(

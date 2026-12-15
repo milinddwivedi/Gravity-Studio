@@ -242,7 +242,12 @@ const STOP_WORDS = new Set([
   'which', 'about', 'into', 'just', 'like', 'make', 'want', 'need', 'please',
   'could', 'would', 'should', 'there', 'their', 'them', 'they', 'then', 'than',
   'also', 'some', 'more', 'very', 'good', 'best', 'using', 'used', 'work', 'file',
-  'files', 'code', 'project', 'help', 'create', 'build', 'app', 'application'
+  'files', 'code', 'project', 'help', 'create', 'build', 'app', 'application',
+  'chat', 'agent', 'agents', 'message', 'messages', 'model', 'models', 'error',
+  'errors', 'issue', 'issues', 'button', 'screen', 'panel', 'click', 'update',
+  'check', 'style', 'design', 'text', 'hover', 'scroll', 'user', 'users',
+  'working', 'running', 'local', 'free', 'cloud', 'expand', 'collapse', 'show',
+  'hide', 'everything', 'nothing', 'right', 'left', 'area', 'current', 'fix'
 ]);
 
 function ensureDir(dir) {
@@ -582,8 +587,13 @@ class StudioStore {
         if (hit) matchedTokenCount++;
       }
 
-      const minScore = sk.scope === 'plugin' ? 10 : 6;
-      const minTokens = sk.scope === 'plugin' ? 2 : 1;
+      const slugParts = slugHay.split(/[-_]+/).filter((p) => p.length >= 4 && !STOP_WORDS.has(p));
+      const directPluginHit =
+        tokens.includes(slugHay) ||
+        slugParts.some((p) => tokens.includes(p)) ||
+        text.includes(slugHay.replace(/-/g, ' '));
+      const minScore = sk.scope === 'plugin' ? (directPluginHit ? 10 : 16) : 6;
+      const minTokens = sk.scope === 'plugin' ? (directPluginHit ? 2 : 3) : 1;
       if (score >= minScore && matchedTokenCount >= minTokens) {
         scored.push({
           ...sk,

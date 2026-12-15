@@ -314,7 +314,8 @@ class GravityOrchestrator {
         autoFailover,
         timeoutMs,
         isChildSession: true,
-        emitSessionUpdates: false
+        emitSessionUpdates: false,
+        isCancelled: () => Boolean(runState?.cancelled)
       });
 
       if (runState?.cancelled) {
@@ -568,6 +569,7 @@ class GravityOrchestrator {
           files,
           model: models.planner,
           autoFailover,
+          isCancelled: () => runState.cancelled,
           metadata: {
             displayPrompt: userPrompt,
             agentId: 'requirements-coach',
@@ -576,6 +578,11 @@ class GravityOrchestrator {
             activeSkills: activeSkillChips
           }
         });
+        if (res.aborted || runState.cancelled) {
+          steps[0].status = 'error';
+          emitStatus('cancelled', 'Stopped by user', steps);
+          return { ok: false, cancelled: true, runId, messages: res.messages };
+        }
         steps[0].status = res.ok ? 'done' : 'error';
         emitStatus('done', 'Waiting for your answers before coding', steps);
         this.store.recordTelemetry({
@@ -598,14 +605,16 @@ class GravityOrchestrator {
       const isQuickEffort = effort === 'quick' || mode === 'fast';
       const isDeepEffort = effort === 'deep' || mode === 'council';
       const maxRepairRounds = isQuickEffort ? 0 : isDeepEffort ? 3 : 2;
+      const effectiveMode =
+        String(model || '').startsWith('ollama/') && mode === 'orchestrated' ? 'fast' : mode;
 
-      // FAST / QUICK SINGLE-MODEL PATH
-      if (mode === 'fast') {
+      // FAST / QUICK / STREAMLINED LOCAL SINGLE-MODEL PATH
+      if (effectiveMode === 'fast') {
         const steps = [
-          { id: 'exec', title: 'Generate solution', status: 'in_progress', model: model || models.builder },
-          { id: 'verify', title: 'Run verification check', status: 'pending', model: 'verifier' }
+          { id: 'exec', title: 'Editing code & running tools', status: 'in_progress', model: model || models.builder },
+          { id: 'verify', title: 'Auto-Check (build & tests)', status: 'pending', model: 'verifier' }
         ];
-        emitStatus('building', `Running ${resolvedAgent?.name || 'Everyday Coder'}...`, steps);
+        emitStatus('building', `Working on your request (${resolvedAgent?.name || 'Everyday Coder'})...`, steps);
 
         const fullText = [
           `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
@@ -625,6 +634,7 @@ class GravityOrchestrator {
           files,
           model: model || models.builder,
           autoFailover,
+          isCancelled: () => runState.cancelled,
           metadata: {
             displayPrompt: userPrompt,
             agentId: resolvedAgent?.id,
@@ -635,9 +645,21 @@ class GravityOrchestrator {
           }
         });
 
+        if (res.aborted || runState.cancelled) {
+          steps[0].status = 'error';
+          emitStatus('cancelled', 'Stopped by user', steps);
+          return { ok: false, cancelled: true, runId, messages: res.messages };
+        }
+
         steps[0].status = res.ok ? 'done' : 'error';
+        if (!res.ok) {
+          steps[1].status = 'error';
+          emitStatus('error', res.error || 'Model could not finish this step', steps);
+          return { ok: false, runId, messages: res.messages, activeSkills: activeSkillChips };
+        }
+
         steps[1].status = 'in_progress';
-        emitStatus('verifying', 'Running ground-truth verification gate...', steps);
+        emitStatus('verifying', 'Running Auto-Check (build & tests)...', steps);
 
         const verification = await verifier.runVerificationGate(projectDir, effort);
         this.emit({ type: 'verification-result', sessionID, verification });
@@ -645,7 +667,7 @@ class GravityOrchestrator {
 
         emitStatus(
           'done',
-          verification.ok ? 'Completed & verified' : 'Completed with verification warnings',
+          verification.ok ? 'Done & checks passed' : 'Finished with build warnings',
           steps
         );
         this.store.recordTelemetry({
@@ -671,17 +693,17 @@ class GravityOrchestrator {
 
       const steps = isDeepEffort
         ? [
-            { id: 'research', title: 'Parallel team research', status: 'in_progress', model: models.researcher },
-            { id: 'plan', title: 'Architect & critique plan', status: 'pending', model: models.planner },
-            { id: 'build', title: 'Build & execute solution', status: 'pending', model: models.builder },
-            { id: 'verify', title: 'Verification gate (build/checks)', status: 'pending', model: 'verifier' },
-            { id: 'review', title: 'Full-diff independent review', status: 'pending', model: models.reviewer }
+            { id: 'research', title: 'Investigate codebase', status: 'in_progress', model: models.researcher },
+            { id: 'plan', title: 'Plan changes', status: 'pending', model: models.planner },
+            { id: 'build', title: 'Edit code & run tools', status: 'pending', model: models.builder },
+            { id: 'verify', title: 'Auto-Check (build & tests)', status: 'pending', model: 'verifier' },
+            { id: 'review', title: 'Independent review', status: 'pending', model: models.reviewer }
           ]
         : [
-            { id: 'plan', title: 'Analyze & design plan', status: 'in_progress', model: models.planner },
-            { id: 'build', title: 'Build & execute solution', status: 'pending', model: models.builder },
-            { id: 'verify', title: 'Verification gate (build/checks)', status: 'pending', model: 'verifier' },
-            { id: 'review', title: 'Full-diff independent review', status: 'pending', model: models.reviewer }
+            { id: 'plan', title: 'Plan changes', status: 'in_progress', model: models.planner },
+            { id: 'build', title: 'Edit code & run tools', status: 'pending', model: models.builder },
+            { id: 'verify', title: 'Auto-Check (build & tests)', status: 'pending', model: 'verifier' },
+            { id: 'review', title: 'Independent review', status: 'pending', model: models.reviewer }
           ];
 
       let councilContext = '';
@@ -758,7 +780,7 @@ class GravityOrchestrator {
 
       // STAGE 1: PLANNER
       steps[planIdx].status = 'in_progress';
-      emitStatus('planning', `Planning with ${models.planner.split('/').pop()}...`, steps);
+      emitStatus('planning', 'Designing implementation plan...', steps);
 
       const plannerPrompt = [
         `You are the Lead Architect & Planner (read-only: DO NOT edit files yet).`,
@@ -863,7 +885,7 @@ class GravityOrchestrator {
 
       // STAGE 2: BUILDER
       steps[buildIdx].status = 'in_progress';
-      emitStatus('building', `Building with ${models.builder.split('/').pop()}...`, steps);
+      emitStatus('building', 'Editing code & running tools...', steps);
 
       const builderPrompt = [
         `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
@@ -876,7 +898,7 @@ class GravityOrchestrator {
         planMarkdown ? `\n[Approved Plan to Execute]:\n${planMarkdown}` : councilContext,
         extraFeedback,
         `\nUser Request:\n${userPrompt}`,
-        `\nExecute carefully. Do not fabricate command results — our real Verification Gate will run checks right after you finish.`
+        `\nExecute carefully. Do not fabricate command results — our Auto-Check runner will verify checks right after you finish.`
       ]
         .filter(Boolean)
         .join('\n');
@@ -887,6 +909,7 @@ class GravityOrchestrator {
         files,
         model: models.builder,
         autoFailover,
+        isCancelled: () => runState.cancelled,
         metadata: {
           displayPrompt: userPrompt,
           agentId: resolvedAgent?.id,
@@ -898,7 +921,9 @@ class GravityOrchestrator {
         }
       });
 
-      if (runState.cancelled) {
+      if (buildRes.aborted || runState.cancelled) {
+        steps[buildIdx].status = 'error';
+        emitStatus('cancelled', 'Stopped by user', steps);
         return { ok: false, cancelled: true, runId, messages: buildRes.messages };
       }
 
@@ -907,7 +932,20 @@ class GravityOrchestrator {
       let failoversCount = buildRes.failedOverFrom ? 1 : 0;
       steps[buildIdx].status = buildRes.ok ? 'done' : 'error';
 
-      // STAGE 3 & 4: VERIFICATION GATE -> FULL-DIFF REVIEW -> FIX LOOP
+      if (!buildRes.ok) {
+        steps[verifyIdx].status = 'error';
+        steps[reviewIdx].status = 'error';
+        emitStatus('error', buildRes.error || 'Could not complete step with available models', steps);
+        return {
+          ok: false,
+          runId,
+          messages: currentMessages,
+          activeSkills: activeSkillChips,
+          planArtifact
+        };
+      }
+
+      // STAGE 3 & 4: AUTO-CHECK -> FULL-DIFF REVIEW -> FIX LOOP
       let verification = null;
       let reviewText = '';
       let verdict = 'PASS';
@@ -916,9 +954,9 @@ class GravityOrchestrator {
       for (let round = 0; round <= maxRepairRounds; round++) {
         if (runState.cancelled) break;
 
-        // Real Verification Gate
+        // Real Auto-Check Runner
         steps[verifyIdx].status = 'in_progress';
-        emitStatus('verifying', `Running real Verification Gate (${effort})...`, steps);
+        emitStatus('verifying', 'Running Auto-Check (build & tests)...', steps);
 
         verification = await verifier.runVerificationGate(projectDir, effort);
         this.emit({ type: 'verification-result', sessionID, verification });
@@ -926,11 +964,7 @@ class GravityOrchestrator {
 
         // Full-Diff Independent Review
         steps[reviewIdx].status = 'in_progress';
-        emitStatus(
-          'reviewing',
-          `Reviewing full Git diff & checks with ${models.reviewer.split('/').pop()}...`,
-          steps
-        );
+        emitStatus('reviewing', 'Reviewing all changes & build checks...', steps);
 
         const rawFullDiff = String(verification.gitDiff?.fullDiff || '');
         const cappedFullDiff =
@@ -1015,12 +1049,18 @@ class GravityOrchestrator {
           text: fixPrompt,
           model: models.builder,
           autoFailover,
+          isCancelled: () => runState.cancelled,
           metadata: {
-            displayPrompt: `Auto-fix pass ${autoFixCount} from Verification Gate & Reviewer`,
+            displayPrompt: `Auto-fix pass ${autoFixCount} from Auto-Check & Reviewer`,
             agentId: agent?.id,
             agentName: agent?.name
           }
         });
+        if (fixRes?.aborted || runState.cancelled) {
+          fixStep.status = 'error';
+          emitStatus('cancelled', 'Stopped by user', steps);
+          return { ok: false, cancelled: true, runId, messages: fixRes?.messages || currentMessages };
+        }
         if (fixRes?.messages) currentMessages = fixRes.messages;
         if (fixRes?.failedOverFrom) failoversCount++;
         builderText = extractAssistantText(fixRes?.assistant) || builderText;

@@ -91,8 +91,12 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   addCustomMcp: (payload) => ipcRenderer.invoke('plugins:add-custom', payload),
   removeCustomMcp: (name) => ipcRenderer.invoke('plugins:remove-custom', name),
 
-  // Cloud API Keys
+  // Cloud API Keys & Local Ollama Downloader
   connectProviderKey: (payload) => ipcRenderer.invoke('provider:connect-key', payload),
+  getLocalModelCatalog: () => ipcRenderer.invoke('ollama:catalog'),
+  pullLocalModel: (tag) => ipcRenderer.invoke('ollama:pull', tag),
+  cancelLocalModelPull: (tag) => ipcRenderer.invoke('ollama:cancel-pull', tag),
+  deleteLocalModel: (tag) => ipcRenderer.invoke('ollama:delete', tag),
 
   // Spiral Self-Enhancement Loop
   createSpiralBackup: () => ipcRenderer.invoke('spiral:create-backup'),
