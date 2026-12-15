@@ -5,10 +5,12 @@ import {
   CheckCircle2,
   Circle,
   Copy,
+  Download,
   FileText,
   GitBranch,
   Loader2,
   Play,
+  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -37,9 +39,17 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [expandedCheck, setExpandedCheck] = useState<string | null>(null);
+  const [artifactSearch, setArtifactSearch] = useState('');
 
+  const filteredArtifacts = artifacts.filter(
+    (a) =>
+      !artifactSearch.trim() ||
+      a.title.toLowerCase().includes(artifactSearch.toLowerCase()) ||
+      a.kind.toLowerCase().includes(artifactSearch.toLowerCase())
+  );
   const selectedArtifact =
-    artifacts.find((a) => a.id === selectedId) || artifacts[0] || null;
+    filteredArtifacts.find((a) => a.id === selectedId) || filteredArtifacts[0] || null;
 
   const steps = orchestration?.steps || [];
   const doneCount = steps.filter((s) => s.status === 'done').length;
@@ -151,14 +161,17 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
           <div style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
               {verification.checks.map((c) => (
-                <span
+                <button
                   key={c.name}
+                  onClick={() => setExpandedCheck((cur) => (cur === c.name ? null : c.name))}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 4,
-                    padding: '2px 8px',
+                    padding: '3px 9px',
                     borderRadius: 9999,
+                    border: 'none',
+                    cursor: 'pointer',
                     fontSize: 11,
                     fontWeight: 600,
                     background: c.ok
@@ -168,12 +181,30 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                       ? 'var(--md-sys-color-on-tertiary-container)'
                       : 'var(--md-sys-color-on-error-container)'
                   }}
+                  title="Click to inspect command output"
                 >
                   {c.ok ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
                   {c.name} ({(c.durationMs / 1000).toFixed(1)}s)
-                </span>
+                </button>
               ))}
             </div>
+            {expandedCheck && (
+              <pre
+                style={{
+                  margin: '4px 0 0',
+                  padding: 8,
+                  borderRadius: 8,
+                  background: 'var(--md-sys-color-surface-container)',
+                  fontFamily: 'var(--md-font-mono)',
+                  fontSize: 10.5,
+                  maxHeight: 120,
+                  overflowY: 'auto',
+                  whiteSpace: 'pre-wrap'
+                }}
+              >
+                {verification.checks.find((c) => c.name === expandedCheck)?.output || '(No output)'}
+              </pre>
+            )}
             {verification.gitDiff?.isGit && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
                 <GitBranch size={12} />
@@ -191,11 +222,25 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
       </div>
 
       {/* Saved Artifacts */}
-      <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-        Saved Plans &amp; Reviews ({artifacts.length})
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          Saved Plans &amp; Reviews ({artifacts.length})
+        </span>
+        {artifacts.length > 0 && (
+          <div style={{ position: 'relative', width: 140 }}>
+            <Search size={11} style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', color: 'var(--md-sys-color-on-surface-variant)' }} />
+            <input
+              className="m3-input"
+              style={{ height: 24, fontSize: 11, paddingLeft: 24, borderRadius: 9999 }}
+              placeholder="Filter..."
+              value={artifactSearch}
+              onChange={(e) => setArtifactSearch(e.target.value)}
+            />
+          </div>
+        )}
       </div>
 
-      {artifacts.length === 0 ? (
+      {filteredArtifacts.length === 0 ? (
         <div
           className="m3-card"
           style={{
@@ -211,7 +256,7 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
       ) : (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 2 }}>
-            {artifacts.map((art) => {
+            {filteredArtifacts.map((art) => {
               const isSel = art.id === selectedArtifact?.id;
               return (
                 <button
@@ -265,6 +310,22 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                     }}
                   >
                     <Copy size={11} /> {copied ? 'Copied' : 'Copy'}
+                  </button>
+                  <button
+                    className="m3-icon-btn"
+                    style={{ width: 25, height: 25 }}
+                    title="Export artifact to Markdown"
+                    onClick={() => {
+                      const blob = new Blob([selectedArtifact.content], { type: 'text/markdown;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = selectedArtifact.id || 'artifact.md';
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    <Download size={12} />
                   </button>
                   <button
                     className="m3-btn m3-btn-tonal"

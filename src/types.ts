@@ -114,11 +114,20 @@ export interface StudioSettings {
   rightPanelWidth: number;
   defaultRightTab: RightTab;
   pinnedSessionIds: string[];
+  archivedSessionIds?: string[];
   sessionTitles: Record<string, string>;
   sessionOrderByProject?: Record<string, string[]>;
   projectSettingsById?: Record<string, ProjectOverrideSettings>;
   collapsedProjectIds?: string[];
   browserTabsByProject: Record<string, ProjectBrowserState>;
+  customBookmarks?: Array<{ label: string; url: string }>;
+  favoriteModelKeys?: string[];
+  fontSizeScale?: 'small' | 'default' | 'large';
+  composerCurve?: 'crisp' | 'antigravity' | 'expressive';
+  leftSidebarCollapsed?: boolean;
+  rightPanelCollapsed?: boolean;
+  enterToSend?: boolean;
+  windowBounds?: { width: number; height: number };
   voiceLanguage: string;
   voiceReadAloud: boolean;
   quickPrompts: QuickPrompt[];
@@ -225,6 +234,29 @@ export interface BrowserCapture {
   summary: string;
   screenshotDataUrl: string;
   consoleErrors?: string[];
+}
+
+export interface DomInspectionResult extends BrowserCapture {
+  viewport?: { width: number; height: number };
+  buttonCount?: number;
+  linkCount?: number;
+  inputCount?: number;
+  brokenImages?: string[];
+}
+
+export interface WorktreeInfo {
+  path: string;
+  head: string;
+  branch: string;
+  isMain: boolean;
+  isGravity: boolean;
+}
+
+export interface TerminalResult {
+  ok: boolean;
+  exitCode: number;
+  durationMs: number;
+  output: string;
 }
 
 export interface SpiralBackup {

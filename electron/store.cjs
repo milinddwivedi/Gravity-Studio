@@ -214,11 +214,19 @@ const DEFAULT_STATE = {
     rightPanelWidth: 450,
     defaultRightTab: 'team',
     pinnedSessionIds: [],
+    archivedSessionIds: [],
     sessionTitles: {},
     sessionOrderByProject: {},
     projectSettingsById: {},
     collapsedProjectIds: [],
     browserTabsByProject: {},
+    customBookmarks: [],
+    favoriteModelKeys: [],
+    fontSizeScale: 'default',
+    composerCurve: 'antigravity',
+    leftSidebarCollapsed: false,
+    rightPanelCollapsed: false,
+    enterToSend: true,
     voiceLanguage: 'en-US',
     voiceReadAloud: false,
     quickPrompts: [
@@ -740,6 +748,67 @@ class StudioStore {
     ensureDir(path.dirname(filePath));
     fs.writeFileSync(filePath, content, 'utf8');
     return true;
+  }
+
+  createNewFile(dirPath, relativePath, initialContent = '') {
+    if (!dirPath || !relativePath) throw new Error('Folder and file name are required.');
+    const resolvedRoot = path.resolve(dirPath);
+    const resolvedTarget = path.resolve(resolvedRoot, String(relativePath).trim());
+    if (!resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+      throw new Error('New file path must stay inside the active project folder.');
+    }
+    if (fs.existsSync(resolvedTarget)) {
+      throw new Error('A file with that name already exists.');
+    }
+    ensureDir(path.dirname(resolvedTarget));
+    fs.writeFileSync(resolvedTarget, initialContent, 'utf8');
+    return resolvedTarget;
+  }
+
+  exportSettingsJson() {
+    const st = this.getState();
+    return JSON.stringify(
+      {
+        version: '1.2',
+        exportedAt: new Date().toISOString(),
+        projects: st.projects,
+        customAgents: st.customAgents,
+        settings: st.settings
+      },
+      null,
+      2
+    );
+  }
+
+  importSettingsJson(rawJson) {
+    const parsed = JSON.parse(String(rawJson || '{}'));
+    const patch = {};
+    if (Array.isArray(parsed.projects) && parsed.projects.length > 0) {
+      patch.projects = parsed.projects;
+    }
+    if (Array.isArray(parsed.customAgents) && parsed.customAgents.length > 0) {
+      patch.customAgents = parsed.customAgents;
+    }
+    if (parsed.settings && typeof parsed.settings === 'object') {
+      patch.settings = parsed.settings;
+    }
+    return this.updateState(patch);
+  }
+
+  resetTelemetry() {
+    const empty = {
+      totalRuns: 0,
+      successfulRuns: 0,
+      failedRuns: 0,
+      verificationPasses: 0,
+      verificationFailures: 0,
+      autoFixRecoveries: 0,
+      failovers: 0,
+      lastRunAt: null
+    };
+    ensureDir(DATA_DIR);
+    fs.writeFileSync(TELEMETRY_FILE, JSON.stringify(empty, null, 2), 'utf8');
+    return empty;
   }
 
   createSpiralBackup() {

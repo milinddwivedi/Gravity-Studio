@@ -10,6 +10,7 @@ import {
 import { AgentsView } from './components/AgentsView';
 import { BrowserPanel } from './components/BrowserPanel';
 import { ChatCanvas } from './components/ChatCanvas';
+import { CommandPaletteModal, type PaletteAction } from './components/CommandPaletteModal';
 import { CustomizePanel } from './components/CustomizePanel';
 import { FilesPanel } from './components/FilesPanel';
 import { LeftDrawer } from './components/LeftDrawer';
@@ -22,8 +23,11 @@ import { PluginsView } from './components/PluginsView';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal';
 import { ProjectsView } from './components/ProjectsView';
 import { SettingsModal } from './components/SettingsModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { SideAgentsPanel } from './components/SideAgentsPanel';
 import { SkillsView } from './components/SkillsView';
+import { TerminalDrawer } from './components/TerminalDrawer';
+import { ToastContainer, type ToastItem } from './components/ToastContainer';
 import type {
   ArtifactItem,
   BrowserCapture,
@@ -63,6 +67,9 @@ declare global {
       openSettings: (open: boolean) => void;
       openSlashMenu: (open: boolean) => void;
       setDraft: (text: string) => void;
+      openCommandPalette?: (open: boolean) => void;
+      openTerminal?: (open: boolean) => void;
+      verifyOptimisticMessage?: (text: string) => { pass: boolean; visibleCount: number };
     };
   }
 }
@@ -132,8 +139,52 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [grillNextTurn, setGrillNextTurn] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalOutput, setTerminalOutput] = useState('');
+  const [terminalRunning, setTerminalRunning] = useState(false);
+  const [terminalLastExit, setTerminalLastExit] = useState<{ exitCode: number; durationMs: number } | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [gitInfo, setGitInfo] = useState<{ isGit: boolean; branch: string; dirtyCount: number }>({
+    isGit: false,
+    branch: '',
+    dirtyCount: 0
+  });
+  const [targetFileToOpen, setTargetFileToOpen] = useState<{ path: string; nonce: number } | null>(null);
 
   const resizingRef = useRef(false);
+  const pendingOptimisticRef = useRef<{
+    sessionID: string;
+    msg: SessionMessage;
+    prevUserCount: number;
+  } | null>(null);
+  const skipSessionLoadRef = useRef<string | null>(null);
+  const rightWidthRef = useRef(rightWidth);
+  rightWidthRef.current = rightWidth;
+
+  const notify = useCallback((message: string, kind: 'success' | 'info' | 'error' = 'info') => {
+    const id = 'toast-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const mergeWithOptimistic = useCallback((sessionID: string, serverMsgs: SessionMessage[]) => {
+    const pending = pendingOptimisticRef.current;
+    if (!pending || pending.sessionID !== sessionID) return serverMsgs;
+    const serverUserCount = serverMsgs.filter((m) => m.type === 'user').length;
+    if (serverUserCount > pending.prevUserCount) {
+      pendingOptimisticRef.current = null;
+      return serverMsgs;
+    }
+    return [...serverMsgs, pending.msg];
+  }, []);
 
   const activeProject = useMemo(() => {
     if (!studioState) return null;
@@ -175,19 +226,69 @@ export default function App() {
     [models, selectedModelKey]
   );
 
-  // Sync M3 theme attributes on <html>
+  // Sync M3 theme, typography & curve attributes on <html> + dynamic window title
   useEffect(() => {
     const mode = studioState?.settings.themeMode || 'light';
     const seed = studioState?.settings.colorSeed || 'google-blue';
     const density = studioState?.settings.density || 'comfortable';
+    const fontScale = studioState?.settings.fontSizeScale || 'medium';
+    const curve = studioState?.settings.composerCurve || 'antigravity';
     document.documentElement.setAttribute('data-theme', mode);
     document.documentElement.setAttribute('data-seed', seed);
     document.documentElement.setAttribute('data-density', density);
+    document.documentElement.setAttribute('data-font-scale', fontScale);
+    document.documentElement.setAttribute('data-curve', curve);
   }, [
     studioState?.settings.themeMode,
     studioState?.settings.colorSeed,
-    studioState?.settings.density
+    studioState?.settings.density,
+    studioState?.settings.fontSizeScale,
+    studioState?.settings.composerCurve
   ]);
+
+  useEffect(() => {
+    document.title = activeProject ? `${activeProject.name} — Gravity Studio` : 'Gravity Studio';
+  }, [activeProject]);
+
+  // Persist unsent draft per project
+  useEffect(() => {
+    if (!activeProject?.id) return;
+    try {
+      const saved = localStorage.getItem(`gravity_draft_${activeProject.id}`);
+      if (saved !== null) setDraftText(saved);
+      else setDraftText('');
+    } catch {}
+  }, [activeProject?.id]);
+
+  useEffect(() => {
+    if (!activeProject?.id) return;
+    try {
+      localStorage.setItem(`gravity_draft_${activeProject.id}`, draftText);
+    } catch {}
+  }, [activeProject?.id, draftText]);
+
+  // Poll git branch + dirty state for active project
+  useEffect(() => {
+    if (!activeProject?.path) {
+      setGitInfo({ isGit: false, branch: '', dirtyCount: 0 });
+      return;
+    }
+    let cancelled = false;
+    const pollGit = () => {
+      window.gravityAPI
+        .getGitBranch?.(activeProject.path)
+        .then((res: any) => {
+          if (!cancelled && res) setGitInfo(res);
+        })
+        .catch(() => {});
+    };
+    pollGit();
+    const timer = setInterval(pollGit, 8000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeProject?.path]);
 
   const refreshEngineData = useCallback(async (projectDir?: string) => {
     try {
@@ -245,11 +346,13 @@ export default function App() {
         } else if (evt.type === 'session-messages-updated') {
           setActiveSessionId((curr) => {
             if (curr && evt.sessionID === curr) {
-              setMessages(evt.messages || []);
+              setMessages(mergeWithOptimistic(curr, evt.messages || []));
               setPermissions(Array.isArray(evt.permissions) ? evt.permissions : []);
             }
             return curr;
           });
+        } else if (evt.type === 'terminal-output') {
+          setTerminalOutput((prev) => (prev + (evt.chunk || '')).slice(-60000));
         } else if (evt.type === 'orchestration-status') {
           setOrchestration(evt.status || null);
         } else if (evt.type === 'verification-result') {
@@ -281,28 +384,51 @@ export default function App() {
     };
   }, [refreshEngineData, refreshSessions]);
 
-  // Load messages when active session changes
+  // Load messages when active session changes (skip if we just pushed an optimistic turn)
   useEffect(() => {
     if (!activeSessionId) {
       setMessages([]);
       return;
     }
+    if (skipSessionLoadRef.current === activeSessionId) {
+      skipSessionLoadRef.current = null;
+      return;
+    }
     window.gravityAPI
       .getMessages(activeSessionId)
-      .then((msgs: SessionMessage[]) => setMessages(msgs || []))
+      .then((msgs: SessionMessage[]) => setMessages(mergeWithOptimistic(activeSessionId, msgs || [])))
       .catch(() => {});
-  }, [activeSessionId]);
+  }, [activeSessionId, mergeWithOptimistic]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+      const k = e.key.toLowerCase();
+      if (e.ctrlKey && e.shiftKey && k === 'p') {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+      } else if (e.ctrlKey && e.key === '`') {
+        e.preventDefault();
+        setTerminalOpen((v) => !v);
+      } else if (e.ctrlKey && e.shiftKey && k === 'b') {
+        e.preventDefault();
+        updateSettings({ leftSidebarCollapsed: !(studioState?.settings.leftSidebarCollapsed ?? false) });
+      } else if (e.ctrlKey && e.key === '/') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        if (commandPaletteOpen) setCommandPaletteOpen(false);
+        else if (shortcutsOpen) setShortcutsOpen(false);
+        else if (modelPickerOpen) setModelPickerOpen(false);
+        else if (settingsOpen) setSettingsOpen(false);
+        else if (projectSettingsTarget) setProjectSettingsTarget(null);
+      } else if (e.ctrlKey && !e.shiftKey && k === 'k') {
         e.preventDefault();
         setModelPickerOpen((v) => !v);
-      } else if (e.ctrlKey && e.key.toLowerCase() === 'n') {
+      } else if (e.ctrlKey && !e.shiftKey && k === 'n') {
         e.preventDefault();
         handleNewChat();
-      } else if (e.ctrlKey && e.key.toLowerCase() === 'b') {
+      } else if (e.ctrlKey && !e.shiftKey && k === 'b') {
         e.preventDefault();
         setRightTab((t) => (t === 'browser' ? 'team' : 'browser'));
       }
@@ -349,9 +475,28 @@ export default function App() {
       openModelPicker: (open) => setModelPickerOpen(open),
       openSettings: (open) => setSettingsOpen(open),
       openSlashMenu: (open) => setSlashMenuOpen(open),
-      setDraft: (text) => setDraftText(text)
+      setDraft: (text) => setDraftText(text),
+      openCommandPalette: (open) => setCommandPaletteOpen(open),
+      openTerminal: (open) => setTerminalOpen(open),
+      verifyOptimisticMessage: (text) => {
+        const sid = 'audit-session-' + Date.now();
+        const optMsg: SessionMessage = {
+          id: 'temp-audit-' + Date.now(),
+          type: 'user',
+          text,
+          metadata: { displayPrompt: text }
+        };
+        pendingOptimisticRef.current = { sessionID: sid, msg: optMsg, prevUserCount: 0 };
+        skipSessionLoadRef.current = sid;
+        setActiveSessionId(sid);
+        const afterEmpty = mergeWithOptimistic(sid, []);
+        setMessages(afterEmpty);
+        const pass = afterEmpty.some((m) => m.id === optMsg.id && (m.metadata?.displayPrompt || m.text) === text);
+        pendingOptimisticRef.current = null;
+        return { pass, visibleCount: afterEmpty.length };
+      }
     };
-  }, []);
+  }, [mergeWithOptimistic]);
 
   const updateStudioState = async (patch: Partial<StudioState>) => {
     const updated = await window.gravityAPI.updateState(patch);
@@ -368,6 +513,7 @@ export default function App() {
 
   const handleSelectProject = async (projectId: string) => {
     if (!studioState) return;
+    pendingOptimisticRef.current = null;
     const proj = studioState.projects.find((p) => p.id === projectId);
     await updateStudioState({ activeProjectId: projectId });
     setActiveNav('chats');
@@ -408,6 +554,7 @@ export default function App() {
       directory: activeProject.path,
       model: selectedModelKey
     });
+    skipSessionLoadRef.current = created.id;
     setActiveSessionId(created.id);
     await refreshSessions(activeProject.path);
     return created.id as string;
@@ -426,6 +573,8 @@ export default function App() {
       directory: targetProj.path,
       model: selectedModelKey
     });
+    pendingOptimisticRef.current = null;
+    skipSessionLoadRef.current = created.id;
     setActiveSessionId(created.id);
     setMessages([]);
     setOrchestration(null);
@@ -534,6 +683,10 @@ export default function App() {
     setIsBusy(true);
 
     try {
+      const hadActiveSession = Boolean(activeSessionId);
+      const prevUserCount = hadActiveSession
+        ? messages.filter((m) => m.type === 'user').length
+        : 0;
       const sessionId = await ensureSessionForProject(cleanPrompt);
       if (!sessionId) return;
 
@@ -547,18 +700,17 @@ export default function App() {
 
       setPendingAttachment(null);
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: 'temp-' + Date.now(),
-          type: 'user',
-          text: effectivePrompt,
-          metadata: {
-            displayPrompt: cleanPrompt,
-            screenshotPreview: previewShot
-          }
+      const optimisticMsg: SessionMessage = {
+        id: 'temp-' + Date.now(),
+        type: 'user',
+        text: effectivePrompt,
+        metadata: {
+          displayPrompt: cleanPrompt,
+          screenshotPreview: previewShot
         }
-      ]);
+      };
+      pendingOptimisticRef.current = { sessionID: sessionId, msg: optimisticMsg, prevUserCount };
+      setMessages((prev) => [...prev, optimisticMsg]);
 
       const projOverrides = studioState?.settings.projectSettingsById?.[activeProject.id] || {};
       const mode =
@@ -604,7 +756,7 @@ export default function App() {
       });
 
       if (res?.messages) {
-        setMessages(res.messages);
+        setMessages(mergeWithOptimistic(sessionId, res.messages));
       }
       if (res?.verification) {
         setVerification(res.verification);
@@ -713,13 +865,23 @@ export default function App() {
     }
   };
 
-  const handleSpawnSideAgent = async (agent: CustomAgent, taskText: string) => {
+  const handleSpawnSideAgent = async (agent: CustomAgent, taskText: string, useWorktree = false) => {
     if (!activeProject) return;
     const sessionId = await ensureSessionForProject(`Side Team: ${taskText}`);
     setRightTab('team');
+    let worktreePath: string | undefined;
+    if (useWorktree) {
+      const wt = await window.gravityAPI
+        .createWorktree({ projectDir: activeProject.path, label: agent.id || agent.name })
+        .catch(() => null);
+      if (wt?.ok && wt.path) {
+        worktreePath = wt.path;
+        notify(`Created isolated worktree for ${agent.name}`, 'success');
+      }
+    }
     await window.gravityAPI.spawnSideAgent({
       parentSessionID: sessionId,
-      projectDir: activeProject.path,
+      projectDir: worktreePath || activeProject.path,
       role: agent.name,
       agentName: agent.name,
       systemPrompt: agent.systemPrompt,
@@ -875,9 +1037,110 @@ export default function App() {
     const nextActive =
       studioState.activeProjectId === projectId ? remaining[0].id : studioState.activeProjectId;
     await updateStudioState({ projects: remaining, activeProjectId: nextActive });
+    notify('Project removed from workspace.', 'info');
   };
 
+  const handleToggleArchiveSession = async (sessionId: string) => {
+    const cur = studioState?.settings.archivedSessionIds || [];
+    const next = cur.includes(sessionId)
+      ? cur.filter((id) => id !== sessionId)
+      : [...cur, sessionId];
+    await updateSettings({ archivedSessionIds: next });
+    notify(cur.includes(sessionId) ? 'Restored chat from Archive' : 'Chat archived', 'info');
+  };
+
+  const handleBulkSessionAction = async (ids: string[], action: 'pin' | 'archive' | 'delete') => {
+    if (!studioState || ids.length === 0) return;
+    if (action === 'pin') {
+      const cur = new Set(studioState.settings.pinnedSessionIds || []);
+      ids.forEach((id) => cur.add(id));
+      await updateSettings({ pinnedSessionIds: Array.from(cur) });
+      notify(`Pinned ${ids.length} chats`, 'success');
+    } else if (action === 'archive') {
+      const cur = new Set(studioState.settings.archivedSessionIds || []);
+      ids.forEach((id) => cur.add(id));
+      await updateSettings({ archivedSessionIds: Array.from(cur) });
+      notify(`Archived ${ids.length} chats`, 'success');
+    } else if (action === 'delete') {
+      for (const id of ids) {
+        await window.gravityAPI.deleteSession(id).catch(() => {});
+      }
+      if (activeSessionId && ids.includes(activeSessionId)) {
+        setActiveSessionId(null);
+        setMessages([]);
+      }
+      if (activeProject) await refreshSessions(activeProject.path);
+      notify(`Deleted ${ids.length} chats`, 'info');
+    }
+  };
+
+  const handleToggleFavoriteModel = async (key: string) => {
+    const cur = studioState?.settings.favoriteModelKeys || [];
+    const next = cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key];
+    await updateSettings({ favoriteModelKeys: next });
+  };
+
+  const handleAddCustomBookmark = async (bm: { label: string; url: string }) => {
+    const cur = studioState?.settings.customBookmarks || [];
+    if (cur.some((b) => b.url === bm.url)) return;
+    await updateSettings({ customBookmarks: [...cur, bm] });
+    notify(`Saved bookmark "${bm.label}"`, 'success');
+  };
+
+  const handleRemoveCustomBookmark = async (url: string) => {
+    const cur = studioState?.settings.customBookmarks || [];
+    await updateSettings({ customBookmarks: cur.filter((b) => b.url !== url) });
+  };
+
+  const handleRunTerminalCommand = async (command: string) => {
+    if (!activeProject?.path || terminalRunning) return;
+    setTerminalOpen(true);
+    setTerminalRunning(true);
+    setTerminalLastExit(null);
+    setTerminalOutput((prev) => (prev ? prev + '\n' : '') + `$ ${command}\n`);
+    try {
+      const res = await window.gravityAPI.runTerminalCommand({
+        projectDir: activeProject.path,
+        command
+      });
+      setTerminalLastExit({ exitCode: res?.exitCode ?? 0, durationMs: res?.durationMs ?? 0 });
+    } catch (err: any) {
+      setTerminalOutput((prev) => prev + `\n[Error] ${err?.message || 'Command failed'}\n`);
+      setTerminalLastExit({ exitCode: 1, durationMs: 0 });
+    } finally {
+      setTerminalRunning(false);
+    }
+  };
+
+  const handleKillTerminalCommand = async () => {
+    if (!activeProject?.path) return;
+    await window.gravityAPI.killTerminalCommand(activeProject.path).catch(() => {});
+    setTerminalRunning(false);
+  };
+
+  const paletteActions: PaletteAction[] = [
+    { id: 'new-chat', label: 'New Coding Chat', category: 'Chats', shortcut: 'Ctrl+N', run: () => handleNewChat() },
+    { id: 'model-picker', label: 'Switch AI Model', category: 'Models', shortcut: 'Ctrl+K', run: () => setModelPickerOpen(true) },
+    { id: 'terminal', label: terminalOpen ? 'Hide Integrated Terminal' : 'Open Integrated Terminal', category: 'Workspace', shortcut: 'Ctrl+`', run: () => setTerminalOpen((v) => !v) },
+    { id: 'verify', label: 'Run Verification Gate (typecheck & build)', category: 'Verification', run: () => { setRightTab('plan'); handleRunVerificationNow(); } },
+    { id: 'mode-plan', label: 'Switch to Plan & Build Mode', category: 'Modes', run: () => updateSettings({ intelligenceMode: 'orchestrated', requirePlanApproval: true }) },
+    { id: 'mode-team', label: 'Switch to Max Accuracy Team + Deep Effort', category: 'Modes', run: () => updateSettings({ intelligenceMode: 'council', effortLevel: 'deep' }) },
+    { id: 'mode-fast', label: 'Switch to Fast Mode', category: 'Modes', run: () => updateSettings({ intelligenceMode: 'fast', effortLevel: 'quick' }) },
+    { id: 'toggle-theme', label: 'Toggle Light / Dark Theme', category: 'Appearance', run: () => updateSettings({ themeMode: studioState?.settings.themeMode === 'dark' ? 'light' : 'dark' }) },
+    { id: 'tab-browser', label: 'Open Built-In Browser', category: 'Panels', shortcut: 'Ctrl+B', run: () => { setActiveNav('chats'); setRightTab('browser'); } },
+    { id: 'tab-files', label: 'Open Files & Git Diffs', category: 'Panels', run: () => { setActiveNav('chats'); setRightTab('files'); } },
+    { id: 'tab-notepad', label: 'Open Project Notepad', category: 'Panels', run: () => { setActiveNav('chats'); setRightTab('notepad'); } },
+    { id: 'nav-plugins', label: 'Open Plugins & MCP Manager', category: 'Navigation', run: () => setActiveNav('plugins') },
+    { id: 'nav-skills', label: 'Open Skills Library', category: 'Navigation', run: () => setActiveNav('skills') },
+    { id: 'nav-parity', label: 'Open Antigravity Parity Dashboard', category: 'Navigation', run: () => setActiveNav('parity') },
+    { id: 'settings', label: 'Open Settings & Connected Accounts', category: 'Settings', run: () => setSettingsOpen(true) },
+    { id: 'shortcuts', label: 'Show Keyboard Shortcuts', category: 'Help', shortcut: 'Ctrl+/', run: () => setShortcutsOpen(true) }
+  ];
+
   const runningSideCount = sideAgents.filter((s) => s.status === 'running').length;
+
+  const leftCollapsed = studioState?.settings.leftSidebarCollapsed ?? false;
+  const rightCollapsed = studioState?.settings.rightPanelCollapsed ?? false;
 
   return (
     <div className="studio-shell">
@@ -889,6 +1152,7 @@ export default function App() {
             return;
           }
           if (nav === 'files') {
+            if (rightCollapsed) updateSettings({ rightPanelCollapsed: false });
             setRightTab('files');
             setActiveNav('chats');
             return;
@@ -903,286 +1167,367 @@ export default function App() {
         }
         engineReady={status.engine.ok}
         ollamaReady={status.ollama.ok}
+        terminalOpen={terminalOpen}
+        onToggleTerminal={() => setTerminalOpen((v) => !v)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
-      <LeftDrawer
-        activeNav={activeNav}
-        projects={studioState?.projects || []}
-        activeProject={activeProject}
-        onSelectProject={handleSelectProject}
-        onAddProject={handleAddProject}
-        onReorderProjects={handleReorderProjects}
-        onOpenProjectSettings={(proj) => setProjectSettingsTarget(proj)}
-        collapsedProjectIds={studioState?.settings.collapsedProjectIds || []}
-        onToggleProjectCollapse={handleToggleProjectCollapse}
-        sessions={sessions}
-        activeSessionId={activeSessionId}
-        onSelectSession={(id) => {
-          setActiveSessionId(id);
-          setActiveNav('chats');
-        }}
-        onNewChat={handleNewChat}
-        onDeleteSession={handleDeleteSession}
-        pinnedSessionIds={studioState?.settings.pinnedSessionIds || []}
-        onTogglePinSession={handleTogglePinSession}
-        sessionTitles={studioState?.settings.sessionTitles || {}}
-        onRenameSession={handleRenameSession}
-        sessionOrder={
-          (activeProject && studioState?.settings.sessionOrderByProject?.[activeProject.id]) || []
-        }
-        onReorderSessions={handleReorderSessions}
-        onStartSelfEnhance={() => handleStartSelfEnhance()}
-        onNavigate={(nav) => {
-          if (nav === 'settings') setSettingsOpen(true);
-          else setActiveNav(nav);
-        }}
-        appVersion={appVersion}
-        engineVersion={status.engine.version}
-        ollamaReady={status.ollama.ok}
-      />
-
-      {activeNav === 'projects' ? (
-        <ProjectsView
+      {!leftCollapsed && (
+        <LeftDrawer
+          activeNav={activeNav}
           projects={studioState?.projects || []}
-          activeProjectId={activeProject?.id || ''}
+          activeProject={activeProject}
           onSelectProject={handleSelectProject}
           onAddProject={handleAddProject}
+          onReorderProjects={handleReorderProjects}
+          onOpenProjectSettings={(proj) => setProjectSettingsTarget(proj)}
           onRemoveProject={handleRemoveProject}
-        />
-      ) : activeNav === 'agents' ? (
-        <AgentsView
-          agents={studioState?.customAgents || []}
-          activeAgentId={activeAgent.id}
-          models={models}
-          onSelectAgent={(ag) => {
-            setActiveAgentId(ag.id);
-            if (ag.recommendedModel && models.some((m) => m.key === ag.recommendedModel)) {
-              setSelectedModelKey(ag.recommendedModel);
-            }
+          onOpenTerminalForProject={() => setTerminalOpen(true)}
+          collapsedProjectIds={studioState?.settings.collapsedProjectIds || []}
+          onToggleProjectCollapse={handleToggleProjectCollapse}
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          onSelectSession={(id) => {
+            setActiveSessionId(id);
             setActiveNav('chats');
           }}
-          onSaveAgents={(next) => updateStudioState({ customAgents: next })}
-        />
-      ) : activeNav === 'skills' ? (
-        <SkillsView
-          skills={skills}
-          attachedSkillIds={attachedSkillIds}
-          onToggleAttach={toggleSkill}
-          projectDir={activeProject?.path || ''}
-          onRefreshSkills={() => refreshEngineData(activeProject?.path)}
-          autoSkills={studioState?.settings.autoSkills ?? true}
-          onToggleAutoSkills={() =>
-            updateSettings({ autoSkills: !(studioState?.settings.autoSkills ?? true) })
+          onNewChat={handleNewChat}
+          onDeleteSession={handleDeleteSession}
+          pinnedSessionIds={studioState?.settings.pinnedSessionIds || []}
+          archivedSessionIds={studioState?.settings.archivedSessionIds || []}
+          onTogglePinSession={handleTogglePinSession}
+          onToggleArchiveSession={handleToggleArchiveSession}
+          onBulkSessionAction={handleBulkSessionAction}
+          sessionTitles={studioState?.settings.sessionTitles || {}}
+          onRenameSession={handleRenameSession}
+          sessionOrder={
+            (activeProject && studioState?.settings.sessionOrderByProject?.[activeProject.id]) || []
           }
-        />
-      ) : activeNav === 'plugins' ? (
-        <PluginsView />
-      ) : activeNav === 'parity' ? (
-        <ParityDashboardView />
-      ) : (
-        <ChatCanvas
-          onOpenFileInRightPanel={() => {
-            setRightTab('files');
-            setActiveNav('chats');
+          onReorderSessions={handleReorderSessions}
+          onStartSelfEnhance={() => handleStartSelfEnhance()}
+          onNavigate={(nav) => {
+            if (nav === 'settings') setSettingsOpen(true);
+            else setActiveNav(nav);
           }}
-          project={activeProject}
-          activeAgent={activeAgent}
-          selectedModel={selectedModel}
-          intelligenceMode={studioState?.settings.intelligenceMode || 'orchestrated'}
-          onChangeIntelligenceMode={(mode) => updateSettings({ intelligenceMode: mode })}
-          effortLevel={studioState?.settings.effortLevel || 'standard'}
-          onChangeEffortLevel={(level: EffortLevel) => updateSettings({ effortLevel: level })}
-          permissionPreset={studioState?.settings.permissionPreset || 'auto'}
-          onChangePermissionPreset={(preset: PermissionPreset) =>
-            updateSettings({ permissionPreset: preset })
-          }
-          requirePlanApproval={studioState?.settings.requirePlanApproval ?? false}
-          onTogglePlanApproval={() =>
-            updateSettings({
-              requirePlanApproval: !(studioState?.settings.requirePlanApproval ?? false)
-            })
-          }
-          autoFailover={studioState?.settings.autoFailover ?? true}
-          onToggleFailover={() =>
-            updateSettings({ autoFailover: !(studioState?.settings.autoFailover ?? true) })
-          }
-          onOpenModelPicker={() => setModelPickerOpen(true)}
-          messages={messages}
-          permissions={permissions}
-          onReplyPermission={handleReplyPermission}
-          orchestration={orchestration}
-          verification={verification}
-          planApproval={planApproval}
-          onRespondPlanApproval={handleRespondPlanApproval}
+          appVersion={appVersion}
+          engineVersion={status.engine.version}
+          ollamaReady={status.ollama.ok}
           isBusy={isBusy}
-          failoverBanner={failoverBanner}
-          onSend={handleSend}
-          onInterrupt={handleInterrupt}
-          quickPrompts={studioState?.settings.quickPrompts || []}
-          skills={skills}
-          attachedSkillIds={attachedSkillIds}
-          onToggleSkill={toggleSkill}
-          pendingAttachment={pendingAttachment}
-          onClearAttachment={() => setPendingAttachment(null)}
-          onPickImage={(dataUrl, label) => setPendingAttachment({ dataUrl, label })}
-          draftText={draftText}
-          onChangeDraft={setDraftText}
-          onOpenAgents={() => setActiveNav('agents')}
-          onExportChat={handleExportChat}
-          onExecuteSlashCommand={handleExecuteSlashCommand}
-          slashMenuExternalOpen={slashMenuOpen}
-          onChangeSlashMenuExternal={setSlashMenuOpen}
-          voiceLanguage={studioState?.settings.voiceLanguage || 'en-US'}
-          onChangeVoiceLanguage={(lang) => updateSettings({ voiceLanguage: lang })}
-          voiceReadAloud={studioState?.settings.voiceReadAloud ?? false}
-          onToggleVoiceReadAloud={() =>
-            updateSettings({ voiceReadAloud: !(studioState?.settings.voiceReadAloud ?? false) })
-          }
+          gitInfo={gitInfo}
         />
       )}
 
-      <div
-        className="resizer-handle"
-        onMouseDown={() => {
-          resizingRef.current = true;
-        }}
-        title="Drag to resize side panel"
-      />
-
-      <aside className="right-studio" style={{ width: rightWidth }}>
-        {/* Dedicated 6-Tab Right Studio Strip */}
-        <div
-          style={{
-            height: 58,
-            flexShrink: 0,
-            padding: '0 8px',
-            borderBottom: '1px solid var(--md-sys-color-outline-variant)',
-            background: 'var(--md-sys-color-surface-container-lowest)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 2,
-              background: 'var(--md-sys-color-surface-container)',
-              padding: 3,
-              borderRadius: 9999,
-              width: '100%'
-            }}
-          >
-            {(
-              [
-                { id: 'team', label: runningSideCount > 0 ? `Team (${runningSideCount})` : 'Team', Icon: Users },
-                { id: 'plan', label: 'Plan', Icon: FileText },
-                { id: 'notepad', label: 'Notes', Icon: NotebookPen },
-                { id: 'browser', label: 'Web', Icon: Globe },
-                { id: 'files', label: 'Files', Icon: FolderTree },
-                { id: 'customize', label: 'Style', Icon: Palette }
-              ] as const
-            ).map(({ id, label, Icon }) => {
-              const active = rightTab === id;
-              return (
-                <button
-                  key={id}
-                  onClick={() => setRightTab(id)}
-                  style={{
-                    flex: 1,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 4,
-                    height: 30,
-                    padding: '0 6px',
-                    borderRadius: 9999,
-                    border: 'none',
-                    fontSize: 11.5,
-                    fontWeight: active ? 600 : 500,
-                    cursor: 'pointer',
-                    background: active ? 'var(--md-sys-color-surface-container-lowest)' : 'transparent',
-                    color: active ? 'var(--md-sys-color-primary)' : 'var(--md-sys-color-on-surface-variant)',
-                    boxShadow: active ? 'var(--md-elevation-1)' : 'none',
-                    whiteSpace: 'nowrap'
-                  }}
-                >
-                  <Icon size={12} />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-          {rightTab === 'team' && (
-            <SideAgentsPanel
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+          {activeNav === 'projects' ? (
+            <ProjectsView
+              projects={studioState?.projects || []}
+              activeProjectId={activeProject?.id || ''}
+              onSelectProject={handleSelectProject}
+              onAddProject={handleAddProject}
+              onRemoveProject={handleRemoveProject}
+              onOpenProjectSettings={(proj) => setProjectSettingsTarget(proj)}
+              onNewChatInProject={(projId) => handleNewChat(projId)}
+            />
+          ) : activeNav === 'agents' ? (
+            <AgentsView
               agents={studioState?.customAgents || []}
-              sideAgents={sideAgents}
-              onSpawnSideAgent={handleSpawnSideAgent}
-              onMessageSideAgent={handleMessageSideAgent}
-              onSendReportToChat={(sa) => {
-                setDraftText(
-                  `Use these findings from ${sa.agentName}:\n\n${sa.fullOutput.slice(0, 3500)}\n\nNext step:`
-                );
+              activeAgentId={activeAgent.id}
+              models={models}
+              onSelectAgent={(ag) => {
+                setActiveAgentId(ag.id);
+                if (ag.recommendedModel && models.some((m) => m.key === ag.recommendedModel)) {
+                  setSelectedModelKey(ag.recommendedModel);
+                }
                 setActiveNav('chats');
               }}
+              onSaveAgents={(next) => updateStudioState({ customAgents: next })}
             />
-          )}
-          {rightTab === 'plan' && (
-            <PlanArtifactsPanel
+          ) : activeNav === 'skills' ? (
+            <SkillsView
+              skills={skills}
+              attachedSkillIds={attachedSkillIds}
+              onToggleAttach={toggleSkill}
+              projectDir={activeProject?.path || ''}
+              onRefreshSkills={() => refreshEngineData(activeProject?.path)}
+              autoSkills={studioState?.settings.autoSkills ?? true}
+              onToggleAutoSkills={() =>
+                updateSettings({ autoSkills: !(studioState?.settings.autoSkills ?? true) })
+              }
+            />
+          ) : activeNav === 'plugins' ? (
+            <PluginsView />
+          ) : activeNav === 'parity' ? (
+            <ParityDashboardView />
+          ) : (
+            <ChatCanvas
+              onOpenFileInRightPanel={(relPath) => {
+                setTargetFileToOpen({ path: relPath, nonce: Date.now() });
+                if (rightCollapsed) updateSettings({ rightPanelCollapsed: false });
+                setRightTab('files');
+                setActiveNav('chats');
+              }}
+              project={activeProject}
+              activeAgent={activeAgent}
+              selectedModel={selectedModel}
+              intelligenceMode={studioState?.settings.intelligenceMode || 'orchestrated'}
+              onChangeIntelligenceMode={(mode) => updateSettings({ intelligenceMode: mode })}
+              effortLevel={studioState?.settings.effortLevel || 'standard'}
+              onChangeEffortLevel={(level: EffortLevel) => updateSettings({ effortLevel: level })}
+              permissionPreset={studioState?.settings.permissionPreset || 'auto'}
+              onChangePermissionPreset={(preset: PermissionPreset) =>
+                updateSettings({ permissionPreset: preset })
+              }
+              requirePlanApproval={studioState?.settings.requirePlanApproval ?? false}
+              onTogglePlanApproval={() =>
+                updateSettings({
+                  requirePlanApproval: !(studioState?.settings.requirePlanApproval ?? false)
+                })
+              }
+              autoFailover={studioState?.settings.autoFailover ?? true}
+              onToggleFailover={() =>
+                updateSettings({ autoFailover: !(studioState?.settings.autoFailover ?? true) })
+              }
+              onOpenModelPicker={() => setModelPickerOpen(true)}
+              messages={messages}
+              permissions={permissions}
+              onReplyPermission={handleReplyPermission}
               orchestration={orchestration}
               verification={verification}
-              onRunVerificationNow={handleRunVerificationNow}
-              verifyingNow={verifyingNow}
-              artifacts={artifacts}
-              onDeleteArtifact={async (artifactId) => {
-                if (!activeProject) return;
-                await window.gravityAPI.deleteArtifact({
-                  projectDir: activeProject.path,
-                  artifactId
-                });
-                setArtifacts((prev) => prev.filter((a) => a.id !== artifactId));
+              planApproval={planApproval}
+              onRespondPlanApproval={handleRespondPlanApproval}
+              isBusy={isBusy}
+              failoverBanner={failoverBanner}
+              onDismissFailover={() => setFailoverBanner(null)}
+              onSend={handleSend}
+              onInterrupt={handleInterrupt}
+              quickPrompts={studioState?.settings.quickPrompts || []}
+              skills={skills}
+              attachedSkillIds={attachedSkillIds}
+              onToggleSkill={toggleSkill}
+              pendingAttachment={pendingAttachment}
+              onClearAttachment={() => setPendingAttachment(null)}
+              onPickImage={(dataUrl, label) => setPendingAttachment({ dataUrl, label })}
+              draftText={draftText}
+              onChangeDraft={setDraftText}
+              onOpenAgents={() => setActiveNav('agents')}
+              onExportChat={handleExportChat}
+              onExecuteSlashCommand={handleExecuteSlashCommand}
+              slashMenuExternalOpen={slashMenuOpen}
+              onChangeSlashMenuExternal={setSlashMenuOpen}
+              voiceLanguage={studioState?.settings.voiceLanguage || 'en-US'}
+              onChangeVoiceLanguage={(lang) => updateSettings({ voiceLanguage: lang })}
+              voiceReadAloud={studioState?.settings.voiceReadAloud ?? false}
+              onToggleVoiceReadAloud={() =>
+                updateSettings({ voiceReadAloud: !(studioState?.settings.voiceReadAloud ?? false) })
+              }
+              sideAgents={sideAgents}
+              enterToSend={studioState?.settings.enterToSend ?? true}
+              onForkFromMessage={(prompt) => {
+                handleNewChat().then(() => setDraftText(prompt));
               }}
-              onSendArtifactToChat={(art) => {
-                setDraftText(`Let's review and act on this artifact (${art.title}):\n\n${art.content.slice(0, 3500)}`);
-                setActiveNav('chats');
+              onOpenTeamPanel={() => {
+                if (rightCollapsed) updateSettings({ rightPanelCollapsed: false });
+                setRightTab('team');
               }}
-            />
-          )}
-          {rightTab === 'notepad' && (
-            <NotepadPanel
-              projectName={activeProject?.name || 'Project'}
-              notesState={currentNotes}
-              onUpdateNotes={handleUpdateNotes}
-              onSendNoteToChat={handleSendNoteToChat}
-            />
-          )}
-          {rightTab === 'browser' && (
-            <BrowserPanel
-              browserState={currentBrowserState}
-              onUpdateBrowserState={handleUpdateBrowserState}
-              onAnalyzeCapture={handleAnalyzeBrowserCapture}
-              onRunBrowserAgent={handleRunBrowserAgent}
-            />
-          )}
-          {rightTab === 'files' && (
-            <FilesPanel
-              projectPath={activeProject?.path || ''}
-              sessionID={activeSessionId}
-            />
-          )}
-          {rightTab === 'customize' && studioState && (
-            <CustomizePanel
-              settings={studioState.settings}
-              onUpdateSettings={updateSettings}
-              onStartSelfEnhance={handleStartSelfEnhance}
+              onToggleLeftSidebar={() =>
+                updateSettings({ leftSidebarCollapsed: !leftCollapsed })
+              }
+              onToggleRightPanel={() =>
+                updateSettings({ rightPanelCollapsed: !rightCollapsed })
+              }
+              onToggleTerminal={() => setTerminalOpen((v) => !v)}
+              leftCollapsed={leftCollapsed}
+              rightCollapsed={rightCollapsed}
+              terminalOpen={terminalOpen}
             />
           )}
         </div>
-      </aside>
+
+        <TerminalDrawer
+          open={terminalOpen}
+          projectDir={activeProject?.path || ''}
+          output={terminalOutput}
+          running={terminalRunning}
+          lastExit={terminalLastExit}
+          onRunCommand={handleRunTerminalCommand}
+          onKillCommand={handleKillTerminalCommand}
+          onClearOutput={() => {
+            setTerminalOutput('');
+            setTerminalLastExit(null);
+          }}
+          onSendOutputToChat={(text) => {
+            setDraftText((prev) =>
+              `${prev ? prev + '\n\n' : ''}Analyze this terminal output and help fix any issues:\n\`\`\`\n${text}\n\`\`\``
+            );
+            setActiveNav('chats');
+          }}
+          onClose={() => setTerminalOpen(false)}
+        />
+      </div>
+
+      {!rightCollapsed && (
+        <>
+          <div
+            className="resizer-handle"
+            onMouseDown={() => {
+              resizingRef.current = true;
+            }}
+            title="Drag to resize side panel"
+          />
+
+          <aside className="right-studio" style={{ width: rightWidth }}>
+            {/* Dedicated 6-Tab Right Studio Strip */}
+            <div
+              style={{
+                height: 58,
+                flexShrink: 0,
+                padding: '0 8px',
+                borderBottom: '1px solid var(--md-sys-color-outline-variant)',
+                background: 'var(--md-sys-color-surface-container-lowest)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 2,
+                  background: 'var(--md-sys-color-surface-container)',
+                  padding: 3,
+                  borderRadius: 9999,
+                  width: '100%'
+                }}
+              >
+                {(
+                  [
+                    { id: 'team', label: runningSideCount > 0 ? `Team (${runningSideCount})` : 'Team', Icon: Users },
+                    { id: 'plan', label: 'Plan', Icon: FileText },
+                    { id: 'notepad', label: 'Notes', Icon: NotebookPen },
+                    { id: 'browser', label: 'Web', Icon: Globe },
+                    { id: 'files', label: 'Files', Icon: FolderTree },
+                    { id: 'customize', label: 'Style', Icon: Palette }
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = rightTab === id;
+                  return (
+                    <button
+                      key={id}
+                      onClick={() => setRightTab(id)}
+                      style={{
+                        flex: 1,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 4,
+                        height: 30,
+                        padding: '0 6px',
+                        borderRadius: 9999,
+                        border: 'none',
+                        fontSize: 11.5,
+                        fontWeight: active ? 600 : 500,
+                        cursor: 'pointer',
+                        background: active ? 'var(--md-sys-color-surface-container-lowest)' : 'transparent',
+                        color: active ? 'var(--md-sys-color-primary)' : 'var(--md-sys-color-on-surface-variant)',
+                        boxShadow: active ? 'var(--md-elevation-1)' : 'none',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      <Icon size={12} />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+              {rightTab === 'team' && (
+                <SideAgentsPanel
+                  projectDir={activeProject?.path || ''}
+                  agents={studioState?.customAgents || []}
+                  sideAgents={sideAgents}
+                  onSpawnSideAgent={handleSpawnSideAgent}
+                  onMessageSideAgent={handleMessageSideAgent}
+                  onClearSideAgents={async () => {
+                    await window.gravityAPI.clearSideAgents(activeProject?.path);
+                    setSideAgents([]);
+                    notify('Cleared side-agent history', 'info');
+                  }}
+                  onSendReportToChat={(sa) => {
+                    setDraftText(
+                      `Use these findings from ${sa.agentName}:\n\n${sa.fullOutput.slice(0, 3500)}\n\nNext step:`
+                    );
+                    setActiveNav('chats');
+                  }}
+                  onNotify={(msg) => notify(msg, 'info')}
+                />
+              )}
+              {rightTab === 'plan' && (
+                <PlanArtifactsPanel
+                  orchestration={orchestration}
+                  verification={verification}
+                  onRunVerificationNow={handleRunVerificationNow}
+                  verifyingNow={verifyingNow}
+                  artifacts={artifacts}
+                  onDeleteArtifact={async (artifactId) => {
+                    if (!activeProject) return;
+                    await window.gravityAPI.deleteArtifact({
+                      projectDir: activeProject.path,
+                      artifactId
+                    });
+                    setArtifacts((prev) => prev.filter((a) => a.id !== artifactId));
+                  }}
+                  onSendArtifactToChat={(art) => {
+                    setDraftText(`Let's review and act on this artifact (${art.title}):\n\n${art.content.slice(0, 3500)}`);
+                    setActiveNav('chats');
+                  }}
+                />
+              )}
+              {rightTab === 'notepad' && (
+                <NotepadPanel
+                  projectName={activeProject?.name || 'Project'}
+                  notesState={currentNotes}
+                  onUpdateNotes={handleUpdateNotes}
+                  onSendNoteToChat={handleSendNoteToChat}
+                />
+              )}
+              {rightTab === 'browser' && (
+                <BrowserPanel
+                  browserState={currentBrowserState}
+                  onUpdateBrowserState={handleUpdateBrowserState}
+                  onAnalyzeCapture={handleAnalyzeBrowserCapture}
+                  onRunBrowserAgent={handleRunBrowserAgent}
+                  customBookmarks={studioState?.settings.customBookmarks || []}
+                  onAddCustomBookmark={handleAddCustomBookmark}
+                  onRemoveCustomBookmark={handleRemoveCustomBookmark}
+                />
+              )}
+              {rightTab === 'files' && (
+                <FilesPanel
+                  projectPath={activeProject?.path || ''}
+                  sessionID={activeSessionId}
+                  targetFileToOpen={targetFileToOpen}
+                  onInsertMention={(relPath) => {
+                    setDraftText((d) => `${d}${d.endsWith(' ') || !d ? '' : ' '}@${relPath} `);
+                    setActiveNav('chats');
+                  }}
+                  onNotify={(msg) => notify(msg, 'info')}
+                />
+              )}
+              {rightTab === 'customize' && studioState && (
+                <CustomizePanel
+                  settings={studioState.settings}
+                  onUpdateSettings={updateSettings}
+                  onStartSelfEnhance={handleStartSelfEnhance}
+                />
+              )}
+            </div>
+          </aside>
+        </>
+      )}
 
       <ModelPickerModal
         open={modelPickerOpen}
@@ -1194,6 +1539,8 @@ export default function App() {
         onToggleFailover={() =>
           updateSettings({ autoFailover: !(studioState?.settings.autoFailover ?? true) })
         }
+        favoriteModelKeys={studioState?.settings.favoriteModelKeys || []}
+        onToggleFavoriteModel={handleToggleFavoriteModel}
       />
 
       <SettingsModal
@@ -1206,6 +1553,10 @@ export default function App() {
           studioState?.settings.orchestrationModels || DEFAULT_ORCHESTRATION_MODELS
         }
         onUpdateOrchestrationModels={(next) => updateSettings({ orchestrationModels: next })}
+        settings={studioState?.settings}
+        onUpdateSettings={updateSettings}
+        onStateImported={(next) => setStudioState(next)}
+        onNotify={(msg) => notify(msg, 'success')}
       />
 
       <ProjectSettingsModal
@@ -1222,6 +1573,16 @@ export default function App() {
         onRemoveProject={handleRemoveProject}
         canRemove={(studioState?.projects.length || 0) > 1}
       />
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        actions={paletteActions}
+        onClose={() => setCommandPaletteOpen(false)}
+      />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

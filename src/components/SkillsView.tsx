@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Plus, Search, Sparkles, Trash2, Wrench } from 'lucide-react';
+import { Check, Copy, Eye, Plus, Search, Sparkles, Trash2, Wrench, X } from 'lucide-react';
 import type { SkillItem } from '../types';
 
 interface SkillsViewProps {
@@ -12,7 +12,7 @@ interface SkillsViewProps {
   onToggleAutoSkills: () => void;
 }
 
-type FilterTab = 'all' | 'global' | 'antigravity' | 'plugin' | 'project';
+type FilterTab = 'all' | 'attached' | 'global' | 'antigravity' | 'plugin' | 'project';
 
 export const SkillsView: React.FC<SkillsViewProps> = ({
   skills,
@@ -33,9 +33,11 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
     instructions: string;
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [inspectSkill, setInspectSkill] = useState<SkillItem | null>(null);
 
   const counts = {
     all: skills.length,
+    attached: skills.filter((s) => attachedSkillIds.includes(s.slug)).length,
     global: skills.filter((s) => s.scope === 'global').length,
     antigravity: skills.filter((s) => s.scope === 'antigravity').length,
     plugin: skills.filter((s) => s.scope === 'plugin').length,
@@ -43,7 +45,8 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
   };
 
   const filtered = skills.filter((sk) => {
-    if (filter !== 'all' && sk.scope !== filter) return false;
+    if (filter === 'attached' && !attachedSkillIds.includes(sk.slug)) return false;
+    if (filter !== 'all' && filter !== 'attached' && sk.scope !== filter) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     return (
@@ -147,6 +150,7 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
           {(
             [
               { id: 'all', label: `All (${counts.all})` },
+              { id: 'attached', label: `Pinned (${counts.attached})` },
               { id: 'global', label: `Gravity Studio (${counts.global})` },
               { id: 'antigravity', label: `Antigravity (${counts.antigravity})` },
               { id: 'plugin', label: `Plugins (${counts.plugin})` },
@@ -307,14 +311,24 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
                     </div>
                   ) : (
                     sk.instructions && (
-                      <button
-                        className="m3-btn m3-btn-text"
-                        style={{ height: 26, padding: '0 8px', fontSize: 11.5 }}
-                        onClick={() => cloneEditable(sk)}
-                        title="Create your own editable copy"
-                      >
-                        <Copy size={11} /> Clone
-                      </button>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          className="m3-btn m3-btn-text"
+                          style={{ height: 26, padding: '0 7px', fontSize: 11.5 }}
+                          onClick={() => setInspectSkill(sk)}
+                          title="Inspect skill instructions"
+                        >
+                          <Eye size={11} /> View
+                        </button>
+                        <button
+                          className="m3-btn m3-btn-text"
+                          style={{ height: 26, padding: '0 7px', fontSize: 11.5 }}
+                          onClick={() => cloneEditable(sk)}
+                          title="Create your own editable copy"
+                        >
+                          <Copy size={11} /> Clone
+                        </button>
+                      </div>
                     )
                   )}
                 </div>
@@ -351,6 +365,25 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
           );
         })}
       </div>
+
+      {inspectSkill && (
+        <div className="modal-backdrop" onClick={() => setInspectSkill(null)}>
+          <div className="modal-dialog" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--md-sys-color-outline-variant)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <strong style={{ fontSize: 15 }}>{inspectSkill.name}</strong>
+                <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>{inspectSkill.filePath}</div>
+              </div>
+              <button className="m3-icon-btn" onClick={() => setInspectSkill(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <pre style={{ flex: 1, margin: 0, padding: 16, overflowY: 'auto', fontFamily: 'var(--md-font-mono)', fontSize: 12, whiteSpace: 'pre-wrap' }}>
+              {inspectSkill.instructions || inspectSkill.description}
+            </pre>
+          </div>
+        </div>
+      )}
     </main>
   );
 };

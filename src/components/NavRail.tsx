@@ -2,11 +2,13 @@ import React from 'react';
 import {
   Bot,
   FolderGit2,
+  Keyboard,
   MessageSquare,
   Plug,
   Settings,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Wrench,
   Sun,
   Moon
@@ -20,6 +22,9 @@ interface NavRailProps {
   onToggleTheme: () => void;
   engineReady: boolean;
   ollamaReady: boolean;
+  terminalOpen?: boolean;
+  onToggleTerminal?: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; Icon: React.FC<{ size?: number }> }> = [
@@ -39,7 +44,10 @@ export const NavRail: React.FC<NavRailProps> = ({
   themeMode,
   onToggleTheme,
   engineReady,
-  ollamaReady
+  ollamaReady,
+  terminalOpen,
+  onToggleTerminal,
+  onOpenShortcuts
 }) => {
   return (
     <aside className="nav-rail" aria-label="Primary Navigation">
@@ -119,6 +127,29 @@ export const NavRail: React.FC<NavRailProps> = ({
           />
           <span>Local</span>
         </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: 2 }}>
+        {onToggleTerminal && (
+          <button
+            className="m3-icon-btn"
+            style={{ width: 32, height: 32, color: terminalOpen ? 'var(--md-sys-color-primary)' : undefined }}
+            onClick={onToggleTerminal}
+            title="Toggle Terminal (Ctrl+`)"
+          >
+            <Terminal size={16} />
+          </button>
+        )}
+        {onOpenShortcuts && (
+          <button
+            className="m3-icon-btn"
+            style={{ width: 32, height: 32 }}
+            onClick={onOpenShortcuts}
+            title="Keyboard Shortcuts (Ctrl+/)"
+          >
+            <Keyboard size={16} />
+          </button>
+        )}
       </div>
 
       <button

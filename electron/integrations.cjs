@@ -65,6 +65,28 @@ const BUILTIN_PLUGINS = [
     mcpServerName: 'playwright',
     authType: 'mcp-only',
     docsUrl: 'https://playwright.dev'
+  },
+  {
+    id: 'filesystem',
+    name: 'Workspace Filesystem',
+    category: 'custom',
+    description:
+      'Grants safe MCP directory/file tools scoped to your Free & More Usage workspace.',
+    mcpServerName: 'filesystem',
+    authType: 'mcp-only',
+    docsUrl: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem'
+  },
+  {
+    id: 'postgres',
+    name: 'PostgreSQL Database',
+    category: 'database',
+    description:
+      'Inspect schemas and run read/query tools against PostgreSQL via MCP.',
+    mcpServerName: 'postgres',
+    authType: 'token-and-mcp',
+    docsUrl: 'https://github.com/modelcontextprotocol/servers/tree/main/src/postgres',
+    tokenUrl: 'https://supabase.com/dashboard',
+    tokenPlaceholder: 'postgresql://user:pass@host:5432/db'
   }
 ];
 
@@ -250,6 +272,32 @@ async function buildMcpEntry(pluginId) {
       }
     };
   }
+  if (pluginId === 'filesystem') {
+    const workspaceRoot = path.resolve(__dirname, '..', '..');
+    return {
+      ok: true,
+      entry: {
+        type: 'local',
+        command: ['npx', '-y', '@modelcontextprotocol/server-filesystem', workspaceRoot]
+      }
+    };
+  }
+  if (pluginId === 'postgres') {
+    const pgUrl = process.env.POSTGRES_URL || '';
+    if (!pgUrl) {
+      return {
+        ok: false,
+        error: 'Save your PostgreSQL connection URL below first to enable Postgres MCP.'
+      };
+    }
+    return {
+      ok: true,
+      entry: {
+        type: 'local',
+        command: ['npx', '-y', '@modelcontextprotocol/server-postgres', pgUrl]
+      }
+    };
+  }
   if (pluginId === 'github') {
     const token = process.env.GITHUB_PERSONAL_ACCESS_TOKEN || (await getGitHubCliToken());
     if (!token) {
@@ -301,7 +349,8 @@ async function connectPluginToken(pluginId, token, store) {
   const envMap = {
     github: 'GITHUB_PERSONAL_ACCESS_TOKEN',
     vercel: 'VERCEL_TOKEN',
-    supabase: 'SUPABASE_ACCESS_TOKEN'
+    supabase: 'SUPABASE_ACCESS_TOKEN',
+    postgres: 'POSTGRES_URL'
   };
   const envName = envMap[pluginId];
   if (!envName) throw new Error('This integration does not use a token');
@@ -345,6 +394,39 @@ async function removeCustomMcp(name) {
   return { ok: true, ...(await listPlugins()) };
 }
 
+function getRedactedConfigPreview() {
+  const cfg = readOpenCodeConfig();
+  const clone = JSON.parse(JSON.stringify(cfg));
+  const redactSecret = (val) => (typeof val === 'string' && val.length > 0 ? '***REDACTED***' : val);
+
+  if (clone.mcp && clone.mcp.servers) {
+    for (const srv of Object.values(clone.mcp.servers)) {
+      if (srv && srv.environment && typeof srv.environment === 'object') {
+        for (const k of Object.keys(srv.environment)) {
+          if (/(token|key|secret|password|url)/i.test(k)) {
+            srv.environment[k] = redactSecret(srv.environment[k]);
+          }
+        }
+      }
+      if (srv && srv.headers && typeof srv.headers === 'object') {
+        for (const k of Object.keys(srv.headers)) {
+          if (/(auth|token|key|secret)/i.test(k)) {
+            srv.headers[k] = redactSecret(srv.headers[k]);
+          }
+        }
+      }
+      if (Array.isArray(srv?.command)) {
+        srv.command = srv.command.map((arg) =>
+          typeof arg === 'string' && /^(postgresql:\/\/|postgres:\/\/)/i.test(arg)
+            ? '***REDACTED_POSTGRES_URL***'
+            : arg
+        );
+      }
+    }
+  }
+  return JSON.stringify(clone, null, 2);
+}
+
 module.exports = {
   getGitHubCliStatus,
   launchGitHubBrowserLogin,
@@ -352,5 +434,6 @@ module.exports = {
   togglePluginMcp,
   connectPluginToken,
   addCustomMcp,
-  removeCustomMcp
+  removeCustomMcp,
+  getRedactedConfigPreview
 };

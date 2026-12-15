@@ -1,8 +1,15 @@
 import React, { useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   CheckSquare,
+  Copy,
+  Download,
+  Eye,
   HelpCircle,
+  Pencil,
   Plus,
+  Search,
   Send,
   Square,
   Trash2
@@ -24,9 +31,13 @@ export const NotepadPanel: React.FC<NotepadPanelProps> = ({
 }) => {
   const [newTodo, setNewTodo] = useState('');
   const [showGuide, setShowGuide] = useState(false);
+  const [previewMode, setPreviewMode] = useState(false);
+  const [noteFilter, setNoteFilter] = useState('');
 
-  const notes = notesState.notes;
-  const activeNote = notes.find((n) => n.id === notesState.activeNoteId) || notes[0];
+  const notes = notesState.notes.filter(
+    (n) => !noteFilter.trim() || n.title.toLowerCase().includes(noteFilter.toLowerCase()) || n.content.toLowerCase().includes(noteFilter.toLowerCase())
+  );
+  const activeNote = notes.find((n) => n.id === notesState.activeNoteId) || notes[0] || notesState.notes[0];
 
   const updateActive = (patch: Partial<NoteItem>) => {
     if (!activeNote) return;
@@ -117,6 +128,18 @@ export const NotepadPanel: React.FC<NotepadPanelProps> = ({
         </div>
       )}
 
+      {/* Note Search */}
+      <div style={{ position: 'relative' }}>
+        <Search size={12} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--md-sys-color-on-surface-variant)' }} />
+        <input
+          className="m3-input"
+          style={{ height: 28, paddingLeft: 28, fontSize: 12, borderRadius: 9999 }}
+          placeholder="Search notes..."
+          value={noteFilter}
+          onChange={(e) => setNoteFilter(e.target.value)}
+        />
+      </div>
+
       {/* Note Tabs */}
       <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 2 }}>
         {notes.map((n) => {
@@ -170,29 +193,87 @@ export const NotepadPanel: React.FC<NotepadPanelProps> = ({
 
       {activeNote && (
         <>
-          <input
-            className="m3-input"
-            style={{ fontWeight: 600, padding: '8px 12px' }}
-            value={activeNote.title}
-            onChange={(e) => updateActive({ title: e.target.value })}
-            placeholder="Note title..."
-          />
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              className="m3-input"
+              style={{ flex: 1, fontWeight: 600, padding: '7px 12px' }}
+              value={activeNote.title}
+              onChange={(e) => updateActive({ title: e.target.value })}
+              placeholder="Note title..."
+            />
+            <button
+              className="m3-icon-btn"
+              style={{ width: 32, height: 32 }}
+              onClick={() => setPreviewMode((v) => !v)}
+              title={previewMode ? 'Edit Note' : 'Preview Markdown'}
+            >
+              {previewMode ? <Pencil size={14} /> : <Eye size={14} />}
+            </button>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 32, height: 32 }}
+              onClick={() => navigator.clipboard.writeText(activeNote.content).catch(() => {})}
+              title="Copy note text"
+            >
+              <Copy size={14} />
+            </button>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 32, height: 32 }}
+              onClick={() => {
+                const blob = new Blob([`# ${activeNote.title}\n\n${activeNote.content}`], { type: 'text/markdown;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${activeNote.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'note'}.md`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              title="Export note to .md"
+            >
+              <Download size={14} />
+            </button>
+          </div>
 
-          <textarea
-            className="m3-textarea"
-            style={{ flex: 1, minHeight: 150, resize: 'none', lineHeight: 1.55 }}
-            value={activeNote.content}
-            onChange={(e) => updateActive({ content: e.target.value })}
-            placeholder="Write ideas, brainstorm features, paste links, or draft instructions for your AI..."
-          />
+          {previewMode ? (
+            <div
+              className="m3-card md-prose"
+              style={{ flex: 1, minHeight: 150, padding: 12, overflowY: 'auto' }}
+            >
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                {activeNote.content || '*Empty note — switch back to Edit mode to write.*'}
+              </ReactMarkdown>
+            </div>
+          ) : (
+            <textarea
+              className="m3-textarea"
+              style={{ flex: 1, minHeight: 150, resize: 'none', lineHeight: 1.55 }}
+              value={activeNote.content}
+              onChange={(e) => updateActive({ content: e.target.value })}
+              placeholder="Write ideas, brainstorm features, paste links, or draft instructions for your AI..."
+            />
+          )}
 
           {/* Interactive Checklist */}
           <div
             className="m3-card"
             style={{ padding: 10, maxHeight: 185, overflowY: 'auto' }}
           >
-            <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 6 }}>
-              Quick Checklist
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600 }}>
+                Checklist ({(activeNote.todos || []).filter((t) => t.done).length}/{(activeNote.todos || []).length})
+              </span>
+              {(activeNote.todos || []).some((t) => t.done) && (
+                <button
+                  className="m3-btn m3-btn-text"
+                  style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                  onClick={() =>
+                    updateActive({ todos: (activeNote.todos || []).filter((t) => !t.done) })
+                  }
+                >
+                  Clear Completed
+                </button>
+              )}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 8 }}>
               {(activeNote.todos || []).map((t) => (

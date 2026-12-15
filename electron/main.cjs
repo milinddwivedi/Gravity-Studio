@@ -7,6 +7,8 @@ const { GravityOrchestrator } = require('./orchestrator.cjs');
 const { StudioStore, APP_ROOT } = require('./store.cjs');
 const verifier = require('./verifier.cjs');
 const integrations = require('./integrations.cjs');
+const terminal = require('./terminal.cjs');
+const worktrees = require('./worktrees.cjs');
 
 let mainWindow = null;
 let bridge = null;
@@ -41,14 +43,17 @@ function emitToRenderer(payload) {
 async function createWindow() {
   const iconPath = path.join(APP_ROOT, 'build', 'icon.png');
   const hasIcon = fs.existsSync(iconPath);
+  const savedBounds = (!isAuditMode && store?.getState()?.settings?.windowBounds) || {};
+  const initW = Math.max(1080, Number(savedBounds.width) || 1460);
+  const initH = Math.max(680, Number(savedBounds.height) || 920);
 
   mainWindow = new BrowserWindow({
-    width: 1460,
-    height: 920,
+    width: initW,
+    height: initH,
     minWidth: 1080,
     minHeight: 680,
     title: 'Gravity Studio',
-    backgroundColor: '#F8F9FA',
+    backgroundColor: '#FFFFFF',
     autoHideMenuBar: true,
     ...(hasIcon ? { icon: iconPath } : {}),
     webPreferences: {
@@ -58,6 +63,22 @@ async function createWindow() {
       webviewTag: true
     }
   });
+
+  if (!isAuditMode) {
+    let resizeTimer = null;
+    const saveBounds = () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const [width, height] = mainWindow.getSize();
+      try {
+        const cur = store.getState().settings || {};
+        store.updateState({ settings: { ...cur, windowBounds: { width, height } } });
+      } catch {}
+    };
+    mainWindow.on('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(saveBounds, 400);
+    });
+  }
 
   if (devUrl) {
     await mainWindow.loadURL(devUrl);
@@ -88,9 +109,12 @@ async function runVisualAudit(win) {
   });
 
   const settle = async (ms = 450) => {
-    await win.webContents.executeJavaScript(
-      'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))'
-    );
+    await Promise.race([
+      win.webContents.executeJavaScript(
+        'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))'
+      ),
+      new Promise((r) => setTimeout(r, 300))
+    ]);
     await new Promise((r) => setTimeout(r, ms));
   };
 
@@ -286,6 +310,54 @@ async function runVisualAudit(win) {
       ...pluginsCheck,
       pass: Boolean(pluginsCheck?.present && pluginsCheck?.hasGitHub && pluginsCheck?.hasVercel && pluginsCheck?.hasSupabase)
     };
+
+    // 8. Missing-message regression check (optimistic user message survives empty server sync)
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.setNav('chats')`
+    );
+    await settle(200);
+    const optCheck = await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.verifyOptimisticMessage && window.__gravityAudit.verifyOptimisticMessage('Test prompt with Max Team + Deep + Turbo stays visible')`
+    );
+    await settle(200);
+    const domUserMsgCount = await win.webContents.executeJavaScript(
+      `document.querySelectorAll('[data-testid="chat-user-message"]').length`
+    );
+    uiE2eResults.optimisticMessage = {
+      ...(optCheck || {}),
+      domUserMsgCount,
+      pass: Boolean(optCheck?.pass && domUserMsgCount >= 1)
+    };
+
+    // 9. Command Palette Modal
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.openCommandPalette && window.__gravityAudit.openCommandPalette(true)`
+    );
+    await settle(250);
+    const paletteVisible = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="command-palette"]'))`
+    );
+    await snap('07-command-palette.png');
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.openCommandPalette && window.__gravityAudit.openCommandPalette(false)`
+    );
+    await settle(150);
+    uiE2eResults.commandPalette = { pass: paletteVisible };
+
+    // 10. Integrated Terminal Drawer + Files/Diffs Panel
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && (window.__gravityAudit.setRightTab('files'), window.__gravityAudit.openTerminal && window.__gravityAudit.openTerminal(true))`
+    );
+    await settle(300);
+    const terminalVisible = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="terminal-drawer"]'))`
+    );
+    await snap('08-terminal-and-files.png');
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.openTerminal && window.__gravityAudit.openTerminal(false)`
+    );
+    await settle(150);
+    uiE2eResults.terminalDrawer = { pass: terminalVisible };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;
@@ -424,6 +496,116 @@ function registerIpc() {
   ipcMain.handle('files:write', async (_e, { filePath, content }) =>
     store.writeTextFile(filePath, content)
   );
+  ipcMain.handle('files:create', async (_e, { dirPath, relativePath, initialContent }) =>
+    store.createNewFile(dirPath, relativePath, initialContent)
+  );
+  ipcMain.handle('files:reveal', async (_e, targetPath) => {
+    if (targetPath && fs.existsSync(targetPath)) {
+      shell.showItemInFolder(targetPath);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('terminal:run', async (_e, { projectDir, command }) =>
+    terminal.runCommand(projectDir, command, (chunk) => {
+      emitToRenderer({ type: 'terminal-output', ...chunk });
+    })
+  );
+  ipcMain.handle('terminal:kill', async (_e, projectDir) => terminal.killCommand(projectDir));
+
+  ipcMain.handle('worktree:list', async (_e, projectDir) => worktrees.listWorktrees(projectDir));
+  ipcMain.handle('worktree:create', async (_e, { projectDir, label }) =>
+    worktrees.createWorktree(projectDir, label)
+  );
+  ipcMain.handle('worktree:diff', async (_e, worktreePath) =>
+    worktrees.getWorktreeDiff(worktreePath)
+  );
+  ipcMain.handle('worktree:remove', async (_e, { projectDir, worktreePath }) =>
+    worktrees.removeWorktree(projectDir, worktreePath)
+  );
+
+  ipcMain.handle('git:branch', async (_e, projectDir) => {
+    const isGit = await verifier.isGitRepo(projectDir);
+    if (!isGit) return { isGit: false, branch: '', dirtyCount: 0 };
+    const execGit = (args) =>
+      new Promise((resolve) => {
+        execFile('git', args, { cwd: projectDir, windowsHide: true, timeout: 5000 }, (err, out) =>
+          resolve(err ? '' : String(out || '').trim())
+        );
+      });
+    const [branch, status] = await Promise.all([
+      execGit(['rev-parse', '--abbrev-ref', 'HEAD']),
+      execGit(['status', '--short'])
+    ]);
+    return {
+      isGit: true,
+      branch: branch || 'HEAD',
+      dirtyCount: status ? status.split(/\r?\n/).filter(Boolean).length : 0
+    };
+  });
+
+  ipcMain.handle('browser:inspect-dom', async (_e, webContentsId) => {
+    const wc = webContents.fromId(Number(webContentsId));
+    if (!wc || wc.isDestroyed()) throw new Error('Browser view is not ready yet');
+    const img = await wc.capturePage();
+    const screenshotDataUrl = img.toDataURL();
+    let dom = {};
+    try {
+      dom = await wc.executeJavaScript(`(() => {
+        const brokenImages = Array.from(document.querySelectorAll('img'))
+          .filter(img => !img.complete || img.naturalWidth === 0)
+          .map(img => img.getAttribute('src') || '(inline img)')
+          .slice(0, 10);
+        const headings = Array.from(document.querySelectorAll('h1,h2,h3'))
+          .slice(0, 8)
+          .map(el => el.innerText.trim())
+          .filter(Boolean);
+        return {
+          url: location.href,
+          title: document.title,
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          buttonCount: document.querySelectorAll('button').length,
+          linkCount: document.querySelectorAll('a').length,
+          inputCount: document.querySelectorAll('input,textarea,select').length,
+          brokenImages,
+          headings,
+          summary: (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 1400)
+        };
+      })()`);
+    } catch {}
+    return {
+      url: wc.getURL(),
+      title: wc.getTitle(),
+      summary: '',
+      ...dom,
+      screenshotDataUrl
+    };
+  });
+
+  ipcMain.handle('plugins:config-preview', async () => integrations.getRedactedConfigPreview());
+  ipcMain.handle('engine:restart', async () => {
+    try {
+      bridge.stop();
+      await bridge.start();
+      emitToRenderer({ type: 'engine-ready' });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Restart failed' };
+    }
+  });
+
+  ipcMain.handle('store:export-settings', async () => store.exportSettingsJson());
+  ipcMain.handle('store:import-settings', async (_e, rawJson) => store.importSettingsJson(rawJson));
+  ipcMain.handle('store:open-data-dir', async () => {
+    const dataDir = path.join(APP_ROOT, 'data');
+    if (fs.existsSync(dataDir)) {
+      await shell.openPath(dataDir);
+      return true;
+    }
+    return false;
+  });
+  ipcMain.handle('telemetry:reset', async () => store.resetTelemetry());
 
   ipcMain.handle('browser:capture', async (_e, webContentsId) => {
     const wc = webContents.fromId(Number(webContentsId));

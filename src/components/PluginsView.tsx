@@ -32,6 +32,8 @@ export const PluginsView: React.FC = () => {
   const [customType, setCustomType] = useState<'remote' | 'local'>('remote');
   const [customUrl, setCustomUrl] = useState('');
   const [customCmd, setCustomCmd] = useState('');
+  const [configPreview, setConfigPreview] = useState<string | null>(null);
+  const [restartingEngine, setRestartingEngine] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -163,15 +165,62 @@ export const PluginsView: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="m3-btn m3-btn-outlined" onClick={load}>
             <RefreshCw size={14} /> Refresh Status
+          </button>
+          <button
+            className="m3-btn m3-btn-outlined"
+            onClick={async () => {
+              if (configPreview !== null) {
+                setConfigPreview(null);
+              } else {
+                const json = await window.gravityAPI.getPluginsConfigPreview();
+                setConfigPreview(json);
+              }
+            }}
+          >
+            {configPreview !== null ? 'Hide Config' : 'Inspect opencode.json'}
+          </button>
+          <button
+            className="m3-btn m3-btn-outlined"
+            disabled={restartingEngine}
+            onClick={async () => {
+              setRestartingEngine(true);
+              const res = await window.gravityAPI.restartEngine();
+              setRestartingEngine(false);
+              setFeedback(res?.ok ? 'OpenCode engine restarted with latest MCP config.' : res?.error || 'Restart failed');
+            }}
+          >
+            {restartingEngine ? 'Restarting...' : 'Restart Engine'}
           </button>
           <button className="m3-btn m3-btn-tonal" onClick={() => setShowCustomForm((v) => !v)}>
             <Plus size={14} /> Add Custom MCP
           </button>
         </div>
       </div>
+
+      {configPreview !== null && (
+        <div className="m3-card" style={{ padding: 14, marginBottom: 14 }}>
+          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+            ~/.config/opencode/opencode.json (Tokens Redacted)
+          </div>
+          <pre
+            style={{
+              margin: 0,
+              padding: 10,
+              borderRadius: 10,
+              background: 'var(--md-sys-color-surface)',
+              fontFamily: 'var(--md-font-mono)',
+              fontSize: 11.5,
+              maxHeight: 220,
+              overflowY: 'auto'
+            }}
+          >
+            {configPreview}
+          </pre>
+        </div>
+      )}
 
       {feedback && (
         <div

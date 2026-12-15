@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   Check,
   ChevronDown,
   ChevronRight,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   GripVertical,
   MessageCircle,
   MessageSquarePlus,
@@ -16,6 +18,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Trash2,
   X
 } from 'lucide-react';
@@ -29,6 +32,8 @@ interface LeftDrawerProps {
   onAddProject: () => void;
   onReorderProjects: (draggedId: string, targetId: string) => void;
   onOpenProjectSettings: (project: ProjectItem) => void;
+  onRemoveProject?: (projectId: string) => void;
+  onOpenTerminalForProject?: () => void;
   collapsedProjectIds: string[];
   onToggleProjectCollapse: (projectId: string) => void;
   sessions: any[];
@@ -37,7 +42,10 @@ interface LeftDrawerProps {
   onNewChat: (forProjectId?: string) => void;
   onDeleteSession: (id: string) => void;
   pinnedSessionIds: string[];
+  archivedSessionIds?: string[];
   onTogglePinSession: (id: string) => void;
+  onToggleArchiveSession?: (id: string) => void;
+  onBulkSessionAction?: (ids: string[], action: 'pin' | 'archive' | 'delete') => void;
   sessionTitles: Record<string, string>;
   onRenameSession: (id: string, title: string) => void;
   sessionOrder: string[];
@@ -47,6 +55,8 @@ interface LeftDrawerProps {
   appVersion: string;
   engineVersion?: string;
   ollamaReady: boolean;
+  isBusy?: boolean;
+  gitInfo?: { isGit: boolean; branch: string; dirtyCount: number };
 }
 
 export const LeftDrawer: React.FC<LeftDrawerProps> = ({
@@ -57,6 +67,8 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   onAddProject,
   onReorderProjects,
   onOpenProjectSettings,
+  onRemoveProject,
+  onOpenTerminalForProject,
   collapsedProjectIds,
   onToggleProjectCollapse,
   sessions,
@@ -65,7 +77,10 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   onNewChat,
   onDeleteSession,
   pinnedSessionIds,
+  archivedSessionIds = [],
   onTogglePinSession,
+  onToggleArchiveSession,
+  onBulkSessionAction,
   sessionTitles,
   onRenameSession,
   sessionOrder,
@@ -74,7 +89,9 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   onNavigate,
   appVersion,
   engineVersion,
-  ollamaReady
+  ollamaReady,
+  isBusy,
+  gitInfo
 }) => {
   const [search, setSearch] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -84,6 +101,19 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   const [versionHovered, setVersionHovered] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+
+  // Multi-selection on conversations
+  const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const lastClickedIdxRef = useRef<number | null>(null);
+
+  // Right-click context menu
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    kind: 'project' | 'session';
+    target: any;
+  } | null>(null);
 
   // Drag & drop state
   const [dragProjId, setDragProjId] = useState<string | null>(null);
@@ -94,15 +124,28 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!versionMenuOpen) return;
+    if (!versionMenuOpen && !contextMenu) return;
     const onDown = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+      if (versionMenuOpen && popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         setVersionMenuOpen(false);
+      }
+      if (contextMenu) {
+        setContextMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setVersionMenuOpen(false);
+        setContextMenu(null);
       }
     };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [versionMenuOpen]);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [versionMenuOpen, contextMenu]);
 
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
@@ -117,7 +160,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   const getTitle = (s: any) => sessionTitles[s.id] || s.title || 'Coding Session';
 
   const orderIndex = new Map(sessionOrder.map((id, idx) => [id, idx]));
-  const filteredSessions = sessions
+  const matchingSessions = sessions
     .filter((s) => getTitle(s).toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => {
       const aPin = pinnedSessionIds.includes(a.id) ? 1 : 0;
@@ -127,6 +170,229 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
       const bIdx = orderIndex.has(b.id) ? (orderIndex.get(b.id) as number) : 9999;
       return aIdx - bIdx;
     });
+
+  const activeSessionsList = matchingSessions.filter((s) => !archivedSessionIds.includes(s.id));
+  const archivedSessionsList = matchingSessions.filter((s) => archivedSessionIds.includes(s.id));
+
+  const handleSessionClick = (e: React.MouseEvent, s: any, idx: number, list: any[]) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      setSelectedSessionIds((prev) =>
+        prev.includes(s.id) ? prev.filter((id) => id !== s.id) : [...prev, s.id]
+      );
+      lastClickedIdxRef.current = idx;
+      return;
+    }
+    if (e.shiftKey && lastClickedIdxRef.current !== null) {
+      e.preventDefault();
+      const start = Math.min(lastClickedIdxRef.current, idx);
+      const end = Math.max(lastClickedIdxRef.current, idx);
+      const rangeIds = list.slice(start, end + 1).map((item) => item.id);
+      setSelectedSessionIds(Array.from(new Set([...selectedSessionIds, ...rangeIds])));
+      return;
+    }
+    setSelectedSessionIds([]);
+    lastClickedIdxRef.current = idx;
+    onSelectSession(s.id);
+  };
+
+  const renderSessionRow = (s: any, idx: number, list: any[], isArchivedRow = false) => {
+    const isChatSel = s.id === activeSessionId;
+    const isMultiSel = selectedSessionIds.includes(s.id);
+    const isPinned = pinnedSessionIds.includes(s.id);
+    const title = getTitle(s);
+
+    if (renamingId === s.id) {
+      return (
+        <div key={s.id} style={{ display: 'flex', gap: 4, padding: '2px 4px' }}>
+          <input
+            className="m3-input"
+            style={{ height: 26, fontSize: 12, padding: '2px 8px' }}
+            value={renameText}
+            autoFocus
+            onChange={(e) => setRenameText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && renameText.trim()) {
+                onRenameSession(s.id, renameText.trim());
+                setRenamingId(null);
+              } else if (e.key === 'Escape') {
+                setRenamingId(null);
+              }
+            }}
+          />
+          <button
+            className="m3-icon-btn"
+            style={{ width: 24, height: 24 }}
+            onClick={() => {
+              if (renameText.trim()) onRenameSession(s.id, renameText.trim());
+              setRenamingId(null);
+            }}
+          >
+            <Check size={12} />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key={s.id}
+        draggable={!isArchivedRow}
+        onDragStart={(e) => {
+          e.stopPropagation();
+          setDragSessId(s.id);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
+        onDragOver={(e) => {
+          if (!dragSessId || dragSessId === s.id || isArchivedRow) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setDropSessId(s.id);
+        }}
+        onDragLeave={() => {
+          if (dropSessId === s.id) setDropSessId(null);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (dragSessId && dragSessId !== s.id) {
+            onReorderSessions(dragSessId, s.id);
+          }
+          setDragSessId(null);
+          setDropSessId(null);
+        }}
+        onDragEnd={() => {
+          setDragSessId(null);
+          setDropSessId(null);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setContextMenu({ x: e.clientX, y: e.clientY, kind: 'session', target: s });
+        }}
+        className={`ag-row-hover ${dropSessId === s.id ? 'ag-drop-target' : ''}`}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 2,
+          borderRadius: 9,
+          border: isMultiSel ? '1px solid var(--md-sys-color-primary)' : '1px solid transparent',
+          background: isMultiSel
+            ? 'var(--md-sys-color-primary-container)'
+            : isChatSel
+              ? 'var(--md-sys-color-surface-container-highest)'
+              : 'transparent',
+          paddingLeft: 3,
+          paddingRight: 3,
+          opacity: isArchivedRow ? 0.78 : 1
+        }}
+      >
+        {!isArchivedRow && (
+          <span style={{ opacity: 0.38, cursor: 'grab', display: 'inline-flex' }} title="Drag to reorder chat">
+            <GripVertical size={11} />
+          </span>
+        )}
+        <button
+          onClick={(e) => handleSessionClick(e, s, idx, list)}
+          onDoubleClick={() => {
+            setRenamingId(s.id);
+            setRenameText(title);
+          }}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '6px 4px',
+            border: 'none',
+            background: 'transparent',
+            color: 'var(--md-sys-color-on-surface)',
+            cursor: 'pointer',
+            textAlign: 'left'
+          }}
+          title={`${title} (Ctrl/Shift+Click multi-select · Right-click options · Double-click rename)`}
+        >
+          {isChatSel && isBusy ? (
+            <span
+              className="pulse-dot"
+              style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--md-sys-color-primary)', flexShrink: 0 }}
+            />
+          ) : (
+            <MessageCircle size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
+          )}
+          <span
+            style={{
+              fontSize: 12,
+              fontWeight: isChatSel ? 600 : 400,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            {title}
+          </span>
+        </button>
+
+        {confirmDeleteId === s.id ? (
+          <div style={{ display: 'flex', gap: 1 }}>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 22, height: 22, color: 'var(--md-sys-color-error)' }}
+              title="Confirm delete"
+              onClick={() => {
+                onDeleteSession(s.id);
+                setConfirmDeleteId(null);
+              }}
+            >
+              <Check size={12} />
+            </button>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 22, height: 22 }}
+              title="Cancel"
+              onClick={() => setConfirmDeleteId(null)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', gap: 0, flexShrink: 0 }}>
+            <button
+              className="m3-icon-btn"
+              style={{
+                width: 21,
+                height: 21,
+                color: isPinned ? 'var(--md-sys-color-primary)' : undefined
+              }}
+              title={isPinned ? 'Unpin chat' : 'Pin chat'}
+              onClick={() => onTogglePinSession(s.id)}
+            >
+              <Pin size={11} />
+            </button>
+            {onToggleArchiveSession && (
+              <button
+                className="m3-icon-btn"
+                style={{ width: 21, height: 21 }}
+                title={isArchivedRow ? 'Restore from archive' : 'Archive chat'}
+                onClick={() => onToggleArchiveSession(s.id)}
+              >
+                <Archive size={11} />
+              </button>
+            )}
+            <button
+              className="m3-icon-btn"
+              style={{ width: 21, height: 21 }}
+              title="Delete chat"
+              onClick={() => setConfirmDeleteId(s.id)}
+            >
+              <Trash2 size={11} />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <aside className="left-drawer">
@@ -340,6 +606,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             className="m3-input"
             style={{
               paddingLeft: 30,
+              paddingRight: search ? 26 : 10,
               height: 30,
               fontSize: 12,
               borderRadius: 10,
@@ -348,9 +615,84 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             placeholder="Filter projects & chats..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setSearch('');
+            }}
           />
+          {search && (
+            <button
+              className="m3-icon-btn"
+              style={{ position: 'absolute', right: 3, top: '50%', transform: 'translateY(-50%)', width: 22, height: 22 }}
+              onClick={() => setSearch('')}
+            >
+              <X size={11} />
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Multi-Selection Bulk Action Bar */}
+      {selectedSessionIds.length > 0 && onBulkSessionAction && (
+        <div
+          style={{
+            margin: '4px 10px',
+            padding: '6px 8px',
+            borderRadius: 10,
+            background: 'var(--md-sys-color-primary-container)',
+            color: 'var(--md-sys-color-on-primary-container)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 4,
+            fontSize: 11.5
+          }}
+        >
+          <strong>{selectedSessionIds.length} selected</strong>
+          <div style={{ display: 'flex', gap: 2 }}>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 24, height: 24 }}
+              title="Pin selected"
+              onClick={() => {
+                onBulkSessionAction(selectedSessionIds, 'pin');
+                setSelectedSessionIds([]);
+              }}
+            >
+              <Pin size={12} />
+            </button>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 24, height: 24 }}
+              title="Archive selected"
+              onClick={() => {
+                onBulkSessionAction(selectedSessionIds, 'archive');
+                setSelectedSessionIds([]);
+              }}
+            >
+              <Archive size={12} />
+            </button>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 24, height: 24, color: 'var(--md-sys-color-error)' }}
+              title="Delete selected"
+              onClick={() => {
+                onBulkSessionAction(selectedSessionIds, 'delete');
+                setSelectedSessionIds([]);
+              }}
+            >
+              <Trash2 size={12} />
+            </button>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 24, height: 24 }}
+              title="Clear selection"
+              onClick={() => setSelectedSessionIds([])}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Scrollable Nested Projects & Conversations Tree */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '6px 8px 12px' }}>
@@ -425,6 +767,10 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                     setDragProjId(null);
                     setDropProjId(null);
                   }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setContextMenu({ x: e.clientX, y: e.clientY, kind: 'project', target: p });
+                  }}
                   className={dropProjId === p.id ? 'ag-drop-target' : ''}
                   style={{ borderRadius: 10 }}
                 >
@@ -454,11 +800,8 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                       className="m3-icon-btn"
                       style={{ width: 20, height: 20 }}
                       onClick={() => {
-                        if (!isSel) {
-                          onSelectProject(p.id);
-                        } else {
-                          onToggleProjectCollapse(p.id);
-                        }
+                        if (!isSel) onSelectProject(p.id);
+                        else onToggleProjectCollapse(p.id);
                       }}
                       title={showChatsHere ? 'Collapse conversations' : 'Expand conversations'}
                     >
@@ -480,7 +823,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                         textAlign: 'left',
                         color: 'inherit'
                       }}
-                      title={p.path}
+                      title={`${p.path} (Right-click for project actions)`}
                     >
                       <FolderOpen size={14} style={{ flexShrink: 0, opacity: 0.85 }} />
                       <span
@@ -515,10 +858,31 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                     </button>
                   </div>
 
+                  {/* Live Git Branch Strip on Active Expanded Project */}
+                  {showChatsHere && gitInfo?.isGit && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '3px 10px 2px 24px',
+                        fontSize: 10.5,
+                        color: 'var(--md-sys-color-on-surface-variant)'
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <GitBranch size={10} color="var(--md-sys-color-primary)" />
+                        <span>{gitInfo.branch}</span>
+                        {gitInfo.dirtyCount > 0 && <span>· {gitInfo.dirtyCount} edited</span>}
+                      </span>
+                      <span>{activeSessionsList.length} chats</span>
+                    </div>
+                  )}
+
                   {/* Nested Aligned Conversations inside Active Project */}
                   {showChatsHere && (
                     <div className="ag-tree-branch">
-                      {filteredSessions.length === 0 ? (
+                      {activeSessionsList.length === 0 ? (
                         <div
                           style={{
                             padding: '8px 10px',
@@ -531,188 +895,35 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                           No chats yet — type on the right or click New!
                         </div>
                       ) : (
-                        filteredSessions.map((s) => {
-                          const isChatSel = s.id === activeSessionId;
-                          const isPinned = pinnedSessionIds.includes(s.id);
-                          const title = getTitle(s);
+                        activeSessionsList.map((s, idx) => renderSessionRow(s, idx, activeSessionsList, false))
+                      )}
 
-                          if (renamingId === s.id) {
-                            return (
-                              <div key={s.id} style={{ display: 'flex', gap: 4, padding: '2px 4px' }}>
-                                <input
-                                  className="m3-input"
-                                  style={{ height: 26, fontSize: 12, padding: '2px 8px' }}
-                                  value={renameText}
-                                  autoFocus
-                                  onChange={(e) => setRenameText(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' && renameText.trim()) {
-                                      onRenameSession(s.id, renameText.trim());
-                                      setRenamingId(null);
-                                    } else if (e.key === 'Escape') {
-                                      setRenamingId(null);
-                                    }
-                                  }}
-                                />
-                                <button
-                                  className="m3-icon-btn"
-                                  style={{ width: 24, height: 24 }}
-                                  onClick={() => {
-                                    if (renameText.trim()) onRenameSession(s.id, renameText.trim());
-                                    setRenamingId(null);
-                                  }}
-                                >
-                                  <Check size={12} />
-                                </button>
-                              </div>
-                            );
-                          }
-
-                          return (
-                            <div
-                              key={s.id}
-                              draggable
-                              onDragStart={(e) => {
-                                e.stopPropagation();
-                                setDragSessId(s.id);
-                                e.dataTransfer.effectAllowed = 'move';
-                              }}
-                              onDragOver={(e) => {
-                                if (!dragSessId || dragSessId === s.id) return;
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setDropSessId(s.id);
-                              }}
-                              onDragLeave={() => {
-                                if (dropSessId === s.id) setDropSessId(null);
-                              }}
-                              onDrop={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                if (dragSessId && dragSessId !== s.id) {
-                                  onReorderSessions(dragSessId, s.id);
-                                }
-                                setDragSessId(null);
-                                setDropSessId(null);
-                              }}
-                              onDragEnd={() => {
-                                setDragSessId(null);
-                                setDropSessId(null);
-                              }}
-                              className={`ag-row-hover ${dropSessId === s.id ? 'ag-drop-target' : ''}`}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 2,
-                                borderRadius: 9,
-                                background: isChatSel
-                                  ? 'var(--md-sys-color-surface-container-highest)'
-                                  : 'transparent',
-                                paddingLeft: 3,
-                                paddingRight: 3
-                              }}
-                            >
-                              <span
-                                style={{ opacity: 0.38, cursor: 'grab', display: 'inline-flex' }}
-                                title="Drag to reorder chat"
-                              >
-                                <GripVertical size={11} />
-                              </span>
-                              <button
-                                onClick={() => onSelectSession(s.id)}
-                                onDoubleClick={() => {
-                                  setRenamingId(s.id);
-                                  setRenameText(title);
-                                }}
-                                style={{
-                                  flex: 1,
-                                  minWidth: 0,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 6,
-                                  padding: '6px 4px',
-                                  border: 'none',
-                                  background: 'transparent',
-                                  color: 'var(--md-sys-color-on-surface)',
-                                  cursor: 'pointer',
-                                  textAlign: 'left'
-                                }}
-                                title={`${title} (Drag to reorder · Double-click to rename)`}
-                              >
-                                <MessageCircle size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
-                                <span
-                                  style={{
-                                    fontSize: 12,
-                                    fontWeight: isChatSel ? 600 : 400,
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap'
-                                  }}
-                                >
-                                  {title}
-                                </span>
-                              </button>
-
-                              {confirmDeleteId === s.id ? (
-                                <div style={{ display: 'flex', gap: 1 }}>
-                                  <button
-                                    className="m3-icon-btn"
-                                    style={{ width: 22, height: 22, color: 'var(--md-sys-color-error)' }}
-                                    title="Confirm delete"
-                                    onClick={() => {
-                                      onDeleteSession(s.id);
-                                      setConfirmDeleteId(null);
-                                    }}
-                                  >
-                                    <Check size={12} />
-                                  </button>
-                                  <button
-                                    className="m3-icon-btn"
-                                    style={{ width: 22, height: 22 }}
-                                    title="Cancel"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                  >
-                                    <X size={12} />
-                                  </button>
-                                </div>
-                              ) : (
-                                <div style={{ display: 'flex', gap: 0, flexShrink: 0 }}>
-                                  <button
-                                    className="m3-icon-btn"
-                                    style={{
-                                      width: 21,
-                                      height: 21,
-                                      color: isPinned ? 'var(--md-sys-color-primary)' : undefined
-                                    }}
-                                    title={isPinned ? 'Unpin chat' : 'Pin chat'}
-                                    onClick={() => onTogglePinSession(s.id)}
-                                  >
-                                    <Pin size={11} />
-                                  </button>
-                                  <button
-                                    className="m3-icon-btn"
-                                    style={{ width: 21, height: 21 }}
-                                    title="Rename chat"
-                                    onClick={() => {
-                                      setRenamingId(s.id);
-                                      setRenameText(title);
-                                    }}
-                                  >
-                                    <Pencil size={10} />
-                                  </button>
-                                  <button
-                                    className="m3-icon-btn"
-                                    style={{ width: 21, height: 21 }}
-                                    title="Delete chat"
-                                    onClick={() => setConfirmDeleteId(s.id)}
-                                  >
-                                    <Trash2 size={11} />
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })
+                      {archivedSessionsList.length > 0 && (
+                        <div style={{ marginTop: 4 }}>
+                          <button
+                            onClick={() => setShowArchived((v) => !v)}
+                            style={{
+                              width: '100%',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 5,
+                              padding: '4px 6px',
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'var(--md-sys-color-on-surface-variant)',
+                              cursor: 'pointer',
+                              fontSize: 11
+                            }}
+                          >
+                            {showArchived ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                            <Archive size={11} />
+                            <span>Archived ({archivedSessionsList.length})</span>
+                          </button>
+                          {showArchived &&
+                            archivedSessionsList.map((s, idx) =>
+                              renderSessionRow(s, idx, archivedSessionsList, true)
+                            )}
+                        </div>
                       )}
                     </div>
                   )}
@@ -721,6 +932,134 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             })}
         </div>
       </div>
+
+      {/* Right-Click Context Menu */}
+      {contextMenu && (
+        <div
+          className="ag-context-menu"
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 210),
+            top: Math.min(contextMenu.y, window.innerHeight - 220)
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {contextMenu.kind === 'project' ? (
+            <>
+              <button
+                className="ag-row-hover"
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}
+                onClick={() => {
+                  onNewChat(contextMenu.target.id);
+                  setContextMenu(null);
+                }}
+              >
+                <MessageSquarePlus size={13} /> New Chat Here
+              </button>
+              <button
+                className="ag-row-hover"
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}
+                onClick={() => {
+                  onOpenProjectSettings(contextMenu.target);
+                  setContextMenu(null);
+                }}
+              >
+                <Settings size={13} /> Project Settings
+              </button>
+              <button
+                className="ag-row-hover"
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}
+                onClick={() => {
+                  window.gravityAPI.openPath(contextMenu.target.path);
+                  setContextMenu(null);
+                }}
+              >
+                <FolderOpen size={13} /> Open in Explorer
+              </button>
+              {onOpenTerminalForProject && (
+                <button
+                  className="ag-row-hover"
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}
+                  onClick={() => {
+                    onSelectProject(contextMenu.target.id);
+                    onOpenTerminalForProject();
+                    setContextMenu(null);
+                  }}
+                >
+                  <Terminal size={13} /> Open Terminal
+                </button>
+              )}
+              {onRemoveProject && projects.length > 1 && (
+                <button
+                  className="ag-row-hover"
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left', color: 'var(--md-sys-color-error)' }}
+                  onClick={() => {
+                    onRemoveProject(contextMenu.target.id);
+                    setContextMenu(null);
+                  }}
+                >
+                  <Trash2 size={13} /> Remove from List
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                className="ag-row-hover"
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}
+                onClick={() => {
+                  onSelectSession(contextMenu.target.id);
+                  setContextMenu(null);
+                }}
+              >
+                <MessageCircle size={13} /> Open Conversation
+              </button>
+              <button
+                className="ag-row-hover"
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}
+                onClick={() => {
+                  setRenamingId(contextMenu.target.id);
+                  setRenameText(getTitle(contextMenu.target));
+                  setContextMenu(null);
+                }}
+              >
+                <Pencil size={13} /> Rename
+              </button>
+              <button
+                className="ag-row-hover"
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}
+                onClick={() => {
+                  onTogglePinSession(contextMenu.target.id);
+                  setContextMenu(null);
+                }}
+              >
+                <Pin size={13} /> {pinnedSessionIds.includes(contextMenu.target.id) ? 'Unpin' : 'Pin'}
+              </button>
+              {onToggleArchiveSession && (
+                <button
+                  className="ag-row-hover"
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}
+                  onClick={() => {
+                    onToggleArchiveSession(contextMenu.target.id);
+                    setContextMenu(null);
+                  }}
+                >
+                  <Archive size={13} /> {archivedSessionIds.includes(contextMenu.target.id) ? 'Restore' : 'Archive'}
+                </button>
+              )}
+              <button
+                className="ag-row-hover"
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left', color: 'var(--md-sys-color-error)' }}
+                onClick={() => {
+                  onDeleteSession(contextMenu.target.id);
+                  setContextMenu(null);
+                }}
+              >
+                <Trash2 size={13} /> Delete
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Compact Antigravity Footer */}
       <div

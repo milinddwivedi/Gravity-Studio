@@ -3,8 +3,12 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Download,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   XCircle
@@ -24,6 +28,7 @@ export const ParityDashboardView: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'All' | ParityStatus>('All');
   const [search, setSearch] = useState('');
   const [runningTests, setRunningTests] = useState(false);
+  const [expandedTestId, setExpandedTestId] = useState<string | null>(null);
 
   const load = async () => {
     try {
@@ -93,9 +98,30 @@ export const ParityDashboardView: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="m3-btn m3-btn-outlined" onClick={load}>
             <RefreshCw size={14} /> Refresh
+          </button>
+          <button
+            className="m3-btn m3-btn-outlined"
+            onClick={() => {
+              if (!data?.matrix) return;
+              const md = [
+                `# Antigravity Parity Report (${new Date().toLocaleDateString()})`,
+                `Working: ${counts.Working}/${features.length} | Partial: ${counts.Partial} | Broken: ${counts.Broken} | Missing: ${counts.Missing}`,
+                '',
+                ...features.map((f) => `- [${f.status}] **${f.id} ${f.name}**: ${f.evidence}`)
+              ].join('\n');
+              const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `parity-report-${new Date().toISOString().slice(0, 10)}.md`;
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          >
+            <Download size={14} /> Export Report
           </button>
           <button
             className="m3-btn m3-btn-filled"
@@ -146,9 +172,22 @@ export const ParityDashboardView: React.FC = () => {
       {/* Telemetry & Test Suite Row */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12, marginBottom: 18 }}>
         <div className="m3-card" style={{ padding: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 14, marginBottom: 8 }}>
-            <Activity size={16} color="var(--md-sys-color-primary)" />
-            Agent Reliability &amp; Verification Gate
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 7, fontWeight: 600, fontSize: 14, marginBottom: 8 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <Activity size={16} color="var(--md-sys-color-primary)" />
+              Agent Reliability &amp; Verification Gate
+            </span>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 24, height: 24 }}
+              title="Reset telemetry counters"
+              onClick={async () => {
+                await window.gravityAPI.resetTelemetry();
+                await load();
+              }}
+            >
+              <RotateCcw size={12} />
+            </button>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12.5 }}>
             <div>Total Orchestrated Runs: <strong>{telemetry?.totalRuns || 0}</strong></div>
@@ -178,33 +217,57 @@ export const ParityDashboardView: React.FC = () => {
               {tests.map((t: any) => {
                 const isSkipped = t.status === 'skipped';
                 const isPass = t.ok === true || t.status === 'pass';
+                const isOpen = expandedTestId === t.id;
                 return (
-                  <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
-                    {isSkipped ? (
-                      <span
-                        style={{
-                          width: 14,
-                          height: 14,
-                          borderRadius: '50%',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: 10,
-                          color: 'var(--md-sys-color-on-surface-variant)',
-                          border: '1px solid var(--md-sys-color-outline)'
-                        }}
-                      >
-                        -
+                  <div key={t.id}>
+                    <button
+                      onClick={() => setExpandedTestId(isOpen ? null : t.id)}
+                      style={{
+                        width: '100%',
+                        border: 'none',
+                        background: 'transparent',
+                        cursor: 'pointer',
+                        padding: '2px 0',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        fontSize: 12,
+                        textAlign: 'left',
+                        color: 'inherit'
+                      }}
+                    >
+                      {isOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                      {isSkipped ? (
+                        <span
+                          style={{
+                            width: 14,
+                            height: 14,
+                            borderRadius: '50%',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 10,
+                            color: 'var(--md-sys-color-on-surface-variant)',
+                            border: '1px solid var(--md-sys-color-outline)'
+                          }}
+                        >
+                          -
+                        </span>
+                      ) : isPass ? (
+                        <CheckCircle2 size={14} color="var(--md-sys-color-tertiary)" />
+                      ) : (
+                        <XCircle size={14} color="var(--md-sys-color-error)" />
+                      )}
+                      <span style={{ fontWeight: 600 }}>{t.id}</span>
+                      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {t.name}{isSkipped ? ' (skipped)' : ''}
                       </span>
-                    ) : isPass ? (
-                      <CheckCircle2 size={14} color="var(--md-sys-color-tertiary)" />
-                    ) : (
-                      <XCircle size={14} color="var(--md-sys-color-error)" />
+                    </button>
+                    {isOpen && t.detail && (
+                      <div style={{ fontSize: 11, paddingLeft: 24, color: 'var(--md-sys-color-on-surface-variant)', fontFamily: 'var(--md-font-mono)' }}>
+                        {t.detail} {typeof t.durationMs === 'number' ? `(${t.durationMs}ms)` : ''}
+                      </div>
                     )}
-                    <span style={{ fontWeight: 600 }}>{t.id}</span>
-                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {t.name}{isSkipped ? ' (skipped)' : ''}
-                    </span>
                   </div>
                 );
               })}

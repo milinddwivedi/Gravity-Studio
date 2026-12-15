@@ -14,6 +14,8 @@ const {
 const { OpencodeBridge } = require('../electron/opencodeBridge.cjs');
 const verifier = require('../electron/verifier.cjs');
 const integrations = require('../electron/integrations.cjs');
+const terminal = require('../electron/terminal.cjs');
+const worktrees = require('../electron/worktrees.cjs');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
@@ -28,8 +30,7 @@ function runElectronAudit() {
         : path.join(appRoot, 'node_modules', '.bin', 'electron');
     const child = spawn(electronBin, ['.', '--audit-screenshots'], {
       cwd: appRoot,
-      shell: false,
-      windowsHide: true
+      shell: false
     });
     let out = '';
     child.stdout.on('data', (d) => {
@@ -180,6 +181,43 @@ async function main() {
         throw new Error('Secret token pattern leaked in plugins payload!');
       }
       return `autoRouter=ok, plugins=[${ids.join(',')}], gh=${plugRes.githubCli?.summary || 'checked'}`;
+    })
+  );
+
+  tests.push(
+    await runCase('T-08', 'Terminal Runner, Git Worktree Isolation & Redacted Config Security', async () => {
+      const termRes = await terminal.runCommand(appRoot, 'node -v');
+      if (!termRes.ok || !/^v\d+/i.test((termRes.output || '').trim())) {
+        throw new Error(`Terminal runCommand('node -v') failed: ${JSON.stringify(termRes)}`);
+      }
+
+      const preview = integrations.getRedactedConfigPreview();
+      if (typeof preview !== 'string' || !preview.trim().startsWith('{')) {
+        throw new Error(`Redacted config preview failed to return JSON string: ${typeof preview}`);
+      }
+      if (/\b(gho_|ghp_|sbp_|sk-or-|AIza)\w+/i.test(preview)) {
+        throw new Error('Secret token leaked in redacted config preview!');
+      }
+
+      const wtBase = path.join(appRoot, '.gravity-worktrees');
+      const createdWt = await worktrees.createWorktree(appRoot, 't08-test');
+      if (!createdWt.ok || !createdWt.path || !fs.existsSync(createdWt.path)) {
+        throw new Error(`Worktree creation failed: ${JSON.stringify(createdWt)}`);
+      }
+      try {
+        const list = await worktrees.listWorktrees(appRoot);
+        if (!list.some((w) => path.resolve(w.path) === path.resolve(createdWt.path))) {
+          throw new Error('Created worktree not found in listWorktrees');
+        }
+        return `terminal=${termRes.output.trim()}, worktree=created+listed+cleaned, redactedConfig=safe`;
+      } finally {
+        await worktrees.removeWorktree(appRoot, createdWt.path).catch(() => {});
+        try {
+          if (fs.existsSync(wtBase) && fs.readdirSync(wtBase).length === 0) {
+            fs.rmdirSync(wtBase);
+          }
+        } catch {}
+      }
     })
   );
 
@@ -358,7 +396,16 @@ async function main() {
         if (!e2e.pluginsView?.pass) {
           throw new Error(`pluginsView failed: ${JSON.stringify(e2e.pluginsView)}`);
         }
-        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
+        if (!e2e.optimisticMessage?.pass) {
+          throw new Error(`optimisticMessage failed: ${JSON.stringify(e2e.optimisticMessage)}`);
+        }
+        if (!e2e.commandPalette?.pass) {
+          throw new Error(`commandPalette failed: ${JSON.stringify(e2e.commandPalette)}`);
+        }
+        if (!e2e.terminalDrawer?.pass) {
+          throw new Error(`terminalDrawer failed: ${JSON.stringify(e2e.terminalDrawer)}`);
+        }
+        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), cmdPalette=ok, terminalDrawer=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
       })
     );
   }

@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  ArrowDown,
   AtSign,
   Bot,
   Check,
@@ -11,19 +12,24 @@ import {
   Circle,
   Copy,
   Download,
+  GitFork,
   ImagePlus,
   Loader2,
   Mic,
   MicOff,
+  PanelLeft,
+  PanelRight,
   Pencil,
   Quote,
   RotateCcw,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
   Slash,
   Sparkles,
   Square,
+  Terminal,
   Users,
   Volume2,
   VolumeX,
@@ -44,6 +50,7 @@ import type {
   ProjectItem,
   QuickPrompt,
   SessionMessage,
+  SideAgentRecord,
   SkillItem,
   VerificationResult
 } from '../types';
@@ -110,11 +117,27 @@ interface ChatCanvasProps {
   voiceReadAloud: boolean;
   onToggleVoiceReadAloud: () => void;
   onOpenFileInRightPanel?: (relPath: string) => void;
+  sideAgents?: SideAgentRecord[];
+  enterToSend?: boolean;
+  onDismissFailover?: () => void;
+  onForkFromMessage?: (text: string) => void;
+  onOpenTeamPanel?: () => void;
+  onToggleLeftSidebar?: () => void;
+  onToggleRightPanel?: () => void;
+  onToggleTerminal?: () => void;
+  leftCollapsed?: boolean;
+  rightCollapsed?: boolean;
+  terminalOpen?: boolean;
 }
 
 const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const [copied, setCopied] = useState(false);
   const preRef = useRef<HTMLPreElement | null>(null);
+  let lang = 'code';
+  if (React.isValidElement(children) && typeof (children.props as any)?.className === 'string') {
+    const m = (children.props as any).className.match(/language-(\S+)/);
+    if (m && m[1]) lang = m[1];
+  }
   const handleCopy = () => {
     const text = preRef.current?.innerText || '';
     navigator.clipboard
@@ -127,6 +150,21 @@ const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   };
   return (
     <div style={{ position: 'relative' }}>
+      <span
+        style={{
+          position: 'absolute',
+          top: 9,
+          left: 12,
+          fontSize: 10,
+          fontFamily: 'var(--md-font-mono)',
+          textTransform: 'uppercase',
+          letterSpacing: '0.04em',
+          color: 'var(--md-sys-color-on-surface-variant)',
+          opacity: 0.78
+        }}
+      >
+        {lang}
+      </span>
       <button
         onClick={handleCopy}
         className="m3-chip"
@@ -142,7 +180,7 @@ const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
         {copied ? <Check size={11} /> : <Copy size={11} />}
         {copied ? 'Copied' : 'Copy'}
       </button>
-      <pre ref={preRef}>{children}</pre>
+      <pre ref={preRef} style={{ paddingTop: 32 }}>{children}</pre>
     </div>
   );
 };
@@ -205,7 +243,18 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   onChangeVoiceLanguage,
   voiceReadAloud,
   onToggleVoiceReadAloud,
-  onOpenFileInRightPanel
+  onOpenFileInRightPanel,
+  sideAgents = [],
+  enterToSend = true,
+  onDismissFailover,
+  onForkFromMessage,
+  onOpenTeamPanel,
+  onToggleLeftSidebar,
+  onToggleRightPanel,
+  onToggleTerminal,
+  leftCollapsed,
+  rightCollapsed,
+  terminalOpen
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -216,12 +265,20 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const [slashMenuLocalOpen, setSlashMenuLocalOpen] = useState(false);
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
+  const [selectedSlashIdx, setSelectedSlashIdx] = useState(0);
+  const [selectedMentionIdx, setSelectedMentionIdx] = useState(0);
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [expandedReason, setExpandedReason] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [hoveredMsgId, setHoveredMsgId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [planFeedback, setPlanFeedback] = useState('');
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [busySeconds, setBusySeconds] = useState(0);
+  const [composerDragOver, setComposerDragOver] = useState(false);
+  const userScrolledUpRef = useRef(false);
 
   // Voice Dictation State
   const [micState, setMicState] = useState<'idle' | 'listening' | 'transcribing'>('idle');
@@ -245,7 +302,30 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   }, [draftText]);
 
   useEffect(() => {
-    if (scrollRef.current) {
+    if (!isBusy) {
+      setBusySeconds(0);
+      return;
+    }
+    const t = setInterval(() => setBusySeconds((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [isBusy]);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setChatSearchOpen((v) => !v);
+      } else if (e.key === 'Escape' && chatSearchOpen) {
+        setChatSearchOpen(false);
+        setChatSearchQuery('');
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [chatSearchOpen]);
+
+  useEffect(() => {
+    if (scrollRef.current && !userScrolledUpRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages.length, isBusy, orchestration?.stage, planApproval?.runId]);
@@ -384,7 +464,48 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
       if (skillMenuOpen) setSkillMenuOpen(false);
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
+
+    if (mentionMenuOpen && matchingFiles.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedMentionIdx((i) => (i + 1) % matchingFiles.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedMentionIdx((i) => (i - 1 + matchingFiles.length) % matchingFiles.length);
+        return;
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault();
+        insertMention(matchingFiles[Math.min(selectedMentionIdx, matchingFiles.length - 1)]);
+        return;
+      }
+    }
+
+    if (slashOpen && matchingCommands.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedSlashIdx((i) => (i + 1) % matchingCommands.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedSlashIdx((i) => (i - 1 + matchingCommands.length) % matchingCommands.length);
+        return;
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault();
+        const item = matchingCommands[Math.min(selectedSlashIdx, matchingCommands.length - 1)];
+        setSlashOpen(false);
+        if (draftText.startsWith('/')) onChangeDraft('');
+        onExecuteSlashCommand(item.cmd);
+        return;
+      }
+    }
+
+    const sendCombo = enterToSend ? e.key === 'Enter' && !e.shiftKey : e.key === 'Enter' && e.ctrlKey;
+    if (sendCombo) {
       e.preventDefault();
       if (!isBusy && (draftText.trim() || pendingAttachment)) {
         const trimmed = draftText.trim();
@@ -397,6 +518,29 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         setSlashOpen(false);
         setMentionMenuOpen(false);
         onSend(draftText);
+      }
+    }
+  };
+
+  const readDroppedOrPastedImage = (file: File) => {
+    if (!file.type.startsWith('image/')) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onPickImage(reader.result, file.name || 'pasted-image.png');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgItem = items.find((it) => it.type.startsWith('image/'));
+    if (imgItem) {
+      const f = imgItem.getAsFile();
+      if (f) {
+        e.preventDefault();
+        readDroppedOrPastedImage(f);
       }
     }
   };
@@ -574,6 +718,24 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          {onToggleLeftSidebar && (
+            <button
+              className="m3-icon-btn"
+              style={{ width: 28, height: 28, color: leftCollapsed ? 'var(--md-sys-color-primary)' : undefined }}
+              onClick={onToggleLeftSidebar}
+              title="Toggle Left Sidebar (Ctrl+Shift+B)"
+            >
+              <PanelLeft size={14} />
+            </button>
+          )}
+          <button
+            className={`m3-icon-btn ${chatSearchOpen ? 'active' : ''}`}
+            style={{ width: 28, height: 28 }}
+            onClick={() => setChatSearchOpen((v) => !v)}
+            title="Search inside this chat (Ctrl+F)"
+          >
+            <Search size={14} />
+          </button>
           {intelligenceMode !== 'fast' && permissionPreset === 'auto' && (
             <button
               className={`m3-chip ${requirePlanApproval ? 'active' : ''}`}
@@ -607,10 +769,75 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               Export
             </button>
           )}
+          {onToggleTerminal && (
+            <button
+              className="m3-icon-btn"
+              style={{ width: 28, height: 28, color: terminalOpen ? 'var(--md-sys-color-primary)' : undefined }}
+              onClick={onToggleTerminal}
+              title="Toggle Terminal (Ctrl+`)"
+            >
+              <Terminal size={14} />
+            </button>
+          )}
+          {onToggleRightPanel && (
+            <button
+              className="m3-icon-btn"
+              style={{ width: 28, height: 28, color: rightCollapsed ? 'var(--md-sys-color-primary)' : undefined }}
+              onClick={onToggleRightPanel}
+              title="Toggle Right Panel"
+            >
+              <PanelRight size={14} />
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Auto-Failover Banner */}
+      {/* In-Chat Search Bar */}
+      {chatSearchOpen && (
+        <div
+          style={{
+            padding: '6px 16px',
+            borderBottom: '1px solid var(--md-sys-color-outline-variant)',
+            background: 'var(--md-sys-color-surface-container-low)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8
+          }}
+        >
+          <Search size={13} color="var(--md-sys-color-primary)" />
+          <input
+            className="m3-input"
+            style={{ height: 28, fontSize: 12, maxWidth: 320, borderRadius: 9999 }}
+            placeholder="Find text in this conversation..."
+            autoFocus
+            value={chatSearchQuery}
+            onChange={(e) => setChatSearchQuery(e.target.value)}
+          />
+          {chatSearchQuery.trim() && (
+            <span style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+              {visibleMessages.filter((m) => {
+                const body = m.type === 'user'
+                  ? m.metadata?.displayPrompt || m.text || ''
+                  : (m.content || []).map((p) => p.text || '').join(' ');
+                return body.toLowerCase().includes(chatSearchQuery.toLowerCase());
+              }).length} match(es)
+            </span>
+          )}
+          <div style={{ flex: 1 }} />
+          <button
+            className="m3-icon-btn"
+            style={{ width: 24, height: 24 }}
+            onClick={() => {
+              setChatSearchOpen(false);
+              setChatSearchQuery('');
+            }}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Auto-Failover / Info Banner */}
       {failoverBanner && (
         <div
           style={{
@@ -620,11 +847,19 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             fontSize: 12,
             display: 'flex',
             alignItems: 'center',
+            justifyContent: 'space-between',
             gap: 8
           }}
         >
-          <Zap size={14} />
-          <span>{failoverBanner}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Zap size={14} />
+            <span>{failoverBanner}</span>
+          </div>
+          {onDismissFailover && (
+            <button className="m3-icon-btn" style={{ width: 22, height: 22 }} onClick={onDismissFailover}>
+              <X size={12} />
+            </button>
+          )}
         </div>
       )}
 
@@ -684,10 +919,18 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
       {/* Messages Area (Editorial Antigravity Reading Column) */}
       <div
         ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          const far = distFromBottom > 160;
+          userScrolledUpRef.current = far;
+          setShowJumpLatest(far);
+        }}
         style={{
           flex: 1,
           overflowY: 'auto',
-          padding: '22px 24px'
+          padding: '22px 24px',
+          position: 'relative'
         }}
       >
         <div
@@ -807,9 +1050,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             if (msg.type === 'user') {
               const display = msg.metadata?.displayPrompt || msg.text || '';
               const activeSk = msg.metadata?.activeSkills || [];
+              const isSearchHit =
+                chatSearchQuery.trim() &&
+                display.toLowerCase().includes(chatSearchQuery.toLowerCase());
               return (
                 <div
                   key={msg.id}
+                  data-testid="chat-user-message"
                   onMouseEnter={() => setHoveredMsgId(msg.id)}
                   onMouseLeave={() => setHoveredMsgId(null)}
                   style={{ alignSelf: 'flex-end', maxWidth: '76%', position: 'relative' }}
@@ -818,7 +1065,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     style={{
                       background: 'var(--md-sys-color-primary-container)',
                       color: 'var(--md-sys-color-on-primary-container)',
-                      border: '1px solid var(--md-sys-color-outline-variant)',
+                      border: isSearchHit
+                        ? '2px solid var(--md-sys-color-primary)'
+                        : '1px solid var(--md-sys-color-outline-variant)',
                       padding: '10px 15px',
                       borderRadius: '18px 18px 6px 18px',
                       fontSize: 13.5,
@@ -944,6 +1193,11 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   <span style={{ opacity: 0.8 }}>
                     {msg.model ? `${msg.model.providerID}/${msg.model.id}` : ''}
                   </span>
+                  {msg.time?.completed && (
+                    <span style={{ opacity: 0.65, fontSize: 11 }}>
+                      · {new Date(msg.time.completed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  )}
                   {!msg.time?.completed && <span className="pulse-dot">· Working...</span>}
                 </div>
 
@@ -1098,6 +1352,29 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     >
                       <Quote size={11} /> Quote
                     </button>
+                    {'speechSynthesis' in window && (
+                      <button
+                        className="m3-chip"
+                        style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
+                        onClick={() => {
+                          window.speechSynthesis.cancel();
+                          const u = new SpeechSynthesisUtterance(combinedText.slice(0, 700));
+                          u.lang = voiceLanguage;
+                          window.speechSynthesis.speak(u);
+                        }}
+                      >
+                        <Volume2 size={11} /> Read
+                      </button>
+                    )}
+                    {onForkFromMessage && (
+                      <button
+                        className="m3-chip"
+                        style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
+                        onClick={() => onForkFromMessage(combinedText)}
+                      >
+                        <GitFork size={11} /> Fork
+                      </button>
+                    )}
                     <button
                       className="m3-chip"
                       style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
@@ -1113,6 +1390,91 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               </div>
             );
           })
+        )}
+
+        {/* Live In-Chat Agent & Orchestration Activity Card */}
+        {isBusy && (
+          <div
+            className="m3-card"
+            data-testid="live-orchestration-card"
+            style={{
+              padding: '12px 15px',
+              background: 'var(--md-sys-color-surface-container-low)',
+              borderRadius: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                <Loader2 size={14} className="pulse-dot" color="var(--md-sys-color-primary)" />
+                <strong>{orchestration?.focusText || 'Starting AI team...'}</strong>
+              </div>
+              <span style={{ fontSize: 11.5, fontFamily: 'var(--md-font-mono)', color: 'var(--md-sys-color-on-surface-variant)' }}>
+                {Math.floor(busySeconds / 60)}:{String(busySeconds % 60).padStart(2, '0')}
+              </span>
+            </div>
+
+            {orchestration?.autoRoutedAgent && (
+              <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                Auto-routed to <strong>{orchestration.autoRoutedAgent.name}</strong> ({orchestration.autoRoutedAgent.reason})
+              </div>
+            )}
+
+            {orchestration?.steps && orchestration.steps.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {orchestration.steps.map((s) => (
+                  <span
+                    key={s.id}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      fontSize: 11,
+                      padding: '2px 9px',
+                      borderRadius: 9999,
+                      background:
+                        s.status === 'in_progress'
+                          ? 'var(--md-sys-color-primary-container)'
+                          : 'var(--md-sys-color-surface-container)',
+                      color:
+                        s.status === 'in_progress'
+                          ? 'var(--md-sys-color-on-primary-container)'
+                          : 'var(--md-sys-color-on-surface-variant)'
+                    }}
+                  >
+                    {s.status === 'done' ? (
+                      <CheckCircle2 size={11} color="var(--md-sys-color-tertiary)" />
+                    ) : s.status === 'in_progress' ? (
+                      <Loader2 size={11} className="pulse-dot" />
+                    ) : (
+                      <Circle size={11} />
+                    )}
+                    {s.title}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {sideAgents.filter((sa) => sa.status === 'running').length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)' }}>Parallel agents:</span>
+                {sideAgents
+                  .filter((sa) => sa.status === 'running')
+                  .map((sa) => (
+                    <button
+                      key={sa.id}
+                      className="m3-chip"
+                      style={{ height: 22, fontSize: 10.5, padding: '0 8px', borderRadius: 9999 }}
+                      onClick={onOpenTeamPanel}
+                    >
+                      <Loader2 size={10} className="pulse-dot" /> {sa.agentName}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
         )}
 
         {/* Verification Gate Result Card */}
@@ -1266,6 +1628,32 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         </div>
       </div>
 
+      {/* Floating Jump-to-Latest Button */}
+      {showJumpLatest && (
+        <div style={{ position: 'relative', height: 0 }}>
+          <button
+            className="m3-btn m3-btn-tonal"
+            style={{
+              position: 'absolute',
+              bottom: 12,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              height: 30,
+              fontSize: 11.5,
+              boxShadow: 'var(--md-elevation-2)',
+              zIndex: 30
+            }}
+            onClick={() => {
+              userScrolledUpRef.current = false;
+              setShowJumpLatest(false);
+              if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+            }}
+          >
+            <ArrowDown size={13} /> Jump to Latest
+          </button>
+        </div>
+      )}
+
       {/* Exact Antigravity Curved Dynamic Composer */}
       <div style={{ padding: '6px 20px 14px', flexShrink: 0, position: 'relative' }}>
         <div style={{ maxWidth: 820, width: '100%', margin: '0 auto', position: 'relative' }}>
@@ -1289,9 +1677,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             <div style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', color: 'var(--md-sys-color-primary)' }}>
               Reference Workspace File (@)
             </div>
-            {matchingFiles.map((f) => (
+            {matchingFiles.map((f, idx) => (
               <button
                 key={f}
+                onMouseEnter={() => setSelectedMentionIdx(idx)}
                 onClick={() => insertMention(f)}
                 style={{
                   width: '100%',
@@ -1299,7 +1688,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   padding: '6px 8px',
                   borderRadius: 8,
                   border: 'none',
-                  background: 'transparent',
+                  background:
+                    idx === selectedMentionIdx ? 'var(--md-sys-color-secondary-container)' : 'transparent',
                   cursor: 'pointer',
                   fontSize: 12,
                   fontFamily: 'var(--md-font-mono)'
@@ -1340,9 +1730,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 <X size={13} />
               </button>
             </div>
-            {matchingCommands.map((item) => (
+            {matchingCommands.map((item, idx) => (
               <button
                 key={item.cmd}
+                onMouseEnter={() => setSelectedSlashIdx(idx)}
                 onClick={() => {
                   setSlashOpen(false);
                   if (draftText.startsWith('/')) onChangeDraft('');
@@ -1354,7 +1745,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   padding: '8px 10px',
                   borderRadius: 10,
                   border: 'none',
-                  background: 'transparent',
+                  background:
+                    idx === selectedSlashIdx ? 'var(--md-sys-color-secondary-container)' : 'transparent',
                   cursor: 'pointer',
                   display: 'flex',
                   flexDirection: 'column',
@@ -1422,7 +1814,25 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </div>
         )}
 
-        <div className="ag-composer-box">
+        <div
+          className={`ag-composer-box ${composerDragOver ? 'ag-drop-target' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setComposerDragOver(true);
+          }}
+          onDragLeave={() => setComposerDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setComposerDragOver(false);
+            const files = Array.from(e.dataTransfer?.files || []);
+            const img = files.find((f) => f.type.startsWith('image/'));
+            if (img) {
+              readDroppedOrPastedImage(img);
+            } else if (files[0]) {
+              onChangeDraft(`${draftText}${draftText.trim() ? ' ' : ''}@${files[0].name} `);
+            }
+          }}
+        >
           {(pendingAttachment || attachedSkillIds.length > 0) && (
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               {pendingAttachment && (
@@ -1475,7 +1885,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             value={draftText}
             onChange={(e) => handleDraftChange(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={`Ask anything, type "@" for files, or "/" for workflows...`}
+            onPaste={handlePaste}
+            placeholder={`Ask anything, type "@" for files, "/" for workflows, or paste a screenshot...`}
             style={{
               width: '100%',
               minHeight: 44,
@@ -1666,6 +2077,21 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 {voiceReadAloud ? <Volume2 size={15} /> : <VolumeX size={15} />}
               </button>
 
+              {draftText.trim().length > 0 && (
+                <>
+                  <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                    ~{Math.max(1, Math.ceil(draftText.length / 4))} tok
+                  </span>
+                  <button
+                    className="m3-icon-btn"
+                    style={{ width: 24, height: 24 }}
+                    onClick={() => onChangeDraft('')}
+                    title="Clear draft"
+                  >
+                    <X size={12} />
+                  </button>
+                </>
+              )}
               {isBusy ? (
                 <button
                   className="m3-btn"

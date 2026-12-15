@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Cpu, Globe, Search, ShieldCheck, Sparkles, X, Zap } from 'lucide-react';
+import { Check, Cpu, Globe, Search, ShieldCheck, Sparkles, Star, X, Zap } from 'lucide-react';
 import type { ModelInfo } from '../types';
 
 interface ModelPickerModalProps {
@@ -10,6 +10,8 @@ interface ModelPickerModalProps {
   onSelectModel: (key: string) => void;
   autoFailover: boolean;
   onToggleFailover: () => void;
+  favoriteModelKeys?: string[];
+  onToggleFavoriteModel?: (key: string) => void;
 }
 
 export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
@@ -19,17 +21,27 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   selectedModel,
   onSelectModel,
   autoFailover,
-  onToggleFailover
+  onToggleFailover,
+  favoriteModelKeys = [],
+  onToggleFavoriteModel
 }) => {
   const [query, setQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'favorites' | 'free' | 'offline'>('all');
   if (!open) return null;
 
-  const filtered = models.filter(
-    (m) =>
+  const filtered = models.filter((m) => {
+    if (filterMode === 'favorites' && !favoriteModelKeys.includes(m.key)) return false;
+    if (filterMode === 'free' && !m.isFree) return false;
+    if (filterMode === 'offline' && !m.isOffline) return false;
+    if (!query.trim()) return true;
+    return (
       m.name.toLowerCase().includes(query.toLowerCase()) ||
       m.bestFor.toLowerCase().includes(query.toLowerCase()) ||
       m.key.toLowerCase().includes(query.toLowerCase())
-  );
+    );
+  });
+
+  const favoritesList = filtered.filter((m) => favoriteModelKeys.includes(m.key));
 
   const recommendedCloud = filtered.filter(
     (m) =>
@@ -115,7 +127,23 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                     {m.badge}
                   </div>
                 </div>
-                {isSel && <Check size={18} style={{ flexShrink: 0, marginTop: 2 }} />}
+                  {onToggleFavoriteModel && (
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleFavoriteModel(m.key);
+                      }}
+                      title={favoriteModelKeys.includes(m.key) ? 'Remove from favorites' : 'Pin to favorites'}
+                      style={{ cursor: 'pointer', padding: 2 }}
+                    >
+                      <Star
+                        size={15}
+                        fill={favoriteModelKeys.includes(m.key) ? '#f59e0b' : 'none'}
+                        color={favoriteModelKeys.includes(m.key) ? '#f59e0b' : 'var(--md-sys-color-outline)'}
+                      />
+                    </span>
+                  )}
+                  {isSel && <Check size={18} style={{ flexShrink: 0, marginTop: 2 }} />}
               </button>
             );
           })}
@@ -163,14 +191,26 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
             flexWrap: 'wrap'
           }}
         >
-          <button
-            onClick={onToggleFailover}
-            className={`m3-chip ${autoFailover ? 'active' : ''}`}
-            style={{ height: 34, borderRadius: 9999 }}
-          >
-            <Zap size={14} />
-            Auto-Failover: {autoFailover ? 'ON (Switches automatically if busy)' : 'OFF'}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              onClick={onToggleFailover}
+              className={`m3-chip ${autoFailover ? 'active' : ''}`}
+              style={{ height: 30, borderRadius: 9999 }}
+            >
+              <Zap size={13} />
+              Failover: {autoFailover ? 'ON' : 'OFF'}
+            </button>
+            {(['all', 'favorites', 'free', 'offline'] as const).map((fm) => (
+              <button
+                key={fm}
+                className={`m3-chip ${filterMode === fm ? 'active' : ''}`}
+                style={{ height: 30, borderRadius: 9999, textTransform: 'capitalize' }}
+                onClick={() => setFilterMode(fm)}
+              >
+                {fm === 'favorites' ? `★ Starred (${favoriteModelKeys.length})` : fm}
+              </button>
+            ))}
+          </div>
 
           <div style={{ position: 'relative', width: 250 }}>
             <Search
@@ -194,6 +234,14 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px' }}>
+          {filterMode !== 'favorites' && favoritesList.length > 0 &&
+            renderGroup(
+              'Starred Favorites',
+              'Your pinned go-to models.',
+              favoritesList,
+              <Star size={18} color="#f59e0b" />
+            )}
+
           {renderGroup(
             'Recommended Free Cloud Models (No Login Needed)',
             'Top picks for coding, screenshots, and huge projects.',

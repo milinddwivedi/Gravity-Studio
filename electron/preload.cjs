@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('gravityAPI', {
   // Engine & Models
   getStatus: () => ipcRenderer.invoke('engine:status'),
+  restartEngine: () => ipcRenderer.invoke('engine:restart'),
   listModels: (directory) => ipcRenderer.invoke('engine:models', directory),
   listMcpServers: (directory) => ipcRenderer.invoke('engine:mcp', directory),
 
@@ -47,6 +48,19 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   getState: () => ipcRenderer.invoke('store:get-state'),
   updateState: (patch) => ipcRenderer.invoke('store:update-state', patch),
   pickFolder: () => ipcRenderer.invoke('dialog:pick-folder'),
+  exportSettings: () => ipcRenderer.invoke('store:export-settings'),
+  importSettings: (rawJson) => ipcRenderer.invoke('store:import-settings', rawJson),
+  openDataDir: () => ipcRenderer.invoke('store:open-data-dir'),
+  resetTelemetry: () => ipcRenderer.invoke('telemetry:reset'),
+
+  // Terminal & Git Worktrees
+  runTerminalCommand: (payload) => ipcRenderer.invoke('terminal:run', payload),
+  killTerminalCommand: (projectDir) => ipcRenderer.invoke('terminal:kill', projectDir),
+  listWorktrees: (projectDir) => ipcRenderer.invoke('worktree:list', projectDir),
+  createWorktree: (payload) => ipcRenderer.invoke('worktree:create', payload),
+  getWorktreeDiff: (worktreePath) => ipcRenderer.invoke('worktree:diff', worktreePath),
+  removeWorktree: (payload) => ipcRenderer.invoke('worktree:remove', payload),
+  getGitBranch: (projectDir) => ipcRenderer.invoke('git:branch', projectDir),
 
   // Skills
   listSkills: (projectDir) => ipcRenderer.invoke('skills:list', projectDir),
@@ -57,9 +71,13 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   listFiles: (dirPath) => ipcRenderer.invoke('files:list', dirPath),
   readFile: (filePath) => ipcRenderer.invoke('files:read', filePath),
   writeFile: (payload) => ipcRenderer.invoke('files:write', payload),
+  createFile: (payload) => ipcRenderer.invoke('files:create', payload),
+  revealFile: (targetPath) => ipcRenderer.invoke('files:reveal', targetPath),
 
   // Embedded Browser Capture & App/Plugins/Project Docs
   captureWebview: (webContentsId) => ipcRenderer.invoke('browser:capture', webContentsId),
+  inspectWebviewDom: (webContentsId) => ipcRenderer.invoke('browser:inspect-dom', webContentsId),
+  getPluginsConfigPreview: () => ipcRenderer.invoke('plugins:config-preview'),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   openPath: (dirPath) => ipcRenderer.invoke('shell:open-path', dirPath),
   getAppInfo: () => ipcRenderer.invoke('app:info'),

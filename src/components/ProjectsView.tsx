@@ -1,5 +1,5 @@
-import React from 'react';
-import { Check, FolderOpen, FolderPlus, Sparkles, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check, FolderOpen, FolderPlus, MessageSquarePlus, Search, Settings, Sparkles, Trash2 } from 'lucide-react';
 import type { ProjectItem } from '../types';
 
 interface ProjectsViewProps {
@@ -8,6 +8,8 @@ interface ProjectsViewProps {
   onSelectProject: (id: string) => void;
   onAddProject: () => void;
   onRemoveProject: (id: string) => void;
+  onOpenProjectSettings?: (project: ProjectItem) => void;
+  onNewChatInProject?: (projectId: string) => void;
 }
 
 export const ProjectsView: React.FC<ProjectsViewProps> = ({
@@ -15,8 +17,19 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   activeProjectId,
   onSelectProject,
   onAddProject,
-  onRemoveProject
+  onRemoveProject,
+  onOpenProjectSettings,
+  onNewChatInProject
 }) => {
+  const [search, setSearch] = useState('');
+
+  const filtered = projects.filter(
+    (p) =>
+      !search.trim() ||
+      p.name.toLowerCase().includes(search.toLowerCase()) ||
+      p.path.toLowerCase().includes(search.toLowerCase())
+  );
+
   return (
     <main className="center-stage" style={{ padding: 24, overflowY: 'auto' }}>
       <div
@@ -25,7 +38,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           alignItems: 'center',
           justifyContent: 'space-between',
           marginBottom: 18,
-          gap: 12
+          gap: 12,
+          flexWrap: 'wrap'
         }}
       >
         <div>
@@ -33,13 +47,25 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             Your Projects &amp; Workspaces
           </h2>
           <div style={{ fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
-            Open any folder on your computer to code, keep notes, and test live pages.
+            Open any folder on your computer to code, keep notes, run terminal commands, and test live pages.
           </div>
         </div>
-        <button className="m3-btn m3-btn-filled" onClick={onAddProject}>
-          <FolderPlus size={16} />
-          Open Folder
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ position: 'relative', width: 200 }}>
+            <Search size={13} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--md-sys-color-on-surface-variant)' }} />
+            <input
+              className="m3-input"
+              style={{ height: 34, paddingLeft: 30, fontSize: 12.5, borderRadius: 9999 }}
+              placeholder="Search projects..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <button className="m3-btn m3-btn-filled" onClick={onAddProject}>
+            <FolderPlus size={16} />
+            Open Folder
+          </button>
+        </div>
       </div>
 
       <div
@@ -49,7 +75,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           gap: 12
         }}
       >
-        {projects.map((p) => {
+        {filtered.map((p) => {
           const isActive = p.id === activeProjectId;
           return (
             <div
@@ -87,16 +113,36 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     {p.isSelf ? <Sparkles size={19} /> : <FolderOpen size={19} />}
                   </div>
 
-                  {!p.isSelf && projects.length > 1 && (
+                  <div style={{ display: 'flex', gap: 3 }}>
                     <button
                       className="m3-icon-btn"
                       style={{ width: 28, height: 28 }}
-                      title="Remove from workspace list (does not delete files)"
-                      onClick={() => onRemoveProject(p.id)}
+                      title="Reveal folder in Windows Explorer"
+                      onClick={() => window.gravityAPI.openPath(p.path)}
                     >
-                      <Trash2 size={14} />
+                      <FolderOpen size={14} />
                     </button>
-                  )}
+                    {onOpenProjectSettings && (
+                      <button
+                        className="m3-icon-btn"
+                        style={{ width: 28, height: 28 }}
+                        title="Project Settings"
+                        onClick={() => onOpenProjectSettings(p)}
+                      >
+                        <Settings size={14} />
+                      </button>
+                    )}
+                    {!p.isSelf && projects.length > 1 && (
+                      <button
+                        className="m3-icon-btn"
+                        style={{ width: 28, height: 28 }}
+                        title="Remove from workspace list (does not delete files)"
+                        onClick={() => onRemoveProject(p.id)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 4 }}>{p.name}</div>
@@ -112,18 +158,31 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 </div>
               </div>
 
-              <button
-                className={`m3-btn ${isActive ? 'm3-btn-tonal' : 'm3-btn-filled'}`}
-                onClick={() => onSelectProject(p.id)}
-              >
-                {isActive ? (
-                  <>
-                    <Check size={14} /> Active Workspace
-                  </>
-                ) : (
-                  'Open Workspace'
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  className={`m3-btn ${isActive ? 'm3-btn-tonal' : 'm3-btn-filled'}`}
+                  style={{ flex: 1 }}
+                  onClick={() => onSelectProject(p.id)}
+                >
+                  {isActive ? (
+                    <>
+                      <Check size={14} /> Active Workspace
+                    </>
+                  ) : (
+                    'Open Workspace'
+                  )}
+                </button>
+                {onNewChatInProject && (
+                  <button
+                    className="m3-btn m3-btn-outlined"
+                    style={{ padding: '0 10px' }}
+                    onClick={() => onNewChatInProject(p.id)}
+                    title="Start new chat in this project"
+                  >
+                    <MessageSquarePlus size={14} />
+                  </button>
                 )}
-              </button>
+              </div>
             </div>
           );
         })}

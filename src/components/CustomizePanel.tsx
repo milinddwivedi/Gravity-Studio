@@ -143,19 +143,43 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
                 className={`m3-chip ${active ? 'active' : ''}`}
                 style={{ borderRadius: 9999 }}
               >
-                <span
-                  style={{
-                    width: 12,
-                    height: 12,
-                    borderRadius: '50%',
-                    background: s.color
-                  }}
-                />
-                {s.label}
-                {active && <Check size={12} />}
-              </button>
-            );
-          })}
+            <span
+              style={{
+                width: 12,
+                height: 12,
+                borderRadius: '50%',
+                background: s.color
+              }}
+            />
+            {s.label}
+            {active && <Check size={12} />}
+          </button>
+        );
+      })}
+        </div>
+
+        <div style={{ fontSize: 12, fontWeight: 600, marginTop: 12, marginBottom: 6 }}>Font Size &amp; Curves</div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {(['small', 'default', 'large'] as const).map((fs) => (
+            <button
+              key={fs}
+              className={`m3-chip ${(settings.fontSizeScale || 'default') === fs ? 'active' : ''}`}
+              style={{ height: 26, fontSize: 11, textTransform: 'capitalize' }}
+              onClick={() => onUpdateSettings({ fontSizeScale: fs })}
+            >
+              Font: {fs}
+            </button>
+          ))}
+          {(['crisp', 'antigravity', 'expressive'] as const).map((cv) => (
+            <button
+              key={cv}
+              className={`m3-chip ${(settings.composerCurve || 'antigravity') === cv ? 'active' : ''}`}
+              style={{ height: 26, fontSize: 11, textTransform: 'capitalize' }}
+              onClick={() => onUpdateSettings({ composerCurve: cv })}
+            >
+              Curve: {cv}
+            </button>
+          ))}
         </div>
       </div>
 

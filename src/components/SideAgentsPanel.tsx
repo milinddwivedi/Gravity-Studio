@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -6,46 +6,77 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
+  GitBranch,
   Loader2,
   Plus,
   Send,
   Sparkles,
+  Trash2,
   XCircle
 } from 'lucide-react';
-import type { CustomAgent, SideAgentRecord } from '../types';
+import type { CustomAgent, SideAgentRecord, WorktreeInfo } from '../types';
 
 interface SideAgentsPanelProps {
+  projectDir: string;
   agents: CustomAgent[];
   sideAgents: SideAgentRecord[];
-  onSpawnSideAgent: (agent: CustomAgent, taskText: string) => void;
+  onSpawnSideAgent: (agent: CustomAgent, taskText: string, useWorktree?: boolean) => void;
   onMessageSideAgent: (sideAgentId: string, text: string) => void;
+  onClearSideAgents: () => void;
   onSendReportToChat: (record: SideAgentRecord) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
+  projectDir,
   agents,
   sideAgents,
   onSpawnSideAgent,
   onMessageSideAgent,
-  onSendReportToChat
+  onClearSideAgents,
+  onSendReportToChat,
+  onNotify
 }) => {
   const [selectedAgentId, setSelectedAgentId] = useState(
     agents.find((a) => a.id === 'codebase-researcher')?.id || agents[0]?.id || ''
   );
   const [taskText, setTaskText] = useState('');
+  const [useWorktree, setUseWorktree] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'done' | 'error'>('all');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [followups, setFollowups] = useState<Record<string, string>>({});
+  const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
+  const [showWorktrees, setShowWorktrees] = useState(false);
+  const [worktreeDiffText, setWorktreeDiffText] = useState<string | null>(null);
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
 
+  const loadWorktrees = async () => {
+    if (!projectDir) return;
+    try {
+      const list = await window.gravityAPI.listWorktrees(projectDir);
+      setWorktrees(Array.isArray(list) ? list : []);
+    } catch {
+      setWorktrees([]);
+    }
+  };
+
+  useEffect(() => {
+    if (showWorktrees) loadWorktrees();
+  }, [showWorktrees, projectDir, sideAgents.length]);
+
   const handleLaunch = () => {
     if (!selectedAgent || !taskText.trim()) return;
-    onSpawnSideAgent(selectedAgent, taskText.trim());
+    onSpawnSideAgent(selectedAgent, taskText.trim(), useWorktree);
     setTaskText('');
   };
 
+  const filtered = sideAgents.filter((sa) => statusFilter === 'all' || sa.status === statusFilter);
+  const gravityWorktrees = worktrees.filter((w) => w.isGravity);
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 14, gap: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 14, gap: 10 }}>
       {/* Spawn Parallel Side Agent Box */}
       <div className="m3-card" style={{ padding: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13.5, marginBottom: 6 }}>
@@ -53,7 +84,7 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
           Launch a Parallel Side Agent
         </div>
         <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 8 }}>
-          Runs in the background without blocking your main chat — just like Antigravity.
+          Runs independently without blocking main chat — optionally inside an isolated Git worktree.
         </div>
 
         <select
@@ -69,11 +100,11 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
           ))}
         </select>
 
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
           <input
             className="m3-input"
             style={{ height: 34, fontSize: 12.5, padding: '4px 12px' }}
-            placeholder="Ask side agent to research, review, or audit..."
+            placeholder="Ask side agent to research, edit in worktree, or audit..."
             value={taskText}
             onChange={(e) => setTaskText(e.target.value)}
             onKeyDown={(e) => {
@@ -89,15 +120,133 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
             <Plus size={14} /> Run
           </button>
         </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={useWorktree}
+              onChange={(e) => setUseWorktree(e.target.checked)}
+            />
+            <GitBranch size={12} color="var(--md-sys-color-primary)" />
+            <span>Isolate in Git Worktree</span>
+          </label>
+
+          <button
+            className="m3-chip"
+            style={{ height: 24, fontSize: 11, borderRadius: 9999 }}
+            onClick={() => setShowWorktrees((v) => !v)}
+          >
+            Worktrees ({gravityWorktrees.length})
+          </button>
+        </div>
+
+        {showWorktrees && (
+          <div
+            style={{
+              marginTop: 8,
+              paddingTop: 8,
+              borderTop: '1px solid var(--md-sys-color-outline-variant)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6
+            }}
+          >
+            {gravityWorktrees.length === 0 ? (
+              <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                No isolated agent worktrees active right now.
+              </div>
+            ) : (
+              gravityWorktrees.map((wt) => (
+                <div
+                  key={wt.path}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    fontSize: 11.5,
+                    background: 'var(--md-sys-color-surface-container)',
+                    padding: '5px 8px',
+                    borderRadius: 8
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--md-font-mono)' }}>
+                    {wt.path.split(/[\\/]/).pop()} ({wt.head})
+                  </span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 22, fontSize: 10.5, padding: '0 7px' }}
+                      onClick={async () => {
+                        const d = await window.gravityAPI.getWorktreeDiff(wt.path);
+                        setWorktreeDiffText(d?.diff || `${d?.changedFiles?.length || 0} changed file(s)`);
+                      }}
+                    >
+                      Diff
+                    </button>
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 22, height: 22 }}
+                      title="Remove isolated worktree"
+                      onClick={async () => {
+                        await window.gravityAPI.removeWorktree({ projectDir, worktreePath: wt.path });
+                        await loadWorktrees();
+                        onNotify?.('Removed worktree cleanly.');
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+            {worktreeDiffText && (
+              <pre
+                style={{
+                  margin: 0,
+                  padding: 8,
+                  borderRadius: 8,
+                  background: 'var(--md-sys-color-surface)',
+                  fontSize: 10.5,
+                  maxHeight: 110,
+                  overflowY: 'auto'
+                }}
+              >
+                {worktreeDiffText}
+              </pre>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Active & Past Side Agents */}
-      <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-        Team Activity ({sideAgents.length})
+      {/* Filter & Clear Controls */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 4 }}>
+          {(['all', 'running', 'done', 'error'] as const).map((st) => (
+            <button
+              key={st}
+              className={`m3-chip ${statusFilter === st ? 'active' : ''}`}
+              style={{ height: 24, fontSize: 11, borderRadius: 9999, padding: '0 9px', textTransform: 'capitalize' }}
+              onClick={() => setStatusFilter(st)}
+            >
+              {st}
+            </button>
+          ))}
+        </div>
+        {sideAgents.length > 0 && (
+          <button
+            className="m3-btn m3-btn-text"
+            style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+            onClick={onClearSideAgents}
+          >
+            Clear ({sideAgents.length})
+          </button>
+        )}
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {sideAgents.length === 0 ? (
+        {filtered.length === 0 ? (
           <div
             className="m3-card"
             style={{
@@ -110,15 +259,19 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
           >
             <Bot size={26} style={{ marginBottom: 8, opacity: 0.7 }} />
             <div style={{ fontWeight: 600, color: 'var(--md-sys-color-on-surface)', marginBottom: 4 }}>
-              No Side Agents Running Yet
+              No Matching Side Agents
             </div>
             Use <strong>Plan &amp; Build</strong> or <strong>Max Team</strong> mode in chat to
-            automatically coordinate Planner, Builder, and Reviewer agents — or launch one above!
+            automatically coordinate agents — or launch one above!
           </div>
         ) : (
-          sideAgents.map((sa) => {
+          filtered.map((sa) => {
             const isOpen = Boolean(expanded[sa.id]);
             const followText = followups[sa.id] || '';
+            const secs =
+              sa.completedAt && sa.createdAt
+                ? `${((sa.completedAt - sa.createdAt) / 1000).toFixed(1)}s`
+                : null;
             return (
               <div key={sa.id} className="m3-card" style={{ padding: 12 }}>
                 <div
@@ -139,6 +292,11 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                       <CheckCircle2 size={14} color="var(--md-sys-color-tertiary)" />
                     )}
                     <span style={{ fontWeight: 600, fontSize: 13 }}>{sa.agentName}</span>
+                    {secs && (
+                      <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                        · {secs}
+                      </span>
+                    )}
                   </div>
 
                   <span
@@ -165,24 +323,36 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                   {sa.prompt}
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                   <button
                     className="m3-chip"
-                    style={{ height: 26, fontSize: 11 }}
+                    style={{ height: 25, fontSize: 11, borderRadius: 9999 }}
                     onClick={() => setExpanded((prev) => ({ ...prev, [sa.id]: !prev[sa.id] }))}
                   >
                     {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    {isOpen ? 'Hide Report' : 'View Report'}
+                    {isOpen ? 'Hide' : 'Report'}
                   </button>
 
                   {sa.status === 'done' && (
-                    <button
-                      className="m3-btn m3-btn-tonal"
-                      style={{ height: 26, padding: '0 10px', fontSize: 11 }}
-                      onClick={() => onSendReportToChat(sa)}
-                    >
-                      <Send size={11} /> Use in Main Chat
-                    </button>
+                    <>
+                      <button
+                        className="m3-chip"
+                        style={{ height: 25, fontSize: 11, borderRadius: 9999 }}
+                        onClick={() => {
+                          navigator.clipboard.writeText(sa.fullOutput || sa.summary).catch(() => {});
+                          onNotify?.(`Copied ${sa.agentName} report`);
+                        }}
+                      >
+                        <Copy size={11} /> Copy
+                      </button>
+                      <button
+                        className="m3-btn m3-btn-tonal"
+                        style={{ height: 25, padding: '0 9px', fontSize: 11 }}
+                        onClick={() => onSendReportToChat(sa)}
+                      >
+                        <Send size={11} /> Use in Chat
+                      </button>
+                    </>
                   )}
                 </div>
 
