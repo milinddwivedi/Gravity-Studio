@@ -402,10 +402,16 @@ export default function App() {
         } else if (evt.type === 'failover-notice') {
           if (evt.isChildSession) return;
           if (evt.sessionID && evt.sessionID !== activeSessionIdRef.current) return;
-          setFailoverBanner(
-            `Switched automatically from ${evt.from} to ${evt.toLabel} so you can keep coding.`
-          );
-          setSelectedModelKey(evt.to);
+          if (String(evt.to || '').startsWith('ollama/')) {
+            setFailoverBanner(
+              `Used offline fallback (${evt.toLabel}) for this turn — will automatically retry cloud models next turn.`
+            );
+          } else {
+            setFailoverBanner(
+              `Switched automatically from ${evt.from} to ${evt.toLabel} so you can keep coding.`
+            );
+            setSelectedModelKey(evt.to);
+          }
         }
       });
     })();
@@ -1455,6 +1461,15 @@ export default function App() {
               failoverBanner={failoverBanner}
               onDismissFailover={() => setFailoverBanner(null)}
               onSend={handleSend}
+              onRetryWithCloud={(promptText) => {
+                const cloudPick =
+                  models.find((m) => m.key === 'google/gemini-flash-latest') ||
+                  models.find((m) => m.key === 'opencode/deepseek-v4.1-flash-free') ||
+                  models.find((m) => !m.isOffline);
+                if (cloudPick) setSelectedModelKey(cloudPick.key);
+                setFailoverBanner(null);
+                handleSend(promptText);
+              }}
               onInterrupt={handleInterrupt}
               quickPrompts={studioState?.settings.quickPrompts || []}
               skills={skills}

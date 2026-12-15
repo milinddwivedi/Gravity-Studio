@@ -735,6 +735,13 @@ function registerIpc() {
     try {
       await bridge.connectProviderKey(providerId, cleanKey);
     } catch {}
+
+    // Restart engine cleanly so opencode serve picks up newly saved env keys right away
+    try {
+      bridge.stop();
+      await bridge.start();
+      emitToRenderer({ type: 'engine-ready' });
+    } catch {}
     return { ok: true };
   });
 

@@ -133,27 +133,59 @@ interface ChatCanvasProps {
   onRemoveQueued?: (id: string) => void;
   onEditQueued?: (id: string) => void;
   onSendQueuedNow?: (id: string) => void;
+  onRetryWithCloud?: (promptText: string) => void;
 }
 
-function isRawToolJsonText(text: string): { isRaw: boolean; toolName?: string } {
-  let trimmed = String(text || '').trim();
-  if (!trimmed) return { isRaw: false };
+function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: string; toolName?: string } {
+  const raw = String(text || '');
+  let trimmed = raw.trim();
+  if (!trimmed) return { isBroken: false };
   const fenced = trimmed.match(/^```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```$/);
   if (fenced) trimmed = fenced[1].trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return { isRaw: false };
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { isRaw: false };
-    const keys = Object.keys(parsed);
-    const hasName = typeof parsed.name === 'string' && parsed.name.trim().length > 0;
-    const hasArgs =
-      (parsed.arguments !== undefined && (typeof parsed.arguments === 'object' || typeof parsed.arguments === 'string')) ||
-      (parsed.parameters !== undefined && (typeof parsed.parameters === 'object' || typeof parsed.parameters === 'string'));
-    const allowed = keys.every((k) => k === 'name' || k === 'arguments' || k === 'parameters' || k === 'id' || k === 'type');
-    return hasName && hasArgs && allowed ? { isRaw: true, toolName: parsed.name } : { isRaw: false };
-  } catch {
-    return { isRaw: false };
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const keys = Object.keys(parsed);
+        const hasName = typeof parsed.name === 'string' && parsed.name.trim().length > 0;
+        const hasArgs =
+          (parsed.arguments !== undefined && (typeof parsed.arguments === 'object' || typeof parsed.arguments === 'string')) ||
+          (parsed.parameters !== undefined && (typeof parsed.parameters === 'object' || typeof parsed.parameters === 'string'));
+        const allowed = keys.every((k) => k === 'name' || k === 'arguments' || k === 'parameters' || k === 'id' || k === 'type');
+        if (hasName && hasArgs && allowed) {
+          return { isBroken: true, reason: 'tool_json', toolName: parsed.name };
+        }
+      }
+    } catch {}
   }
+
+  const codeBlockRe = /```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```/g;
+  let match: RegExpExecArray | null;
+  while ((match = codeBlockRe.exec(raw)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1].trim());
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        typeof parsed.name === 'string' &&
+        /^(read|edit|write|bash|grep|glob|ls|list|patch|shell|run|webfetch)$/i.test(parsed.name.trim()) &&
+        (parsed.arguments !== undefined || parsed.parameters !== undefined)
+      ) {
+        return { isBroken: true, reason: 'embedded_tool_json', toolName: parsed.name };
+      }
+    } catch {}
+  }
+
+  if (
+    /\bas an ai(?:\s+language)?\s+model\b[\s\S]{0,180}\b(?:don't|do not|cannot|can't|unable to)\s+(?:have\s+)?(?:direct\s+)?access\s+to\s+(?:your\s+)?(?:codebase|files|repository|local|filesystem|computer|project)\b/i.test(
+      raw
+    )
+  ) {
+    return { isBroken: true, reason: 'false_refusal' };
+  }
+
+  return { isBroken: false };
 }
 
 type RenderMessage = SessionMessage & { _collapsedRetries?: number };
@@ -319,7 +351,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   onQueueMessage,
   onRemoveQueued,
   onEditQueued,
-  onSendQueuedNow
+  onSendQueuedNow,
+  onRetryWithCloud
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1376,9 +1409,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 )}
 
                 {(() => {
-                  const rawCheck =
-                    toolParts.length === 0 && combinedText ? isRawToolJsonText(combinedText) : { isRaw: false };
-                  if (rawCheck.isRaw) {
+                  const brokenCheck =
+                    toolParts.length === 0 && combinedText ? detectBrokenAgentReply(combinedText) : { isBroken: false };
+                  if (brokenCheck.isBroken) {
                     return (
                       <div
                         data-testid="raw-tool-json-notice"
@@ -1396,7 +1429,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       >
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                           <span>
-                            <strong>{msg.model?.id || 'Fallback model'}</strong> printed raw tool JSON (<code>{rawCheck.toolName}</code>) instead of executing it.
+                            {brokenCheck.reason === 'false_refusal' ? (
+                              <>
+                                <strong>{msg.model?.id || 'Fallback model'}</strong> answered like a plain text chatbot without using workspace tools.
+                              </>
+                            ) : (
+                              <>
+                                <strong>{msg.model?.id || 'Fallback model'}</strong> printed raw tool JSON (<code>{brokenCheck.toolName}</code>) instead of executing it.
+                              </>
+                            )}
                           </span>
                           <button
                             className="m3-btn m3-btn-tonal"
@@ -1404,10 +1445,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                             disabled={isBusy}
                             onClick={() => {
                               const lastUser = [...visibleMessages].reverse().find((m) => m.type === 'user');
-                              if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '');
+                              const prompt = lastUser?.metadata?.displayPrompt || lastUser?.text || '';
+                              if (prompt) {
+                                (onRetryWithCloud || onSend)(prompt);
+                              }
                             }}
                           >
-                            <RotateCcw size={12} /> Retry Turn
+                            <RotateCcw size={12} /> Retry with Cloud Model
                           </button>
                         </div>
                         <pre
@@ -1418,7 +1462,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                             background: 'rgba(0,0,0,0.08)',
                             fontSize: 11,
                             fontFamily: 'var(--md-font-mono)',
-                            overflowX: 'auto'
+                            overflowX: 'auto',
+                            maxHeight: 160,
+                            whiteSpace: 'pre-wrap'
                           }}
                         >
                           {combinedText}

@@ -11,7 +11,7 @@ const {
   isDestructivePermission,
   selectAutoAgent
 } = require('../electron/orchestrator.cjs');
-const { OpencodeBridge, isRawToolCallJsonText } = require('../electron/opencodeBridge.cjs');
+const { OpencodeBridge, isRawToolCallJsonText, isBrokenAgentReplyText } = require('../electron/opencodeBridge.cjs');
 const verifier = require('../electron/verifier.cjs');
 const integrations = require('../electron/integrations.cjs');
 const terminal = require('../electron/terminal.cjs');
@@ -231,6 +231,23 @@ async function main() {
       }
       if (isRawToolCallJsonText('Sure, I updated `database.py` cleanly.')) {
         throw new Error('Did not expect normal prose to match raw tool JSON');
+      }
+      if (
+        !isBrokenAgentReplyText(
+          '3. Review the plan file:\n\n```json\n{"name": "read", "arguments": {"path": "D:/Milind/plan.md"}}\n```\n\nLet me know!'
+        )
+      ) {
+        throw new Error('Expected embedded JSON tool-call block in prose to be detected');
+      }
+      if (
+        !isBrokenAgentReplyText(
+          "I'm sorry, but as an AI language model, I don't have direct access to your codebase or files."
+        )
+      ) {
+        throw new Error('Expected false chatbot refusal to be detected');
+      }
+      if (isBrokenAgentReplyText('Done! I edited `database.py` to remove queued recordings and verified tests pass.')) {
+        throw new Error('Did not expect normal completed summary to be flagged broken');
       }
 
       const events = [];

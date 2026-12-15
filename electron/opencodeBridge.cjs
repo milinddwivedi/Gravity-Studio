@@ -6,10 +6,16 @@ const path = require('path');
 
 const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
-  { providerID: 'opencode', id: 'mimo-v2.6-flash-free', label: 'MiMo V2.6 Flash Free' },
   { providerID: 'opencode', id: 'subq-savant-1.4-free', label: 'SubQ Savant 1.4 Free' },
+  { providerID: 'opencode', id: 'mimo-v2.6-flash-free', label: 'MiMo V2.6 Flash Free' },
   { providerID: 'opencode', id: 'nemotron-3.5-lightning-free', label: 'Nemotron 3.5 Lightning Free' },
   { providerID: 'opencode', id: 'nemotron-3.5-super-vl-free', label: 'Nemotron 3.5 Super VL Free' },
+  { providerID: 'opencode', id: 'big-pickle', label: 'Big Pickle Free' },
+  { providerID: 'opencode', id: 'flint-v1.1-free', label: 'Flint 1.1 Free' },
+  { providerID: 'opencode', id: 'hy4-flash-free', label: 'HY4 Flash Free' },
+  { providerID: 'opencode', id: 'iceman-free', label: 'Iceman Free' },
+  { providerID: 'opencode', id: 'muse-ember-1.1-free', label: 'Muse Ember 1.1 Free' },
+  { providerID: 'opencode', id: 'tidepool-alpha-free', label: 'Tidepool Alpha Free' },
   { providerID: 'ollama', id: 'qwen2.5-coder:3b', label: 'Offline Coding - Qwen 2.5 Coder 3B' }
 ];
 
@@ -303,55 +309,144 @@ class OpencodeBridge {
 
   async listModels() {
     const cliPath = resolveOpencodeCli();
+    const cliArgs = this.baseUrl ? ['--server', this.baseUrl, 'models'] : ['--standalone', 'models'];
+    const cliEnv = {
+      ...process.env,
+      ...(this.password ? { OPENCODE_PASSWORD: this.password } : {})
+    };
     const cliOutput = await new Promise((resolve) => {
-      execFile(cliPath, ['models'], { windowsHide: true, timeout: 10000 }, (err, stdout) => {
+      execFile(cliPath, cliArgs, { windowsHide: true, timeout: 10000, env: cliEnv }, (err, stdout) => {
         if (err || !stdout) resolve('');
         else resolve(stdout);
       });
     });
 
     const friendlyCatalog = {
+      'google/gemini-flash-latest': {
+        name: 'Google Gemini Flash (AI Studio)',
+        badge: 'Google AI Studio · Free Tier',
+        bestFor: 'Fast, accurate coding & reliable multi-file tool execution',
+        rank: 1
+      },
+      'google/gemini-3-flash-preview': {
+        name: 'Google Gemini 3 Flash (AI Studio)',
+        badge: 'Google AI Studio · Free Tier',
+        bestFor: 'High-accuracy coding, reasoning & agentic tool calling',
+        rank: 2
+      },
+      'google/gemini-3.1-pro-preview': {
+        name: 'Google Gemini 3.1 Pro (AI Studio)',
+        badge: 'Google AI Studio · Free Tier',
+        bestFor: 'Hardest architecture & complex multi-file debugging',
+        rank: 3
+      },
+      'google/gemini-pro-latest': {
+        name: 'Google Gemini Pro Latest (AI Studio)',
+        badge: 'Google AI Studio · Free Tier',
+        bestFor: 'Deep reasoning & complex coding plans',
+        rank: 4
+      },
+      'google/gemini-2.5-flash-lite': {
+        name: 'Google Gemini 2.5 Flash-Lite (AI Studio)',
+        badge: 'Google AI Studio · Free Tier',
+        bestFor: 'Fast everyday edits & high daily quota',
+        rank: 5
+      },
+      'google/gemini-4-neon': {
+        name: 'Google Gemini 4 Neon (AI Studio)',
+        badge: 'Google AI Studio · Free Tier',
+        bestFor: 'Flagship Google AI coding & agent orchestration',
+        rank: 1
+      },
+      'google/gemini-4-hydrogen': {
+        name: 'Google Gemini 4 Hydrogen (AI Studio)',
+        badge: 'Google AI Studio · Free Tier',
+        bestFor: 'Fast Google AI multi-step execution & tool calls',
+        rank: 2
+      },
+      'google/gemma-4-31b-it': {
+        name: 'Google Gemma 4 31B IT (AI Studio)',
+        badge: 'Google AI Studio · Free Tier',
+        bestFor: 'Open-weight Google model hosted on AI Studio free tier',
+        rank: 8
+      },
       'opencode/deepseek-v4.1-flash-free': {
         name: 'DeepSeek V4.1 Flash Free',
         badge: 'Free Cloud · Private',
         bestFor: 'Everyday coding, bug fixes, and refactoring (Default)',
-        rank: 1
+        rank: 2
       },
       'opencode/subq-savant-1.4-free': {
         name: 'SubQ Savant 1.4 Free',
         badge: 'Free Cloud · Giant Memory',
         bestFor: 'Huge projects & reading many files together',
-        rank: 2
+        rank: 3
       },
       'opencode/nemotron-3.5-super-vl-free': {
         name: 'Nemotron 3.5 Super VL Free',
         badge: 'Free Cloud · Sees Images',
         bestFor: 'UI design, websites, and analyzing browser screenshots',
-        rank: 3
+        rank: 4
       },
       'opencode/nemotron-3.5-lightning-free': {
         name: 'Nemotron 3.5 Lightning Free',
         badge: 'Free Cloud · Ultra Fast',
         bestFor: 'Quick small edits and instant answers',
-        rank: 4
+        rank: 5
       },
       'opencode/mimo-v2.6-flash-free': {
         name: 'MiMo V2.6 Flash Free',
         badge: 'Free Cloud · Creative',
         bestFor: 'Building new app ideas & great backup when busy',
-        rank: 5
+        rank: 6
+      },
+      'opencode/big-pickle': {
+        name: 'Big Pickle Free',
+        badge: 'Free Cloud · Backup',
+        bestFor: 'Free cloud agent backup when primary models throttle',
+        rank: 7
+      },
+      'opencode/flint-v1.1-free': {
+        name: 'Flint 1.1 Free',
+        badge: 'Free Cloud · Backup',
+        bestFor: 'Free cloud coding & tool-calling backup',
+        rank: 8
+      },
+      'opencode/hy4-flash-free': {
+        name: 'HY4 Flash Free',
+        badge: 'Free Cloud · Fast Backup',
+        bestFor: 'Free cloud flash backup',
+        rank: 9
+      },
+      'opencode/iceman-free': {
+        name: 'Iceman Free',
+        badge: 'Free Cloud · Backup',
+        bestFor: 'Free cloud coding backup',
+        rank: 10
+      },
+      'opencode/muse-ember-1.1-free': {
+        name: 'Muse Ember 1.1 Free',
+        badge: 'Free Cloud · Backup',
+        bestFor: 'Free cloud coding & planning backup',
+        rank: 11
+      },
+      'opencode/tidepool-alpha-free': {
+        name: 'Tidepool Alpha Free',
+        badge: 'Free Cloud · Backup',
+        bestFor: 'Free cloud experimental backup',
+        rank: 12
       },
       'ollama/qwen2.5-coder:3b': {
         name: 'Offline Coding - Qwen 2.5 Coder 3B (Fast)',
         badge: 'Offline GPU · Unlimited',
         bestFor: '100% offline coding with zero limits on your GTX 1650',
-        rank: 1
+        rank: 60
       },
       'ollama/qwen3:1.7b': {
         name: 'Offline Thinking & Tools - Qwen 3 1.7B',
         badge: 'Offline GPU · Unlimited',
         bestFor: 'Offline step-by-step thinking & planning without internet',
-        rank: 2
+        rank: 61
       },
       'openrouter/openrouter/free': {
         name: 'OpenRouter Auto Free Router',
@@ -372,18 +467,34 @@ class OpencodeBridge {
       const { providerID, id } = parseModelRef(key);
       const meta = friendlyCatalog[key];
       const isOffline = providerID === 'ollama';
+      const isGoogle = providerID === 'google';
       models.push({
         key,
         providerID,
         id,
         name: meta?.name || id,
-        badge: meta?.badge || (isOffline ? 'Offline GPU · Unlimited' : 'Cloud Model'),
+        badge:
+          meta?.badge ||
+          (isOffline
+            ? 'Offline GPU · Unlimited'
+            : isGoogle
+              ? 'Google AI Studio · Free Tier'
+              : 'Cloud Model'),
         bestFor:
           meta?.bestFor ||
-          (isOffline ? 'Runs locally on your computer' : `Cloud model via ${providerID}`),
+          (isOffline
+            ? 'Runs locally on your computer'
+            : isGoogle
+              ? 'Google Gemini API model'
+              : `Cloud model via ${providerID}`),
         isOffline,
-        isFree: key.endsWith('-free') || key.endsWith(':free') || key.endsWith('/free') || isOffline,
-        rank: meta?.rank || 50
+        isFree:
+          key.endsWith('-free') ||
+          key.endsWith(':free') ||
+          key.endsWith('/free') ||
+          isGoogle ||
+          isOffline,
+        rank: meta?.rank || (isOffline ? 65 : 50)
       });
     };
 
@@ -656,8 +767,17 @@ class OpencodeBridge {
     const candidates = [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];
 
     if (autoFailover) {
-      for (const item of DEFAULT_FAILOVER_CHAIN) {
-        if (item.providerID === currentModel.providerID && item.id === currentModel.id) continue;
+      const hasGoogleKey = Boolean(
+        process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY
+      );
+      const googleBackups = hasGoogleKey
+        ? [
+            { providerID: 'google', id: 'gemini-flash-latest', label: 'Google Gemini Flash (AI Studio)' },
+            { providerID: 'google', id: 'gemini-3-flash-preview', label: 'Google Gemini 3 Flash (AI Studio)' }
+          ]
+        : [];
+      for (const item of [...googleBackups, ...DEFAULT_FAILOVER_CHAIN]) {
+        if (candidates.some((c) => c.providerID === item.providerID && c.id === item.id)) continue;
         candidates.push(item);
       }
     }
@@ -693,9 +813,13 @@ class OpencodeBridge {
             toLabel: candidate.label
           });
         }
+        const effectiveText =
+          candidate.providerID === 'ollama' && String(text || '').length > 5500
+            ? `${String(text).slice(0, 1200)}\n\n...[condensed for local context]...\n\n${String(text).slice(-3800)}`
+            : text;
         await this.sendPrompt({
           sessionID,
-          text,
+          text: effectiveText,
           files,
           skills,
           metadata: {
@@ -714,13 +838,13 @@ class OpencodeBridge {
             Array.isArray(result.assistant.content) &&
             result.assistant.content.some((p) => p.type === 'tool')
         );
-        const rawToolJson =
-          !hasToolParts && isRawToolCallJsonText(extractAssistantText(result.assistant));
-        if (result.error || !result.hasOutput || rawToolJson) {
+        const brokenAgentReply =
+          !hasToolParts && isBrokenAgentReplyText(extractAssistantText(result.assistant));
+        if (result.error || !result.hasOutput || brokenAgentReply) {
           this.markModelUnhealthy(candidateKey, 90000);
           lastError = new Error(
-            rawToolJson
-              ? 'Model returned raw unexecuted tool JSON'
+            brokenAgentReply
+              ? 'Model returned unexecuted tool JSON or chatbot refusal without tool execution'
               : result.error
                 ? JSON.stringify(result.error)
                 : 'Model returned an empty response'
@@ -731,7 +855,7 @@ class OpencodeBridge {
               error: lastError.message,
               messages: result.messages,
               model: candidate,
-              rawToolJson
+              rawToolJson: brokenAgentReply
             };
           }
           continue;
@@ -777,6 +901,42 @@ function isRawToolCallJsonText(text) {
   }
 }
 
+function isBrokenAgentReplyText(text) {
+  const raw = String(text || '');
+  if (!raw.trim()) return false;
+  if (isRawToolCallJsonText(raw)) return true;
+
+  // Embedded JSON tool-call block inside markdown prose
+  const codeBlockRe = /```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```/g;
+  let match;
+  while ((match = codeBlockRe.exec(raw)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1].trim());
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        typeof parsed.name === 'string' &&
+        /^(read|edit|write|bash|grep|glob|ls|list|patch|shell|run|webfetch)$/i.test(parsed.name.trim()) &&
+        (parsed.arguments !== undefined || parsed.parameters !== undefined)
+      ) {
+        return true;
+      }
+    } catch {}
+  }
+
+  // False chatbot refusal claiming no codebase/file access
+  if (
+    /\bas an ai(?:\s+language)?\s+model\b[\s\S]{0,180}\b(?:don't|do not|cannot|can't|unable to)\s+(?:have\s+)?(?:direct\s+)?access\s+to\s+(?:your\s+)?(?:codebase|files|repository|local|filesystem|computer|project)\b/i.test(
+      raw
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 function extractAssistantText(assistantMsg) {
   if (!assistantMsg || !Array.isArray(assistantMsg.content)) return '';
   return assistantMsg.content
@@ -792,5 +952,6 @@ module.exports = {
   parseModelRef,
   extractAssistantText,
   isRawToolCallJsonText,
+  isBrokenAgentReplyText,
   DEFAULT_FAILOVER_CHAIN
 };
