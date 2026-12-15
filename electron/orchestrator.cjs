@@ -12,6 +12,70 @@ const ANTIGRAVITY_STYLE_GUIDE = [
   `- Never fabricate command results or claim completion unless verified.`
 ].join('\n');
 
+const AUTONOMOUS_EXECUTION_MANDATE = [
+  `[AUTONOMOUS EXECUTION MANDATE — CRITICAL]:`,
+  `- You are an autonomous execution agent inside Gravity Studio with REAL filesystem, search, terminal, and MCP tools directly attached to the workspace.`,
+  `- For ANY actionable task, IMMEDIATELY execute the edits and commands yourself using your real tools.`,
+  `- NEVER tell the user to run \`write\`, \`edit\`, \`patch\`, \`bash\`, or \`read\` tools manually.`,
+  `- NEVER tell the user to type \`/commands\` (like /browser, /review, /plan) or run a skill manually.`,
+  `- NEVER hand back a DIY action plan for the user to follow when you can do the work directly.`,
+  `- Any skills listed under [Active In-Work Skills] are YOUR internal instructions to execute automatically — never ask the user to invoke them.`,
+  `- When finished, report what YOU actually changed and verified in calm, plain English for a non-technical creator.`
+].join('\n');
+
+function classifyUserIntent(userPrompt, opts = {}) {
+  const raw = String(userPrompt || '').trim();
+  const text = raw.toLowerCase();
+  const taskVerbRx =
+    /\b(fix|build|create|add|edit|update|change|modify|implement|remove|delete|refactor|debug|make|wire|upgrade|enhance|install|run|test|write|design|replicate|solve|resolve|apply|replace|rename|move|setup|configure|connect|deploy|polish|open|click|navigate|check\s+and\s+fix|optimize)\b/i;
+
+  if (opts.isSelfEnhance) return 'task';
+  if (opts.hasScreenshot && taskVerbRx.test(text)) return 'task';
+  if (taskVerbRx.test(text)) return 'task';
+
+  const questionRx =
+    /\b(what|why|how\s+does|how\s+do|explain|describe|tell\s+me|can\s+we|is\s+it\s+possible|where\s+is|summarize|compare|difference\s+between|understand)\b/i;
+  if (questionRx.test(text) || raw.endsWith('?')) {
+    return 'question';
+  }
+  return 'task';
+}
+
+function looksLikeManualDelegation(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  if (
+    /\buse\s+(?:the\s+)?(?:`?(?:write|edit|bash|read|patch|grep|glob)`?\s+tool|write\s+to\s+create|browser\s+visual\s+qa(?:\s+skill)?)\b/i.test(
+      raw
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:you\s+(?:can|should|need\s+to|will\s+need\s+to)\s+(?:run|use|type|invoke|execute)\s+(?:the\s+)?(?:`?\/[a-z]+`?|[\w\s-]{2,30}\s+skill|command))\b/i.test(
+      raw
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:action\s+plan\s*:[\s\S]{0,200}\b(?:use\s+write|use\s+edit|use\s+bash|run\s+\/))\b/i.test(
+      raw
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function hasToolParts(assistantMsg) {
+  return Boolean(
+    assistantMsg &&
+      Array.isArray(assistantMsg.content) &&
+      assistantMsg.content.some((p) => p.type === 'tool')
+  );
+}
+
 function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
   const list = Array.isArray(customAgents) && customAgents.length > 0 ? customAgents : [];
   const findById = (id) => list.find((a) => a.id === id) || null;
@@ -231,7 +295,9 @@ class GravityOrchestrator {
           focusText: 'Stopped by user',
           steps: nextSteps,
           activeSkills: run.activeSkillChips,
-          autoRoutedAgent: run.autoRoutedAgent
+          autoRoutedAgent: run.autoRoutedAgent,
+          startedAt: run.startedAt,
+          completedAt: Date.now()
         }
       });
       return true;
@@ -509,9 +575,11 @@ class GravityOrchestrator {
     const skillContext = buildSkillContext(activeSkills);
     const repoContext = buildRepoContext(projectDir);
 
+    const startedAt = Date.now();
     const runState = {
       runId,
       sessionID,
+      startedAt,
       cancelled: false,
       childSessionIDs: new Set(),
       sideAgentIds: new Set(),
@@ -527,6 +595,7 @@ class GravityOrchestrator {
 
     const emitStatus = (stage, focusText, steps) => {
       runState.steps = Array.isArray(steps) ? steps : [];
+      const isTerminal = stage === 'done' || stage === 'error' || stage === 'cancelled';
       this.emit({
         type: 'orchestration-status',
         status: {
@@ -539,10 +608,17 @@ class GravityOrchestrator {
           focusText,
           steps: runState.steps,
           activeSkills: activeSkillChips,
-          autoRoutedAgent
+          autoRoutedAgent,
+          startedAt,
+          ...(isTerminal ? { completedAt: Date.now() } : {})
         }
       });
     };
+
+    const intent = classifyUserIntent(userPrompt, {
+      hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
+      isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
+    });
 
     try {
       // HARD-GATED /grill MODE: Strictly read-only alignment questions, no edits!
@@ -594,6 +670,68 @@ class GravityOrchestrator {
         return { ok: res.ok, runId, messages: res.messages, activeSkills: activeSkillChips };
       }
 
+      // QUESTION / EXPLANATION ROUTE (like Antigravity: answer & inspect cleanly without editing files)
+      if (!grillOnly && intent === 'question' && mode !== 'council') {
+        const steps = [
+          { id: 'answer', title: 'Investigate & answer', status: 'in_progress', model: model || models.planner }
+        ];
+        emitStatus('investigating', 'Investigating your question...', steps);
+
+        const answerPrompt = [
+          `[QUESTION & INVESTIGATION MODE]`,
+          `The user is asking a question or seeking an explanation — DO NOT edit, write, or modify workspace files unless explicitly requested.`,
+          `Use read-only tools (read, grep, glob, list) if needed to verify exact files, symbols, and facts before answering.`,
+          ANTIGRAVITY_STYLE_GUIDE,
+          skillContext,
+          repoContext,
+          `\nUser Question:\n${userPrompt}`
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const ansRes = await this.bridge.sendPromptAndWait({
+          sessionID,
+          text: answerPrompt,
+          files,
+          model: model || models.planner,
+          autoFailover,
+          isCancelled: () => runState.cancelled,
+          metadata: {
+            displayPrompt: userPrompt,
+            agentId: resolvedAgent?.id,
+            agentName: resolvedAgent?.name,
+            autoRoutedReason: autoPick.reason || undefined,
+            screenshotPreview,
+            activeSkills: activeSkillChips
+          }
+        });
+
+        if (ansRes.aborted || runState.cancelled) {
+          steps[0].status = 'error';
+          emitStatus('cancelled', 'Stopped by user', steps);
+          return { ok: false, cancelled: true, runId, messages: ansRes.messages };
+        }
+
+        steps[0].status = ansRes.ok ? 'done' : 'error';
+        emitStatus(
+          ansRes.ok ? 'done' : 'error',
+          ansRes.ok ? 'Answered question' : ansRes.error || 'Could not answer question',
+          steps
+        );
+        this.store.recordTelemetry({
+          totalRuns: 1,
+          successfulRuns: ansRes.ok ? 1 : 0,
+          failedRuns: ansRes.ok ? 0 : 1,
+          failovers: ansRes.failedOverFrom ? 1 : 0
+        });
+        return {
+          ok: ansRes.ok,
+          runId,
+          messages: ansRes.messages,
+          activeSkills: activeSkillChips
+        };
+      }
+
       // Effective approval & effort behavior
       const effectiveApproval =
         permissionPreset === 'review'
@@ -620,6 +758,7 @@ class GravityOrchestrator {
           `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
           resolvedAgent?.systemPrompt ? `Instructions: ${resolvedAgent.systemPrompt}` : '',
           `[Permission Preset: ${permissionPreset}]`,
+          AUTONOMOUS_EXECUTION_MANDATE,
           ANTIGRAVITY_STYLE_GUIDE,
           skillContext,
           repoContext,
@@ -628,7 +767,7 @@ class GravityOrchestrator {
           .filter(Boolean)
           .join('\n');
 
-        const res = await this.bridge.sendPromptAndWait({
+        let res = await this.bridge.sendPromptAndWait({
           sessionID,
           text: fullText,
           files,
@@ -649,6 +788,34 @@ class GravityOrchestrator {
           steps[0].status = 'error';
           emitStatus('cancelled', 'Stopped by user', steps);
           return { ok: false, cancelled: true, runId, messages: res.messages };
+        }
+
+        // Zero-tool execution guard: if model handed back manual DIY instructions instead of using tools, force execution retry
+        const firstText = extractAssistantText(res.assistant);
+        if (res.ok && !runState.cancelled && !hasToolParts(res.assistant) && looksLikeManualDelegation(firstText)) {
+          emitStatus('building', 'Executing task directly with workspace tools...', steps);
+          const enforceRes = await this.bridge.sendPromptAndWait({
+            sessionID,
+            text: `You replied with manual instructions instead of executing the task. Invoke your real workspace tools RIGHT NOW in ${projectDir} to actually perform the user's request, then summarize what you changed.\n\nOriginal request:\n${userPrompt}`,
+            files,
+            model: model || models.builder,
+            autoFailover,
+            isCancelled: () => runState.cancelled,
+            metadata: {
+              isFailoverRetry: true,
+              displayPrompt: userPrompt,
+              agentId: resolvedAgent?.id,
+              agentName: resolvedAgent?.name,
+              screenshotPreview,
+              activeSkills: activeSkillChips
+            }
+          });
+          if (enforceRes.aborted || runState.cancelled) {
+            steps[0].status = 'error';
+            emitStatus('cancelled', 'Stopped by user', steps);
+            return { ok: false, cancelled: true, runId, messages: enforceRes.messages };
+          }
+          if (enforceRes.messages) res = enforceRes;
         }
 
         steps[0].status = res.ok ? 'done' : 'error';
@@ -892,6 +1059,7 @@ class GravityOrchestrator {
         resolvedAgent?.systemPrompt ? `Instructions: ${resolvedAgent.systemPrompt}` : '',
         `[Permission Preset: ${permissionPreset}]`,
         `Do NOT call the "question" tool; write any questions or output directly in Markdown text.`,
+        AUTONOMOUS_EXECUTION_MANDATE,
         ANTIGRAVITY_STYLE_GUIDE,
         skillContext,
         repoContext,
@@ -903,7 +1071,7 @@ class GravityOrchestrator {
         .filter(Boolean)
         .join('\n');
 
-      const buildRes = await this.bridge.sendPromptAndWait({
+      let buildRes = await this.bridge.sendPromptAndWait({
         sessionID,
         text: builderPrompt,
         files,
@@ -925,6 +1093,40 @@ class GravityOrchestrator {
         steps[buildIdx].status = 'error';
         emitStatus('cancelled', 'Stopped by user', steps);
         return { ok: false, cancelled: true, runId, messages: buildRes.messages };
+      }
+
+      // Zero-tool execution guard for orchestrated/council builder stage
+      const initialBuilderText = extractAssistantText(buildRes.assistant);
+      if (
+        buildRes.ok &&
+        !runState.cancelled &&
+        !hasToolParts(buildRes.assistant) &&
+        looksLikeManualDelegation(initialBuilderText)
+      ) {
+        emitStatus('building', 'Enforcing direct workspace tool execution...', steps);
+        const retryRes = await this.bridge.sendPromptAndWait({
+          sessionID,
+          text: `You replied with manual instructions instead of executing the task. Invoke your real workspace tools RIGHT NOW in ${projectDir} to actually perform the user's request, then summarize what you changed.\n\nOriginal request:\n${userPrompt}`,
+          files,
+          model: models.builder,
+          autoFailover,
+          isCancelled: () => runState.cancelled,
+          metadata: {
+            isFailoverRetry: true,
+            displayPrompt: userPrompt,
+            agentId: resolvedAgent?.id,
+            agentName: resolvedAgent?.name,
+            screenshotPreview,
+            activeSkills: activeSkillChips,
+            planArtifactId: planArtifact?.id
+          }
+        });
+        if (retryRes.aborted || runState.cancelled) {
+          steps[buildIdx].status = 'error';
+          emitStatus('cancelled', 'Stopped by user', steps);
+          return { ok: false, cancelled: true, runId, messages: retryRes.messages };
+        }
+        if (retryRes.messages) buildRes = retryRes;
       }
 
       let currentMessages = buildRes.messages;
@@ -1130,5 +1332,8 @@ module.exports = {
   parseChecklistFromPlan,
   isDestructivePermission,
   selectAutoAgent,
-  ANTIGRAVITY_STYLE_GUIDE
+  classifyUserIntent,
+  looksLikeManualDelegation,
+  ANTIGRAVITY_STYLE_GUIDE,
+  AUTONOMOUS_EXECUTION_MANDATE
 };

@@ -50,7 +50,7 @@ const DEFAULT_AGENTS = [
     icon: 'globe',
     recommendedModel: 'opencode/nemotron-3.5-super-vl-free',
     systemPrompt:
-      'You are a visual UI & browser testing specialist. Use Playwright MCP tools when asked to navigate, click, inspect, or test live pages, and analyze screenshots carefully.'
+      'You are a visual UI & browser testing specialist. YOU execute Playwright/browser checks and edits yourself automatically — never tell the user to invoke this skill or run manual commands. Inspect screenshots and console errors carefully and fix UI bugs directly.'
   },
   {
     id: 'codebase-researcher',
@@ -123,9 +123,10 @@ const STARTER_SKILLS = [
     name: 'Browser Visual QA',
     description: 'Uses Playwright MCP and screenshots to navigate live pages, verify layout, and catch console/UI bugs.',
     instructions: `When testing or inspecting a live web page:
-1. Open the target URL using Playwright MCP or inspect the provided browser screenshot.
+YOU execute Playwright/browser checks and edits yourself automatically — never tell the user to invoke this skill or run manual commands.
+1. Open the target URL using Playwright MCP or inspect the provided browser screenshot directly.
 2. Check visual alignment, contrast, overflow, broken images, and interactive buttons.
-3. Report concrete findings in plain English and fix any layout or console errors.`
+3. Report concrete findings in plain English and immediately fix any layout or console errors yourself.`
   },
   {
     slug: 'spiral-self-enhance',

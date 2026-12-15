@@ -2,6 +2,47 @@ export type ThemeMode = 'light' | 'dark';
 export type ColorSeed = 'google-blue' | 'emerald' | 'amethyst' | 'terracotta';
 export type NavSection = 'projects' | 'chats' | 'agents' | 'skills' | 'plugins' | 'files' | 'parity' | 'settings';
 export type RightTab = 'team' | 'plan' | 'notepad' | 'browser' | 'files' | 'customize';
+export type WorkbenchTabKind =
+  | 'launcher'
+  | 'review'
+  | 'file'
+  | 'image'
+  | 'task'
+  | 'side-question'
+  | 'browser'
+  | 'terminal'
+  | 'team'
+  | 'plan'
+  | 'notepad'
+  | 'customize'
+  | 'files';
+
+export interface WorkbenchTab {
+  id: string;
+  kind: WorkbenchTabKind;
+  title: string;
+  closable?: boolean;
+  filePath?: string;
+  startLine?: number;
+  endLine?: number;
+  imageDataUrl?: string;
+  imageLabel?: string;
+  taskId?: string;
+  sideAgentId?: string;
+  initialQuote?: string;
+}
+
+export interface BackgroundTaskEntry {
+  id: string;
+  title: string;
+  command?: string;
+  status: 'running' | 'done' | 'error';
+  startedAt: number;
+  completedAt?: number;
+  output: string;
+  source: 'terminal' | 'verification' | 'side-agent';
+  sideAgentId?: string;
+}
 export type IntelligenceMode = 'fast' | 'orchestrated' | 'council';
 export type EffortLevel = 'quick' | 'standard' | 'deep';
 export type PermissionPreset = 'review' | 'auto' | 'turbo';
@@ -286,6 +327,8 @@ export interface OrchestrationStatus {
   steps: OrchestrationStep[];
   activeSkills: Array<{ slug: string; name: string; autoMatched?: boolean }>;
   autoRoutedAgent?: { id: string; name: string; reason: string };
+  startedAt?: number;
+  completedAt?: number;
 }
 
 export interface VerificationCheck {

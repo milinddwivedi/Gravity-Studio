@@ -1,40 +1,29 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  FileText,
-  FolderTree,
-  Globe,
-  NotebookPen,
-  Palette,
-  Users
-} from 'lucide-react';
 import { AgentsView } from './components/AgentsView';
-import { BrowserPanel } from './components/BrowserPanel';
 import { ChatCanvas } from './components/ChatCanvas';
-import { CommandPaletteModal, type PaletteAction } from './components/CommandPaletteModal';
-import { CustomizePanel } from './components/CustomizePanel';
-import { FilesPanel } from './components/FilesPanel';
+import { CommandPaletteModal, type PaletteAction, type PaletteGroup } from './components/CommandPaletteModal';
 import { LeftDrawer } from './components/LeftDrawer';
 import { ModelPickerModal, type PullProgressInfo } from './components/ModelPickerModal';
 import { NavRail } from './components/NavRail';
-import { NotepadPanel } from './components/NotepadPanel';
 import { ParityDashboardView } from './components/ParityDashboardView';
-import { PlanArtifactsPanel } from './components/PlanArtifactsPanel';
 import { PluginsView } from './components/PluginsView';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal';
 import { ProjectsView } from './components/ProjectsView';
+import { parseUnifiedGitDiff, RightWorkbenchPanel } from './components/RightWorkbenchPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
-import { SideAgentsPanel } from './components/SideAgentsPanel';
 import { SkillsView } from './components/SkillsView';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { ToastContainer, type ToastItem } from './components/ToastContainer';
 import type {
   ArtifactItem,
+  BackgroundTaskEntry,
   BrowserCapture,
   ColorSeed,
   CustomAgent,
   EffortLevel,
   EngineStatus,
+  FileNode,
   ModelInfo,
   NavSection,
   NoteItem,
@@ -53,7 +42,8 @@ import type {
   StudioSettings,
   StudioState,
   ThemeMode,
-  VerificationResult
+  VerificationResult,
+  WorkbenchTab
 } from './types';
 
 declare global {
@@ -72,6 +62,7 @@ declare global {
       verifyOptimisticMessage?: (text: string) => { pass: boolean; visibleCount: number };
       verifyDedupeAndQueue?: () => { ok: boolean };
       verifyHoverAndErrorCollapse?: () => { ok: boolean };
+      verifyAntigravityWorkbench?: () => { ok: boolean };
     };
   }
 }
@@ -115,10 +106,47 @@ function msgSignature(list: SessionMessage[]): string {
     .join(';');
 }
 
+const STANDARD_TAB_LABELS: Record<RightTab, string> = {
+  team: 'Team',
+  plan: 'Plan',
+  notepad: 'Notes',
+  browser: 'Browser',
+  files: 'Files',
+  customize: 'Style'
+};
+
+function flattenProjectPaths(nodes: FileNode[], baseDir: string, out: string[] = []): string[] {
+  for (const n of nodes) {
+    if (out.length >= 120) break;
+    const rel = baseDir && n.path.startsWith(baseDir)
+      ? n.path.slice(baseDir.length).replace(/^[\\/]+/, '')
+      : n.name;
+    if (!n.isDirectory) out.push(rel.replace(/\\/g, '/'));
+    if (n.isDirectory && Array.isArray(n.children)) {
+      flattenProjectPaths(n.children, baseDir, out);
+    }
+  }
+  return out;
+}
+
 export default function App() {
   const [studioState, setStudioState] = useState<StudioState | null>(null);
   const [activeNav, setActiveNav] = useState<NavSection>('chats');
-  const [rightTab, setRightTab] = useState<RightTab>('team');
+  const [workbenchTabs, setWorkbenchTabs] = useState<WorkbenchTab[]>([
+    { id: 'tab-team', kind: 'team', title: 'Team', closable: true },
+    { id: 'tab-plan', kind: 'plan', title: 'Plan', closable: true },
+    { id: 'tab-browser', kind: 'browser', title: 'Browser', closable: true }
+  ]);
+  const [activeWorkbenchTabId, setActiveWorkbenchTabId] = useState<string>('tab-team');
+  const [workbenchMaximized, setWorkbenchMaximized] = useState(false);
+  const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskEntry[]>([]);
+  const [gitDiffSummary, setGitDiffSummary] = useState<{
+    files: Array<{ path: string; additions: number; deletions: number }>;
+    totalAdd: number;
+    totalDel: number;
+  }>({ files: [], totalAdd: 0, totalDel: 0 });
+  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
+  const [commandPaletteCategory, setCommandPaletteCategory] = useState<PaletteGroup>('all');
   const [rightWidth, setRightWidth] = useState(450);
   const [status, setStatus] = useState<EngineStatus>({
     engine: { ok: false },
@@ -170,9 +198,11 @@ export default function App() {
     branch: '',
     dirtyCount: 0
   });
-  const [targetFileToOpen, setTargetFileToOpen] = useState<{ path: string; nonce: number } | null>(null);
 
   const resizingRef = useRef(false);
+  const activeTerminalTaskIdRef = useRef<string | null>(null);
+  const studioStateRef = useRef<StudioState | null>(null);
+  studioStateRef.current = studioState;
   const pendingOptimisticRef = useRef<{
     sessionID: string;
     msg: SessionMessage;
@@ -316,22 +346,53 @@ export default function App() {
     };
   }, [activeProject?.path]);
 
+  const refreshGitSummary = useCallback(async (projectDir?: string) => {
+    if (!projectDir) {
+      setGitDiffSummary({ files: [], totalAdd: 0, totalDel: 0 });
+      return;
+    }
+    try {
+      const diffRes = await window.gravityAPI.getFullGitDiff(projectDir);
+      const parsed = parseUnifiedGitDiff(diffRes?.fullDiff || '');
+      if (parsed.length > 0) {
+        setGitDiffSummary({
+          files: parsed.map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions })),
+          totalAdd: parsed.reduce((s, f) => s + f.additions, 0),
+          totalDel: parsed.reduce((s, f) => s + f.deletions, 0)
+        });
+      } else if (Array.isArray(diffRes?.changedFiles) && diffRes.changedFiles.length > 0) {
+        setGitDiffSummary({
+          files: diffRes.changedFiles.map((p: string) => ({ path: p, additions: 0, deletions: 0 })),
+          totalAdd: 0,
+          totalDel: 0
+        });
+      } else {
+        setGitDiffSummary({ files: [], totalAdd: 0, totalDel: 0 });
+      }
+    } catch {}
+  }, []);
+
   const refreshEngineData = useCallback(async (projectDir?: string) => {
     try {
-      const [st, modRes, sk, sa, arts] = await Promise.all([
+      const [st, modRes, sk, sa, arts, filesTree] = await Promise.all([
         window.gravityAPI.getStatus(),
         window.gravityAPI.listModels(projectDir),
         window.gravityAPI.listSkills(projectDir),
         window.gravityAPI.listSideAgents(projectDir),
-        projectDir ? window.gravityAPI.listArtifacts(projectDir) : Promise.resolve([])
+        projectDir ? window.gravityAPI.listArtifacts(projectDir) : Promise.resolve([]),
+        projectDir ? window.gravityAPI.listFiles(projectDir).catch(() => []) : Promise.resolve([])
       ]);
       setStatus(st);
       if (modRes?.models) setModels(modRes.models);
       if (Array.isArray(sk)) setSkills(sk);
       if (Array.isArray(sa)) setSideAgents(sa);
       if (Array.isArray(arts)) setArtifacts(arts);
+      if (projectDir && Array.isArray(filesTree)) {
+        setWorkspaceFiles(flattenProjectPaths(filesTree, projectDir));
+      }
+      if (projectDir) refreshGitSummary(projectDir);
     } catch {}
-  }, []);
+  }, [refreshGitSummary]);
 
   const refreshSessions = useCallback(async (projectDir?: string) => {
     if (!projectDir) return;
@@ -382,14 +443,52 @@ export default function App() {
             setPermissions(Array.isArray(evt.permissions) ? evt.permissions : []);
           }
         } else if (evt.type === 'terminal-output') {
-          setTerminalOutput((prev) => (prev + (evt.chunk || '')).slice(-60000));
+          const chunk = evt.chunk || '';
+          setTerminalOutput((prev) => (prev + chunk).slice(-60000));
+          const tid = activeTerminalTaskIdRef.current;
+          if (tid && chunk) {
+            setBackgroundTasks((prev) =>
+              prev.map((t) =>
+                t.id === tid ? { ...t, output: (t.output + chunk).slice(-40000) } : t
+              )
+            );
+          }
         } else if (evt.type === 'orchestration-status') {
           const st = evt.status || null;
           if (!st || !st.sessionID || st.sessionID === activeSessionIdRef.current) {
             setOrchestration(st);
           }
         } else if (evt.type === 'verification-result') {
-          setVerification(evt.verification || null);
+          const ver: VerificationResult | null = evt.verification || null;
+          setVerification(ver);
+          if (ver) {
+            const parsed = parseUnifiedGitDiff(ver.gitDiff?.fullDiff || '');
+            if (parsed.length > 0) {
+              setGitDiffSummary({
+                files: parsed.map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions })),
+                totalAdd: parsed.reduce((s, f) => s + f.additions, 0),
+                totalDel: parsed.reduce((s, f) => s + f.deletions, 0)
+              });
+            }
+            const verOutput = (ver.checks || [])
+              .map((c) => `$ ${c.command} -> ${c.ok ? 'PASS' : 'FAIL'} (${c.exitCode})\n${c.output || ''}`)
+              .join('\n\n');
+            if (verOutput) {
+              setBackgroundTasks((prev) => [
+                {
+                  id: `task-verify-${ver.timestamp || Date.now()}`,
+                  title: `Auto-Check: ${ver.ok ? 'Passed' : 'Warnings'}`,
+                  command: (ver.checks || []).map((c) => c.command).join(' && '),
+                  status: ver.ok ? 'done' : 'error',
+                  startedAt: (ver.timestamp || Date.now()) - 1000,
+                  completedAt: ver.timestamp || Date.now(),
+                  output: verOutput,
+                  source: 'verification'
+                },
+                ...prev.slice(0, 24)
+              ]);
+            }
+          }
         } else if (evt.type === 'side-agent-updated' && evt.sideAgent) {
           setSideAgents((prev) => {
             const idx = prev.findIndex((a) => a.id === evt.sideAgent.id);
@@ -474,7 +573,12 @@ export default function App() {
       const k = e.key.toLowerCase();
       if (e.ctrlKey && e.shiftKey && k === 'p') {
         e.preventDefault();
+        setCommandPaletteCategory('all');
         setCommandPaletteOpen((v) => !v);
+      } else if (e.ctrlKey && !e.shiftKey && k === 'p') {
+        e.preventDefault();
+        setCommandPaletteCategory('files');
+        setCommandPaletteOpen(true);
       } else if (e.ctrlKey && e.key === '`') {
         e.preventDefault();
         setTerminalOpen((v) => !v);
@@ -498,7 +602,7 @@ export default function App() {
         ctx.handleNewChat?.();
       } else if (e.ctrlKey && !e.shiftKey && k === 'b') {
         e.preventDefault();
-        setRightTab((t) => (t === 'browser' ? 'team' : 'browser'));
+        ctx.toggleBrowserTab?.();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -627,6 +731,75 @@ export default function App() {
         setIsBusy(false);
         setQueuedMessages([]);
         return { ok: true };
+      },
+      verifyAntigravityWorkbench: () => {
+        const sid = 'audit-workbench-' + Date.now();
+        skipSessionLoadRef.current = sid;
+        setActiveSessionId(sid);
+        const now = Date.now();
+        const sample: SessionMessage[] = [
+          {
+            id: 'wb-u-1',
+            type: 'user',
+            text: 'Update the workbench tabs and verify the build.',
+            metadata: { displayPrompt: 'Update the workbench tabs and verify the build.' }
+          },
+          {
+            id: 'wb-a-1',
+            type: 'assistant',
+            model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' },
+            time: { created: now - 14000, completed: now },
+            content: [
+              { type: 'reasoning', text: 'Inspecting src/App.tsx and ChatCanvas.tsx before wiring workbench tabs.' },
+              {
+                type: 'tool',
+                id: 'tl-1',
+                name: 'read',
+                state: { status: 'completed', input: { filePath: 'src/App.tsx', offset: 1, limit: 80 } }
+              },
+              {
+                type: 'tool',
+                id: 'tl-2',
+                name: 'edit',
+                state: {
+                  status: 'completed',
+                  input: {
+                    filePath: 'src/components/ChatCanvas.tsx',
+                    oldString: 'const old = 1;',
+                    newString: 'const updated = 1;\nconst ready = true;'
+                  }
+                }
+              },
+              {
+                type: 'tool',
+                id: 'tl-3',
+                name: 'bash',
+                state: {
+                  status: 'completed',
+                  input: { command: 'npm run typecheck', description: 'Run TypeScript verification' },
+                  output: 'tsc --noEmit exited 0 cleanly.'
+                }
+              },
+              {
+                type: 'text',
+                text: 'Updated `src/App.tsx` and `src/components/ChatCanvas.tsx`, and verified `npm run typecheck` passed cleanly.'
+              }
+            ]
+          }
+        ];
+        lastMsgSigRef.current = msgSignature(sample);
+        setMessages(sample);
+        setGitDiffSummary({
+          files: [
+            { path: 'src/App.tsx', additions: 12, deletions: 4 },
+            { path: 'src/components/ChatCanvas.tsx', additions: 18, deletions: 6 }
+          ],
+          totalAdd: 30,
+          totalDel: 10
+        });
+        setIsBusy(false);
+        setQueuedMessages([]);
+        return { ok: true };
       }
     };
   }, [mergeWithOptimistic]);
@@ -636,13 +809,171 @@ export default function App() {
     setStudioState(updated);
   };
 
-  const updateSettings = async (patch: Partial<StudioSettings>) => {
-    if (!studioState) return;
+  const updateSettings = useCallback(async (patch: Partial<StudioSettings>) => {
+    const cur = studioStateRef.current;
+    if (!cur) return;
     const updated = await window.gravityAPI.updateState({
-      settings: { ...studioState.settings, ...patch }
+      settings: { ...cur.settings, ...patch }
     });
     setStudioState(updated);
-  };
+  }, []);
+
+  const openWorkbenchTab = useCallback(
+    (tab: WorkbenchTab) => {
+      if (studioStateRef.current?.settings.rightPanelCollapsed) {
+        updateSettings({ rightPanelCollapsed: false });
+      }
+      setWorkbenchTabs((prev) => {
+        const idx = prev.findIndex((t) => t.id === tab.id);
+        if (idx !== -1) {
+          const copy = [...prev];
+          copy[idx] = { ...copy[idx], ...tab };
+          return copy;
+        }
+        return [...prev, tab];
+      });
+      setActiveWorkbenchTabId(tab.id);
+      setActiveNav('chats');
+    },
+    [updateSettings]
+  );
+
+  const setRightTab = useCallback(
+    (tab: RightTab) => {
+      openWorkbenchTab({
+        id: `tab-${tab}`,
+        kind: tab,
+        title: STANDARD_TAB_LABELS[tab] || tab,
+        closable: true
+      });
+    },
+    [openWorkbenchTab]
+  );
+
+  const openFileTab = useCallback(
+    (relPath: string, startLine?: number, endLine?: number) => {
+      const clean = relPath.trim().replace(/^@/, '').replace(/\\/g, '/');
+      const base = clean.split('/').pop() || clean;
+      openWorkbenchTab({
+        id: `file-${clean}`,
+        kind: 'file',
+        title: base,
+        closable: true,
+        filePath: clean,
+        startLine,
+        endLine
+      });
+    },
+    [openWorkbenchTab]
+  );
+
+  const openReviewTab = useCallback(() => {
+    openWorkbenchTab({
+      id: 'tab-review',
+      kind: 'review',
+      title: 'Review',
+      closable: true
+    });
+  }, [openWorkbenchTab]);
+
+  const openImageTab = useCallback(
+    (srcOrPath: string, label?: string) => {
+      const isData = /^data:image\//i.test(srcOrPath);
+      const base = label || (isData ? 'Screenshot' : srcOrPath.split(/[\\/]/).pop() || 'Image');
+      openWorkbenchTab({
+        id: `img-${base}-${isData ? srcOrPath.length : srcOrPath}`,
+        kind: 'image',
+        title: base,
+        closable: true,
+        imageDataUrl: isData ? srcOrPath : undefined,
+        filePath: isData ? undefined : srcOrPath,
+        imageLabel: base
+      });
+    },
+    [openWorkbenchTab]
+  );
+
+  const openTaskTab = useCallback(
+    (taskId: string) => {
+      const existing = backgroundTasks.find((t) => t.id === taskId);
+      openWorkbenchTab({
+        id: `task-${taskId}`,
+        kind: 'task',
+        title: existing?.title?.slice(0, 26) || 'Task Output',
+        closable: true,
+        taskId
+      });
+    },
+    [backgroundTasks, openWorkbenchTab]
+  );
+
+  const openCommandOutputTab = useCallback(
+    (title: string, command?: string, output?: string, existingTaskId?: string) => {
+      if (existingTaskId) {
+        openTaskTab(existingTaskId);
+        return;
+      }
+      const id = `cmd-out-${Date.now()}`;
+      setBackgroundTasks((prev) => [
+        {
+          id,
+          title: title || command || 'Command Output',
+          command,
+          status: 'done',
+          startedAt: Date.now(),
+          completedAt: Date.now(),
+          output: output || '(No output captured)',
+          source: 'terminal'
+        },
+        ...prev.slice(0, 24)
+      ]);
+      openWorkbenchTab({
+        id: `task-${id}`,
+        kind: 'task',
+        title: (title || command || 'Output').slice(0, 26),
+        closable: true,
+        taskId: id
+      });
+    },
+    [openTaskTab, openWorkbenchTab]
+  );
+
+  const openSideQuestionTab = useCallback(
+    (initialQuote?: string) => {
+      const id = `sq-${Date.now()}`;
+      openWorkbenchTab({
+        id,
+        kind: 'side-question',
+        title: initialQuote ? `Side: ${initialQuote.slice(0, 18)}` : 'Side Question',
+        closable: true,
+        initialQuote
+      });
+    },
+    [openWorkbenchTab]
+  );
+
+  const openLauncherTab = useCallback(() => {
+    openWorkbenchTab({
+      id: 'tab-launcher',
+      kind: 'launcher',
+      title: 'New Tab',
+      closable: true
+    });
+  }, [openWorkbenchTab]);
+
+  const closeWorkbenchTab = useCallback((id: string) => {
+    setWorkbenchTabs((prev) => {
+      if (prev.length <= 1) return prev;
+      const idx = prev.findIndex((t) => t.id === id);
+      const next = prev.filter((t) => t.id !== id);
+      setActiveWorkbenchTabId((cur) => {
+        if (cur !== id) return cur;
+        const fallback = next[Math.max(0, idx - 1)] || next[0];
+        return fallback?.id || '';
+      });
+      return next;
+    });
+  }, []);
 
   const handleSelectProject = async (projectId: string) => {
     if (!studioState) return;
@@ -911,6 +1242,7 @@ export default function App() {
       if (activeProject.path) {
         const arts = await window.gravityAPI.listArtifacts(activeProject.path).catch(() => []);
         if (Array.isArray(arts)) setArtifacts(arts);
+        refreshGitSummary(activeProject.path);
       }
     } catch (err: any) {
       setFailoverBanner(
@@ -1300,6 +1632,20 @@ export default function App() {
 
   const handleRunTerminalCommand = async (command: string) => {
     if (!activeProject?.path || terminalRunning) return;
+    const taskId = `term-${Date.now()}`;
+    activeTerminalTaskIdRef.current = taskId;
+    setBackgroundTasks((prev) => [
+      {
+        id: taskId,
+        title: command.slice(0, 48),
+        command,
+        status: 'running',
+        startedAt: Date.now(),
+        output: `$ ${command}\n`,
+        source: 'terminal'
+      },
+      ...prev.slice(0, 24)
+    ]);
     setTerminalOpen(true);
     setTerminalRunning(true);
     setTerminalLastExit(null);
@@ -1309,11 +1655,30 @@ export default function App() {
         projectDir: activeProject.path,
         command
       });
-      setTerminalLastExit({ exitCode: res?.exitCode ?? 0, durationMs: res?.durationMs ?? 0 });
+      const code = res?.exitCode ?? 0;
+      setTerminalLastExit({ exitCode: code, durationMs: res?.durationMs ?? 0 });
+      setBackgroundTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId ? { ...t, status: code === 0 ? 'done' : 'error', completedAt: Date.now() } : t
+        )
+      );
     } catch (err: any) {
       setTerminalOutput((prev) => prev + `\n[Error] ${err?.message || 'Command failed'}\n`);
       setTerminalLastExit({ exitCode: 1, durationMs: 0 });
+      setBackgroundTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId
+            ? {
+                ...t,
+                status: 'error',
+                completedAt: Date.now(),
+                output: t.output + `\n[Error] ${err?.message || 'Command failed'}\n`
+              }
+            : t
+        )
+      );
     } finally {
+      activeTerminalTaskIdRef.current = null;
       setTerminalRunning(false);
     }
   };
@@ -1321,32 +1686,95 @@ export default function App() {
   const handleKillTerminalCommand = async () => {
     if (!activeProject?.path) return;
     await window.gravityAPI.killTerminalCommand(activeProject.path).catch(() => {});
+    const tid = activeTerminalTaskIdRef.current;
+    if (tid) {
+      setBackgroundTasks((prev) =>
+        prev.map((t) => (t.id === tid ? { ...t, status: 'error', completedAt: Date.now() } : t))
+      );
+      activeTerminalTaskIdRef.current = null;
+    }
     setTerminalRunning(false);
   };
 
-  const paletteActions: PaletteAction[] = [
-    { id: 'new-chat', label: 'New Coding Chat', category: 'Chats', shortcut: 'Ctrl+N', run: () => handleNewChat() },
-    { id: 'model-picker', label: 'Switch AI Model', category: 'Models', shortcut: 'Ctrl+K', run: () => setModelPickerOpen(true) },
-    { id: 'terminal', label: terminalOpen ? 'Hide Integrated Terminal' : 'Open Integrated Terminal', category: 'Workspace', shortcut: 'Ctrl+`', run: () => setTerminalOpen((v) => !v) },
-    { id: 'verify', label: 'Run Verification Gate (typecheck & build)', category: 'Verification', run: () => { setRightTab('plan'); handleRunVerificationNow(); } },
-    { id: 'mode-plan', label: 'Switch to Plan & Build Mode', category: 'Modes', run: () => updateSettings({ intelligenceMode: 'orchestrated', requirePlanApproval: true }) },
-    { id: 'mode-team', label: 'Switch to Max Accuracy Team + Deep Effort', category: 'Modes', run: () => updateSettings({ intelligenceMode: 'council', effortLevel: 'deep' }) },
-    { id: 'mode-fast', label: 'Switch to Fast Mode', category: 'Modes', run: () => updateSettings({ intelligenceMode: 'fast', effortLevel: 'quick' }) },
-    { id: 'toggle-theme', label: 'Toggle Light / Dark Theme', category: 'Appearance', run: () => updateSettings({ themeMode: studioState?.settings.themeMode === 'dark' ? 'light' : 'dark' }) },
-    { id: 'tab-browser', label: 'Open Built-In Browser', category: 'Panels', shortcut: 'Ctrl+B', run: () => { setActiveNav('chats'); setRightTab('browser'); } },
-    { id: 'tab-files', label: 'Open Files & Git Diffs', category: 'Panels', run: () => { setActiveNav('chats'); setRightTab('files'); } },
-    { id: 'tab-notepad', label: 'Open Project Notepad', category: 'Panels', run: () => { setActiveNav('chats'); setRightTab('notepad'); } },
-    { id: 'nav-plugins', label: 'Open Plugins & MCP Manager', category: 'Navigation', run: () => setActiveNav('plugins') },
-    { id: 'nav-skills', label: 'Open Skills Library', category: 'Navigation', run: () => setActiveNav('skills') },
-    { id: 'nav-parity', label: 'Open Antigravity Parity Dashboard', category: 'Navigation', run: () => setActiveNav('parity') },
-    { id: 'settings', label: 'Open Settings & Connected Accounts', category: 'Settings', run: () => setSettingsOpen(true) },
-    { id: 'shortcuts', label: 'Show Keyboard Shortcuts', category: 'Help', shortcut: 'Ctrl+/', run: () => setShortcutsOpen(true) }
-  ];
+  const paletteActions: PaletteAction[] = useMemo(() => {
+    const baseCommands: PaletteAction[] = [
+      { id: 'new-chat', label: 'New Coding Chat', category: 'Command', group: 'commands', shortcut: 'Ctrl+N', run: () => handleNewChat() },
+      { id: 'open-review', label: 'Review Uncommitted Changes', category: 'Workbench', group: 'commands', run: () => openReviewTab() },
+      { id: 'new-side-q', label: 'Open New Side Question Tab', category: 'Workbench', group: 'commands', run: () => openSideQuestionTab() },
+      { id: 'model-picker', label: 'Switch AI Model', category: 'Models', group: 'commands', shortcut: 'Ctrl+K', run: () => setModelPickerOpen(true) },
+      { id: 'terminal', label: terminalOpen ? 'Hide Integrated Terminal' : 'Open Integrated Terminal', category: 'Workspace', group: 'commands', shortcut: 'Ctrl+`', run: () => setTerminalOpen((v) => !v) },
+      { id: 'verify', label: 'Run Verification Gate (typecheck & build)', category: 'Verification', group: 'commands', run: () => { setRightTab('plan'); handleRunVerificationNow(); } },
+      { id: 'mode-plan', label: 'Switch to Plan & Build Mode', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'orchestrated', requirePlanApproval: true }) },
+      { id: 'mode-team', label: 'Switch to Max Accuracy Team + Deep Effort', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'council', effortLevel: 'deep' }) },
+      { id: 'mode-fast', label: 'Switch to Fast Mode', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'fast', effortLevel: 'quick' }) },
+      { id: 'toggle-theme', label: 'Toggle Light / Dark Theme', category: 'Appearance', group: 'settings', run: () => updateSettings({ themeMode: studioState?.settings.themeMode === 'dark' ? 'light' : 'dark' }) },
+      { id: 'tab-browser', label: 'Open Built-In Browser', category: 'Panels', group: 'commands', shortcut: 'Ctrl+B', run: () => { setActiveNav('chats'); setRightTab('browser'); } },
+      { id: 'tab-files', label: 'Open Files & Git Diffs', category: 'Panels', group: 'commands', run: () => { setActiveNav('chats'); setRightTab('files'); } },
+      { id: 'tab-notepad', label: 'Open Project Notepad', category: 'Panels', group: 'commands', run: () => { setActiveNav('chats'); setRightTab('notepad'); } },
+      { id: 'nav-plugins', label: 'Open Plugins & MCP Manager', category: 'Navigation', group: 'commands', run: () => setActiveNav('plugins') },
+      { id: 'nav-skills', label: 'Open Skills Library', category: 'Navigation', group: 'commands', run: () => setActiveNav('skills') },
+      { id: 'nav-parity', label: 'Open Antigravity Parity Dashboard', category: 'Navigation', group: 'commands', run: () => setActiveNav('parity') },
+      { id: 'settings', label: 'Open Settings & Connected Accounts', category: 'Settings', group: 'settings', run: () => setSettingsOpen(true) },
+      { id: 'shortcuts', label: 'Show Keyboard Shortcuts', category: 'Help', group: 'settings', shortcut: 'Ctrl+/', run: () => setShortcutsOpen(true) }
+    ];
 
-  const runningSideCount = sideAgents.filter((s) => s.status === 'running').length;
+    const fileEntries: PaletteAction[] = workspaceFiles.map((rel) => ({
+      id: `file-${rel}`,
+      label: rel.split('/').pop() || rel,
+      subtitle: rel,
+      category: 'File',
+      group: 'files',
+      run: () => openFileTab(rel)
+    }));
+
+    const convEntries: PaletteAction[] = sessions.slice(0, 30).map((s: any) => ({
+      id: `conv-${s.id}`,
+      label: studioState?.settings.sessionTitles?.[s.id] || s.title || 'Untitled Chat',
+      subtitle: activeProject?.name,
+      category: 'Chat',
+      group: 'conversations',
+      run: () => {
+        pendingOptimisticRef.current = null;
+        setQueuedMessages([]);
+        setOrchestration(null);
+        setActiveSessionId(s.id);
+        setActiveNav('chats');
+      }
+    }));
+
+    const projEntries: PaletteAction[] = (studioState?.projects || []).map((p) => ({
+      id: `proj-${p.id}`,
+      label: p.name,
+      subtitle: p.path,
+      category: 'Project',
+      group: 'projects',
+      run: () => handleSelectProject(p.id)
+    }));
+
+    return [...baseCommands, ...fileEntries, ...convEntries, ...projEntries];
+  }, [
+    terminalOpen,
+    studioState?.settings.themeMode,
+    studioState?.settings.sessionTitles,
+    studioState?.projects,
+    workspaceFiles,
+    sessions,
+    activeProject?.name,
+    openReviewTab,
+    openSideQuestionTab,
+    openFileTab,
+    setRightTab,
+    updateSettings
+  ]);
 
   const leftCollapsed = studioState?.settings.leftSidebarCollapsed ?? false;
   const rightCollapsed = studioState?.settings.rightPanelCollapsed ?? false;
+  const activeSessionTitle =
+    (activeSessionId &&
+      (studioState?.settings.sessionTitles?.[activeSessionId] ||
+        sessions.find((s: any) => s.id === activeSessionId)?.title)) ||
+    'New Coding Chat';
+
   shortcutCtxRef.current = {
     commandPaletteOpen,
     shortcutsOpen,
@@ -1355,7 +1783,11 @@ export default function App() {
     projectSettingsTarget,
     leftSidebarCollapsed: leftCollapsed,
     updateSettings,
-    handleNewChat
+    handleNewChat,
+    toggleBrowserTab: () => {
+      if (activeWorkbenchTabId === 'tab-browser') setRightTab('team');
+      else setRightTab('browser');
+    }
   };
 
   return (
@@ -1480,12 +1912,16 @@ export default function App() {
             <ParityDashboardView />
           ) : (
             <ChatCanvas
-              onOpenFileInRightPanel={(relPath) => {
-                setTargetFileToOpen({ path: relPath, nonce: Date.now() });
-                if (rightCollapsed) updateSettings({ rightPanelCollapsed: false });
-                setRightTab('files');
-                setActiveNav('chats');
-              }}
+              activeSessionTitle={activeSessionTitle}
+              onOpenFileInRightPanel={(relPath, startLine, endLine) =>
+                openFileTab(relPath, startLine, endLine)
+              }
+              onOpenImageInRightPanel={(srcOrPath, label) => openImageTab(srcOrPath, label)}
+              onOpenReviewInRightPanel={openReviewTab}
+              onOpenTaskOutputInRightPanel={openCommandOutputTab}
+              onAskSideQuestion={(selectedText) => openSideQuestionTab(selectedText)}
+              backgroundTasks={backgroundTasks}
+              gitDiffSummary={gitDiffSummary}
               project={activeProject}
               activeAgent={activeAgent}
               selectedModel={selectedModel}
@@ -1631,157 +2067,134 @@ export default function App() {
             title="Drag to resize side panel"
           />
 
-          <aside className="right-studio" style={{ width: rightWidth }}>
-            {/* Dedicated 6-Tab Right Studio Strip */}
-            <div
-              style={{
-                height: 58,
-                flexShrink: 0,
-                padding: '0 8px',
-                borderBottom: '1px solid var(--md-sys-color-outline-variant)',
-                background: 'var(--md-sys-color-surface-container-lowest)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 2,
-                  background: 'var(--md-sys-color-surface-container)',
-                  padding: 3,
-                  borderRadius: 9999,
-                  width: '100%'
+          <aside className="right-studio" style={{ width: workbenchMaximized ? Math.min(720, Math.max(580, rightWidth)) : rightWidth }}>
+            {studioState && (
+              <RightWorkbenchPanel
+                projectPath={activeProject?.path || ''}
+                projectName={activeProject?.name || 'Project'}
+                sessionID={activeSessionId}
+                tabs={workbenchTabs}
+                activeTabId={activeWorkbenchTabId}
+                maximized={workbenchMaximized}
+                onSelectTab={(id) => setActiveWorkbenchTabId(id)}
+                onCloseTab={closeWorkbenchTab}
+                onOpenNewTabLauncher={openLauncherTab}
+                onToggleMaximize={() => setWorkbenchMaximized((v) => !v)}
+                onClosePanel={() => updateSettings({ rightPanelCollapsed: true })}
+                onOpenTab={openWorkbenchTab}
+                onOpenFileTab={openFileTab}
+                onOpenReviewTab={openReviewTab}
+                onOpenTaskTab={openTaskTab}
+                onOpenSideQuestionTab={openSideQuestionTab}
+                onOpenBrowserUrl={(url) => {
+                  const nextTabId = 'browser-tab-' + Date.now();
+                  handleUpdateBrowserState({
+                    activeTabId: nextTabId,
+                    tabs: [
+                      ...(currentBrowserState.tabs || []),
+                      { id: nextTabId, title: url, url }
+                    ]
+                  });
+                  setRightTab('browser');
                 }}
-              >
-                {(
-                  [
-                    { id: 'team', label: runningSideCount > 0 ? `Team (${runningSideCount})` : 'Team', Icon: Users },
-                    { id: 'plan', label: 'Plan', Icon: FileText },
-                    { id: 'notepad', label: 'Notes', Icon: NotebookPen },
-                    { id: 'browser', label: 'Web', Icon: Globe },
-                    { id: 'files', label: 'Files', Icon: FolderTree },
-                    { id: 'customize', label: 'Style', Icon: Palette }
-                  ] as const
-                ).map(({ id, label, Icon }) => {
-                  const active = rightTab === id;
-                  return (
-                    <button
-                      key={id}
-                      onClick={() => setRightTab(id)}
-                      style={{
-                        flex: 1,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 4,
-                        height: 30,
-                        padding: '0 6px',
-                        borderRadius: 9999,
-                        border: 'none',
-                        fontSize: 11.5,
-                        fontWeight: active ? 600 : 500,
-                        cursor: 'pointer',
-                        background: active ? 'var(--md-sys-color-surface-container-lowest)' : 'transparent',
-                        color: active ? 'var(--md-sys-color-primary)' : 'var(--md-sys-color-on-surface-variant)',
-                        boxShadow: active ? 'var(--md-elevation-1)' : 'none',
-                        whiteSpace: 'nowrap'
-                      }}
-                    >
-                      <Icon size={12} />
-                      <span>{label}</span>
-                    </button>
+                onOpenPluginsView={() => setActiveNav('plugins')}
+                workspaceFiles={workspaceFiles}
+                changedFilesCount={gitDiffSummary.files.length}
+                backgroundTasks={backgroundTasks}
+                onInsertMention={(relPath) => {
+                  setDraftText((d) => `${d}${d.endsWith(' ') || !d ? '' : ' '}@${relPath} `);
+                  setActiveNav('chats');
+                }}
+                onInsertImageRegionComment={(label, dataUrl, regionText, comment) => {
+                  setPendingAttachment({
+                    dataUrl,
+                    label,
+                    contextText: `[Annotated Image "${label}" (${regionText})]: ${comment}`
+                  });
+                  setDraftText((d) =>
+                    d.trim()
+                      ? `${d}\n\n[Image Comment on ${label} (${regionText})]: ${comment}`
+                      : `[Image Comment on ${label} (${regionText})]: ${comment}`
                   );
-                })}
-              </div>
-            </div>
-
-            <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-              {rightTab === 'team' && (
-                <SideAgentsPanel
-                  projectDir={activeProject?.path || ''}
-                  agents={studioState?.customAgents || []}
-                  sideAgents={sideAgents}
-                  onSpawnSideAgent={handleSpawnSideAgent}
-                  onMessageSideAgent={handleMessageSideAgent}
-                  onClearSideAgents={async () => {
-                    await window.gravityAPI.clearSideAgents(activeProject?.path);
-                    setSideAgents([]);
-                    notify('Cleared side-agent history', 'info');
-                  }}
-                  onSendReportToChat={(sa) => {
-                    setDraftText(
-                      `Use these findings from ${sa.agentName}:\n\n${sa.fullOutput.slice(0, 3500)}\n\nNext step:`
-                    );
-                    setActiveNav('chats');
-                  }}
-                  onNotify={(msg) => notify(msg, 'info')}
-                />
-              )}
-              {rightTab === 'plan' && (
-                <PlanArtifactsPanel
-                  orchestration={orchestration}
-                  isBusy={isBusy}
-                  onClearOrchestration={() => setOrchestration(null)}
-                  verification={verification}
-                  onRunVerificationNow={handleRunVerificationNow}
-                  verifyingNow={verifyingNow}
-                  artifacts={artifacts}
-                  onDeleteArtifact={async (artifactId) => {
-                    if (!activeProject) return;
-                    await window.gravityAPI.deleteArtifact({
-                      projectDir: activeProject.path,
-                      artifactId
-                    });
-                    setArtifacts((prev) => prev.filter((a) => a.id !== artifactId));
-                  }}
-                  onSendArtifactToChat={(art) => {
-                    setDraftText(`Let's review and act on this artifact (${art.title}):\n\n${art.content.slice(0, 3500)}`);
-                    setActiveNav('chats');
-                  }}
-                />
-              )}
-              {rightTab === 'notepad' && (
-                <NotepadPanel
-                  projectName={activeProject?.name || 'Project'}
-                  notesState={currentNotes}
-                  onUpdateNotes={handleUpdateNotes}
-                  onSendNoteToChat={handleSendNoteToChat}
-                />
-              )}
-              {rightTab === 'browser' && (
-                <BrowserPanel
-                  browserState={currentBrowserState}
-                  onUpdateBrowserState={handleUpdateBrowserState}
-                  onAnalyzeCapture={handleAnalyzeBrowserCapture}
-                  onRunBrowserAgent={handleRunBrowserAgent}
-                  customBookmarks={studioState?.settings.customBookmarks || []}
-                  onAddCustomBookmark={handleAddCustomBookmark}
-                  onRemoveCustomBookmark={handleRemoveCustomBookmark}
-                />
-              )}
-              {rightTab === 'files' && (
-                <FilesPanel
-                  projectPath={activeProject?.path || ''}
-                  sessionID={activeSessionId}
-                  targetFileToOpen={targetFileToOpen}
-                  onInsertMention={(relPath) => {
-                    setDraftText((d) => `${d}${d.endsWith(' ') || !d ? '' : ' '}@${relPath} `);
-                    setActiveNav('chats');
-                  }}
-                  onNotify={(msg) => notify(msg, 'info')}
-                />
-              )}
-              {rightTab === 'customize' && studioState && (
-                <CustomizePanel
-                  settings={studioState.settings}
-                  onUpdateSettings={updateSettings}
-                  onStartSelfEnhance={handleStartSelfEnhance}
-                />
-              )}
-            </div>
+                  setActiveNav('chats');
+                }}
+                onInsertTextToChat={(txt) => {
+                  setDraftText((d) => `${d ? d + '\n\n' : ''}${txt}`);
+                  setActiveNav('chats');
+                }}
+                onNotify={notify}
+                terminalOutput={terminalOutput}
+                terminalRunning={terminalRunning}
+                onRunTerminalCommand={handleRunTerminalCommand}
+                onKillTerminalCommand={handleKillTerminalCommand}
+                sideAgents={sideAgents}
+                customAgents={studioState.customAgents || []}
+                onSpawnSideQuestionAgent={async (question, initialQuote) => {
+                  const sid = await ensureSessionForProject(`Side: ${question}`);
+                  if (!sid || !activeProject) return null;
+                  const fullQ = initialQuote
+                    ? `Context quote:\n> ${initialQuote}\n\nSide question: ${question}`
+                    : question;
+                  const res = await window.gravityAPI.spawnSideAgent({
+                    parentSessionID: sid,
+                    projectDir: activeProject.path,
+                    role: 'Side Question',
+                    agentName: 'Side Question',
+                    systemPrompt: 'Answer this concise side question clearly without modifying workspace files.',
+                    model: selectedModelKey,
+                    prompt: fullQ,
+                    autoSkills: false
+                  });
+                  return res || null;
+                }}
+                onMessageSideAgent={handleMessageSideAgent}
+                onSpawnSideAgent={handleSpawnSideAgent}
+                onClearSideAgents={async () => {
+                  await window.gravityAPI.clearSideAgents(activeProject?.path);
+                  setSideAgents([]);
+                  notify('Cleared side-agent history', 'info');
+                }}
+                onSendReportToChat={(sa) => {
+                  setDraftText(
+                    `Use these findings from ${sa.agentName}:\n\n${sa.fullOutput.slice(0, 3500)}\n\nNext step:`
+                  );
+                  setActiveNav('chats');
+                }}
+                orchestration={orchestration}
+                isBusy={isBusy}
+                onClearOrchestration={() => setOrchestration(null)}
+                verification={verification}
+                onRunVerificationNow={handleRunVerificationNow}
+                verifyingNow={verifyingNow}
+                artifacts={artifacts}
+                onDeleteArtifact={async (artifactId) => {
+                  if (!activeProject) return;
+                  await window.gravityAPI.deleteArtifact({
+                    projectDir: activeProject.path,
+                    artifactId
+                  });
+                  setArtifacts((prev) => prev.filter((a) => a.id !== artifactId));
+                }}
+                onSendArtifactToChat={(art) => {
+                  setDraftText(`Let's review and act on this artifact (${art.title}):\n\n${art.content.slice(0, 3500)}`);
+                  setActiveNav('chats');
+                }}
+                notesState={currentNotes}
+                onUpdateNotes={handleUpdateNotes}
+                onSendNoteToChat={handleSendNoteToChat}
+                browserState={currentBrowserState}
+                onUpdateBrowserState={handleUpdateBrowserState}
+                onAnalyzeCapture={handleAnalyzeBrowserCapture}
+                onRunBrowserAgent={handleRunBrowserAgent}
+                customBookmarks={studioState.settings.customBookmarks || []}
+                onAddCustomBookmark={handleAddCustomBookmark}
+                onRemoveCustomBookmark={handleRemoveCustomBookmark}
+                settings={studioState.settings}
+                onUpdateSettings={updateSettings}
+                onStartSelfEnhance={handleStartSelfEnhance}
+                activeMessages={messages}
+              />
+            )}
           </aside>
         </>
       )}
@@ -1837,6 +2250,7 @@ export default function App() {
       <CommandPaletteModal
         open={commandPaletteOpen}
         actions={paletteActions}
+        initialCategory={commandPaletteCategory}
         onClose={() => setCommandPaletteOpen(false)}
       />
 

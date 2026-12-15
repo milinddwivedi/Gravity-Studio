@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   // Files
   listFiles: (dirPath) => ipcRenderer.invoke('files:list', dirPath),
   readFile: (filePath) => ipcRenderer.invoke('files:read', filePath),
+  readImageDataUrl: (filePath) => ipcRenderer.invoke('files:read-data-url', filePath),
   writeFile: (payload) => ipcRenderer.invoke('files:write', payload),
   createFile: (payload) => ipcRenderer.invoke('files:create', payload),
   revealFile: (targetPath) => ipcRenderer.invoke('files:reveal', targetPath),

@@ -9,7 +9,9 @@ const { StudioStore, DEFAULT_AGENTS } = require('../electron/store.cjs');
 const {
   GravityOrchestrator,
   isDestructivePermission,
-  selectAutoAgent
+  selectAutoAgent,
+  classifyUserIntent,
+  looksLikeManualDelegation
 } = require('../electron/orchestrator.cjs');
 const {
   OpencodeBridge,
@@ -627,10 +629,55 @@ async function main() {
         if (!e2e.hoverAndFriendlyError?.pass) {
           throw new Error(`hoverAndFriendlyError failed: ${JSON.stringify(e2e.hoverAndFriendlyError)}`);
         }
-        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
+        if (!e2e.antigravityWorkbench?.pass) {
+          throw new Error(`antigravityWorkbench failed: ${JSON.stringify(e2e.antigravityWorkbench)}`);
+        }
+        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, workbench=ok(tl=${e2e.antigravityWorkbench.timelineExpanded}), composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
       })
     );
   }
+
+  tests.push(
+    await runCase('T-11', 'Antigravity Intent Router, Execution Mandate & Interconnected Workbench', async () => {
+      if (classifyUserIntent('What is the verification gate?') !== 'question') {
+        throw new Error('Expected verification gate question to classify as question');
+      }
+      if (classifyUserIntent('Explain how opencodeBridge works in this project') !== 'question') {
+        throw new Error('Expected explain prompt to classify as question');
+      }
+      if (classifyUserIntent('Fix the chat layout and add a Review button') !== 'task') {
+        throw new Error('Expected fix/add prompt to classify as task');
+      }
+      if (classifyUserIntent('Run Browser Visual QA and fix CSS borders') !== 'task') {
+        throw new Error('Expected build/fix prompt to classify as task');
+      }
+
+      if (!looksLikeManualDelegation('Action plan:\n1. Use the `write` tool to create src/foo.ts')) {
+        throw new Error('Expected manual write-tool instruction to be detected');
+      }
+      if (!looksLikeManualDelegation('Use Browser Visual QA skill to debug UI layout issues.')) {
+        throw new Error('Expected manual skill delegation to be detected');
+      }
+      if (!looksLikeManualDelegation('You should run `/browser` command to open the page.')) {
+        throw new Error('Expected manual slash command delegation to be detected');
+      }
+      if (looksLikeManualDelegation('I updated `src/components/ChatCanvas.tsx` and verified `npm run verify` exited 0.')) {
+        throw new Error('Did not expect normal execution summary to match manual delegation');
+      }
+
+      let wbDetail = 'quick-mode';
+      if (!isQuick) {
+        const e2ePath = path.join(appRoot, '.audit', 'ui-e2e.json');
+        const e2e = JSON.parse(fs.readFileSync(e2ePath, 'utf8'));
+        if (!e2e.antigravityWorkbench?.pass) {
+          throw new Error(`Expected antigravityWorkbench E2E pass, got ${JSON.stringify(e2e.antigravityWorkbench)}`);
+        }
+        wbDetail = `file+review+launcher+sideQ=ok(tl=${e2e.antigravityWorkbench.timelineExpanded})`;
+      }
+
+      return `intentRouter=ok, manualDelegationGuard=ok, workbenchE2E=${wbDetail}`;
+    })
+  );
 
   const passedCount = tests.filter((t) => t.status === 'pass').length;
   const failedCount = tests.filter((t) => t.status === 'fail').length;

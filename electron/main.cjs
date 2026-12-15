@@ -424,6 +424,80 @@ async function runVisualAudit(win) {
       hoverNoShift,
       pass: Boolean(hoverNoShift && hoverAfter?.friendlyErrorCount === 1)
     };
+
+    // 13. Antigravity Collapsible Turn Activity + Interconnected Right Workbench
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && (window.__gravityAudit.setTheme('light', 'google-blue'), window.__gravityAudit.verifyAntigravityWorkbench && window.__gravityAudit.verifyAntigravityWorkbench())`
+    );
+    await settle(250);
+    const activityCollapsed = await win.webContents.executeJavaScript(`(() => ({
+      hasToggle: Boolean(document.querySelector('[data-testid="turn-activity-toggle"]')),
+      rowsBefore: document.querySelectorAll('[data-testid="timeline-action-row"]').length
+    }))()`);
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = document.querySelector('[data-testid="turn-activity-toggle"]');
+      if (btn) btn.click();
+    })()`);
+    await settle(200);
+    const timelineExpanded = await win.webContents.executeJavaScript(
+      `document.querySelectorAll('[data-testid="timeline-action-row"]').length`
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      const row = document.querySelector('[data-testid="timeline-action-row"]');
+      if (row) row.click();
+    })()`);
+    await settle(300);
+    const fileTabOpened = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="workbench-file-tab"]'))`
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      const rev = document.querySelector('[data-testid="open-review-btn"]');
+      if (rev) rev.click();
+    })()`);
+    await settle(350);
+    const reviewTabOpened = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="workbench-review-tab"]'))`
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      const plus = document.querySelector('[data-testid="workbench-new-tab-btn"]');
+      if (plus) plus.click();
+    })()`);
+    await settle(250);
+    const launcherOpened = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="workbench-launcher"]'))`
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      const sq = document.querySelector('[data-testid="launcher-item-side-question"]');
+      if (sq) sq.click();
+    })()`);
+    await settle(250);
+    const sideQuestionOpened = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="workbench-side-question-tab"]'))`
+    );
+    await snap('11-antigravity-workbench.png');
+
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.setTheme('dark', 'google-blue')`
+    );
+    await snap('12-antigravity-workbench-dark.png');
+
+    uiE2eResults.antigravityWorkbench = {
+      activityCollapsed: Boolean(activityCollapsed?.hasToggle && activityCollapsed?.rowsBefore === 0),
+      timelineExpanded,
+      fileTabOpened,
+      reviewTabOpened,
+      launcherOpened,
+      sideQuestionOpened,
+      pass: Boolean(
+        activityCollapsed?.hasToggle &&
+          activityCollapsed?.rowsBefore === 0 &&
+          timelineExpanded >= 3 &&
+          fileTabOpened &&
+          reviewTabOpened &&
+          launcherOpened &&
+          sideQuestionOpened
+      )
+    };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;
@@ -559,6 +633,34 @@ function registerIpc() {
 
   ipcMain.handle('files:list', async (_e, dirPath) => store.listFiles(dirPath));
   ipcMain.handle('files:read', async (_e, filePath) => store.readTextFile(filePath));
+  ipcMain.handle('files:read-data-url', async (_e, filePath) => {
+    if (!filePath || !fs.existsSync(filePath)) {
+      throw new Error('File not found');
+    }
+    const stat = fs.statSync(filePath);
+    if (stat.size > 8 * 1024 * 1024) {
+      throw new Error('Image exceeds 8 MB preview limit');
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const mimeMap = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.svg': 'image/svg+xml'
+    };
+    const mime = mimeMap[ext];
+    if (!mime) {
+      throw new Error(`Unsupported image extension: ${ext}`);
+    }
+    const buf = fs.readFileSync(filePath);
+    return {
+      dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+      label: path.basename(filePath),
+      fullPath: filePath
+    };
+  });
   ipcMain.handle('files:write', async (_e, { filePath, content }) =>
     store.writeTextFile(filePath, content)
   );
