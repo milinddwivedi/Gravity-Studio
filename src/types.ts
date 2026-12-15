@@ -1,8 +1,10 @@
 export type ThemeMode = 'light' | 'dark';
 export type ColorSeed = 'google-blue' | 'emerald' | 'amethyst' | 'terracotta';
-export type NavSection = 'projects' | 'chats' | 'agents' | 'skills' | 'files' | 'settings';
+export type NavSection = 'projects' | 'chats' | 'agents' | 'skills' | 'files' | 'parity' | 'settings';
 export type RightTab = 'team' | 'plan' | 'notepad' | 'browser' | 'files' | 'customize';
 export type IntelligenceMode = 'fast' | 'orchestrated' | 'council';
+export type EffortLevel = 'quick' | 'standard' | 'deep';
+export type PermissionPreset = 'review' | 'auto' | 'turbo';
 
 export interface ProjectItem {
   id: string;
@@ -53,17 +55,38 @@ export interface OrchestrationModels {
   researcher: string;
 }
 
+export interface BrowserTab {
+  id: string;
+  title: string;
+  url: string;
+  favicon?: string;
+  loading?: boolean;
+  consoleErrors?: string[];
+}
+
+export interface ProjectBrowserState {
+  activeTabId: string;
+  tabs: BrowserTab[];
+}
+
 export interface StudioSettings {
   themeMode: ThemeMode;
   colorSeed: ColorSeed;
   density: 'comfortable' | 'compact';
   autoFailover: boolean;
   intelligenceMode: IntelligenceMode;
+  effortLevel: EffortLevel;
+  permissionPreset: PermissionPreset;
   requirePlanApproval: boolean;
   autoSkills: boolean;
   orchestrationModels: OrchestrationModels;
   rightPanelWidth: number;
   defaultRightTab: RightTab;
+  pinnedSessionIds: string[];
+  sessionTitles: Record<string, string>;
+  browserTabsByProject: Record<string, ProjectBrowserState>;
+  voiceLanguage: string;
+  voiceReadAloud: boolean;
   quickPrompts: QuickPrompt[];
 }
 
@@ -166,6 +189,7 @@ export interface BrowserCapture {
   headings?: string[];
   summary: string;
   screenshotDataUrl: string;
+  consoleErrors?: string[];
 }
 
 export interface SpiralBackup {
@@ -185,10 +209,35 @@ export interface OrchestrationStatus {
   runId: string;
   sessionID: string;
   mode: IntelligenceMode;
+  effort?: EffortLevel;
+  permissionPreset?: PermissionPreset;
   stage: string;
   focusText: string;
   steps: OrchestrationStep[];
   activeSkills: Array<{ slug: string; name: string; autoMatched?: boolean }>;
+}
+
+export interface VerificationCheck {
+  name: string;
+  command: string;
+  ok: boolean;
+  exitCode: number;
+  durationMs: number;
+  output: string;
+}
+
+export interface VerificationResult {
+  ok: boolean;
+  effort: EffortLevel;
+  checks: VerificationCheck[];
+  gitDiff: {
+    isGit: boolean;
+    statusSummary: string;
+    changedFiles: string[];
+    fullDiff: string;
+  };
+  summary: string;
+  timestamp: number;
 }
 
 export interface SideAgentRecord {
@@ -222,4 +271,44 @@ export interface ArtifactItem {
   filePath: string;
   createdAt: number;
   content: string;
+}
+
+export type ParityStatus = 'Working' | 'Partial' | 'Broken' | 'Missing' | 'Unverified';
+
+export interface ParityEntry {
+  id: string;
+  category: string;
+  name: string;
+  reference: string;
+  current: string;
+  status: ParityStatus;
+  severity: 'P0' | 'P1' | 'P2' | 'P3';
+  evidence: string;
+  missing: string;
+  testId: string;
+}
+
+export interface ParityDashboardData {
+  matrix: {
+    version: string;
+    referenceVersion?: string;
+    updatedAt?: string;
+    releaseDefects: { P0: number; P1: number; P2: number; P3: number };
+    features: ParityEntry[];
+  };
+  telemetry: {
+    totalRuns: number;
+    successfulRuns: number;
+    failedRuns: number;
+    verificationPasses: number;
+    verificationFailures: number;
+    autoFixRecoveries: number;
+    failovers: number;
+    lastRunAt: number | null;
+  };
+  testResults: {
+    runAt: number | null;
+    ok: boolean | null;
+    tests: Array<{ id: string; name: string; ok: boolean; detail: string }>;
+  };
 }

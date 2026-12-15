@@ -4,6 +4,7 @@ import {
   FolderGit2,
   MessageSquare,
   Settings,
+  ShieldCheck,
   Sparkles,
   Wrench,
   Sun,
@@ -26,6 +27,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; Icon: React.FC<{ size?: 
   { id: 'agents', label: 'Agents', Icon: Bot },
   { id: 'skills', label: 'Skills', Icon: Wrench },
   { id: 'files', label: 'Files', Icon: Sparkles },
+  { id: 'parity', label: 'Parity', Icon: ShieldCheck },
   { id: 'settings', label: 'Accounts', Icon: Settings }
 ];
 
@@ -39,7 +41,6 @@ export const NavRail: React.FC<NavRailProps> = ({
 }) => {
   return (
     <aside className="nav-rail" aria-label="Primary Navigation">
-      {/* Brand Mark */}
       <div
         title="Gravity Studio"
         style={{
@@ -54,7 +55,7 @@ export const NavRail: React.FC<NavRailProps> = ({
           fontFamily: 'var(--md-font-display)',
           fontWeight: 700,
           fontSize: 18,
-          marginBottom: 8,
+          marginBottom: 6,
           boxShadow: 'var(--md-elevation-1)'
         }}
       >
@@ -80,7 +81,6 @@ export const NavRail: React.FC<NavRailProps> = ({
 
       <div style={{ flex: 1 }} />
 
-      {/* Live Engine Dots */}
       <div
         style={{
           display: 'flex',

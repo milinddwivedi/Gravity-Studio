@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "verify": "npm run typecheck && npm run build",
+    "test:suite": "node scripts/run_regression_suite.mjs",
     "start": "electron .",
     "verify:bridge": "node scripts/verify_bridge.mjs"
   },

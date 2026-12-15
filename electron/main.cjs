@@ -1,9 +1,11 @@
-const { app, BrowserWindow, dialog, ipcMain, shell, webContents } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session, shell, webContents } = require('electron');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { OpencodeBridge } = require('./opencodeBridge.cjs');
 const { GravityOrchestrator } = require('./orchestrator.cjs');
 const { StudioStore, APP_ROOT } = require('./store.cjs');
+const verifier = require('./verifier.cjs');
 
 let mainWindow = null;
 let bridge = null;
@@ -14,6 +16,22 @@ const isAuditMode = process.argv.includes('--audit-screenshots');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 
 function emitToRenderer(payload) {
+  if (
+    payload.type === 'session-messages-updated' &&
+    orchestrator &&
+    (orchestrator.activePermissionPolicy === 'turbo' ||
+      orchestrator.activePermissionPolicy === 'auto') &&
+    Array.isArray(payload.permissions) &&
+    payload.permissions.length > 0
+  ) {
+    orchestrator
+      .enforcePermissionPreset(
+        payload.sessionID,
+        payload.permissions,
+        orchestrator.activePermissionPolicy
+      )
+      .catch(() => {});
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('engine:event', payload);
   }
@@ -55,6 +73,8 @@ async function runVisualAudit(win) {
   const auditDir = path.join(APP_ROOT, '.audit');
   fs.mkdirSync(auditDir, { recursive: true });
   const consoleLogs = [];
+  const uiE2eResults = {};
+
   win.webContents.on('console-message', (event) => {
     const level = event.level;
     const message = event.message;
@@ -66,48 +86,158 @@ async function runVisualAudit(win) {
     consoleLogs.push({ level: 3, message: 'render-process-gone: ' + JSON.stringify(details) });
   });
 
-  const snap = async (filename) => {
+  const settle = async (ms = 450) => {
     await win.webContents.executeJavaScript(
       'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))'
     );
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, ms));
+  };
+
+  const snap = async (filename) => {
+    await settle(500);
     const img = await win.webContents.capturePage();
     fs.writeFileSync(path.join(auditDir, filename), img.toPNG());
   };
 
   try {
-    await new Promise((r) => setTimeout(r, 1400));
-    await snap('01-light-chat-team.png');
+    await settle(1200);
 
-    await win.webContents.executeJavaScript(
-      `window.__gravityAudit && (window.__gravityAudit.setRightTab('plan'), window.__gravityAudit.openSlashMenu(true))`
-    );
-    await snap('02-plan-and-slash-menu.png');
+    // 1. E2E Test: Dynamic Auto-Expanding Composer (1, 2, 5, 10, 30 lines + reset)
+    const measureLine = async (lineCount) => {
+      const text =
+        lineCount === 0
+          ? ''
+          : Array.from({ length: lineCount }, (_, i) => `Line ${i + 1}: verifying dynamic composer`).join('\n');
+      await win.webContents.executeJavaScript(
+        `window.__gravityAudit && window.__gravityAudit.setDraft(${JSON.stringify(text)})`
+      );
+      await settle(120);
+      return win.webContents.executeJavaScript(`(() => {
+        const el = document.querySelector('[data-testid="chat-composer"]');
+        if (!el) return null;
+        return {
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          clientWidth: el.clientWidth
+        };
+      })()`);
+    };
 
-    await win.webContents.executeJavaScript(
-      `window.__gravityAudit && (window.__gravityAudit.openSlashMenu(false), window.__gravityAudit.setTheme('dark', 'emerald'), window.__gravityAudit.setRightTab('browser'))`
-    );
-    await snap('03-dark-emerald-browser.png');
+    const h1 = await measureLine(1);
+    const h2 = await measureLine(2);
+    const h5 = await measureLine(5);
+    const h10 = await measureLine(10);
+    const h30 = await measureLine(30);
+    await snap('01-expanded-composer.png');
+    const hCleared = await measureLine(0);
 
-    await win.webContents.executeJavaScript(
-      `window.__gravityAudit && (window.__gravityAudit.setTheme('light', 'google-blue'), window.__gravityAudit.setNav('skills'))`
-    );
-    await snap('04-skills-library.png');
+    uiE2eResults.dynamicComposer = {
+      h1,
+      h2,
+      h5,
+      h10,
+      h30,
+      hCleared,
+      pass: Boolean(
+        h1 &&
+          h2 &&
+          h5 &&
+          h10 &&
+          h30 &&
+          hCleared &&
+          h5.clientHeight > h1.clientHeight &&
+          h10.clientHeight > h5.clientHeight &&
+          h30.clientHeight <= 225 &&
+          h30.scrollHeight > h30.clientHeight &&
+          hCleared.clientHeight <= 52 &&
+          h1.clientWidth === h10.clientWidth
+      )
+    };
 
+    // 2. E2E Test: Multi-Tab Browser + file:// blocking
     await win.webContents.executeJavaScript(
-      `window.__gravityAudit && window.__gravityAudit.setNav('agents')`
+      `window.__gravityAudit && window.__gravityAudit.setRightTab('browser')`
     );
-    await snap('05-agents-studio.png');
+    await settle(350);
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = document.querySelector('[data-testid="browser-new-tab"]');
+      if (btn) btn.click();
+    })()`);
+    await settle(250);
+    const tabCountAfterAdd = await win.webContents.executeJavaScript(
+      `document.querySelectorAll('[data-testid="browser-tab"]').length`
+    );
+    // Test blocking file:// URL
+    await win.webContents.executeJavaScript(`(() => {
+      const inp = document.querySelector('[data-testid="browser-url-input"]');
+      const go = document.querySelector('[data-testid="browser-go"]');
+      if (inp && go) {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'file:///C:/Windows/System32/drivers/etc/hosts');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        setTimeout(() => go.click(), 50);
+      }
+    })()`);
+    await settle(300);
+    const fileBlockedWarning = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="browser-security-warning"]'))`
+    );
+    await snap('02-multi-tab-browser.png');
 
-    await win.webContents.executeJavaScript(
-      `window.__gravityAudit && (window.__gravityAudit.setNav('chats'), window.__gravityAudit.openSettings(true))`
+    // Close the added tab
+    await win.webContents.executeJavaScript(`(() => {
+      const closes = document.querySelectorAll('[data-testid="browser-close-tab"]');
+      if (closes.length > 1) closes[closes.length - 1].click();
+    })()`);
+    await settle(200);
+    const tabCountAfterClose = await win.webContents.executeJavaScript(
+      `document.querySelectorAll('[data-testid="browser-tab"]').length`
     );
-    await snap('06-accounts-and-team-roles.png');
+
+    uiE2eResults.multiTabBrowser = {
+      tabCountAfterAdd,
+      tabCountAfterClose,
+      fileBlockedWarning,
+      pass: tabCountAfterAdd >= 2 && tabCountAfterClose === tabCountAfterAdd - 1 && fileBlockedWarning
+    };
+
+    // 3. Dark Mode + Emerald + Plan Panel
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && (window.__gravityAudit.setTheme('dark', 'emerald'), window.__gravityAudit.setRightTab('plan'))`
+    );
+    await settle(350);
+    const themeCheck = await win.webContents.executeJavaScript(`(() => ({
+      theme: document.documentElement.getAttribute('data-theme'),
+      seed: document.documentElement.getAttribute('data-seed')
+    }))()`);
+    uiE2eResults.darkTheme = {
+      ...themeCheck,
+      pass: themeCheck?.theme === 'dark' && themeCheck?.seed === 'emerald'
+    };
+    await snap('03-dark-emerald-plan.png');
+
+    // 4. Live Antigravity Parity Dashboard
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && (window.__gravityAudit.setTheme('light', 'google-blue'), window.__gravityAudit.setNav('parity'))`
+    );
+    await snap('04-parity-dashboard.png');
+    const parityCardsPresent = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="parity-dashboard"]'))`
+    );
+    uiE2eResults.parityDashboard = { pass: parityCardsPresent };
+
+    // 5. Return to chats for clean screenshot
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && (window.__gravityAudit.setNav('chats'), window.__gravityAudit.setRightTab('team'))`
+    );
+    await snap('05-light-team-ready.png');
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
+    uiE2eResults.error = err.message;
   }
 
   fs.writeFileSync(path.join(auditDir, 'console.json'), JSON.stringify(consoleLogs, null, 2), 'utf8');
+  fs.writeFileSync(path.join(auditDir, 'ui-e2e.json'), JSON.stringify(uiE2eResults, null, 2), 'utf8');
   app.quit();
 }
 
@@ -143,6 +273,9 @@ function registerIpc() {
   ipcMain.handle('side-agents:list', async (_e, projectDir) =>
     orchestrator.listSideAgents(projectDir)
   );
+  ipcMain.handle('side-agents:clear', async (_e, projectDir) =>
+    orchestrator.clearSideAgents(projectDir)
+  );
   ipcMain.handle('side-agents:spawn', async (_e, payload) =>
     orchestrator.spawnSideAgent(payload)
   );
@@ -156,6 +289,44 @@ function registerIpc() {
   ipcMain.handle('artifacts:delete', async (_e, { projectDir, artifactId }) =>
     store.deleteArtifact(projectDir, artifactId)
   );
+
+  // Verification Gate, Git & Parity Dashboard
+  ipcMain.handle('verifier:run', async (_e, { projectDir, effort }) =>
+    verifier.runVerificationGate(projectDir, effort)
+  );
+  ipcMain.handle('verifier:diff', async (_e, projectDir) => verifier.getFullGitDiff(projectDir));
+  ipcMain.handle('verifier:checkpoint', async (_e, { projectDir, label }) =>
+    verifier.createGitCheckpoint(projectDir, label)
+  );
+  ipcMain.handle('parity:get-dashboard', async () => ({
+    matrix: store.loadParityMatrix(),
+    telemetry: store.loadTelemetry(),
+    testResults: store.loadTestResults()
+  }));
+  ipcMain.handle('parity:run-tests', async () => {
+    return new Promise((resolve) => {
+      const child = spawn(
+        'node',
+        [path.join(APP_ROOT, 'scripts', 'run_regression_suite.mjs'), '--quick'],
+        { cwd: APP_ROOT, windowsHide: true }
+      );
+      let output = '';
+      child.stdout.on('data', (d) => (output += d.toString('utf8')));
+      child.stderr.on('data', (d) => (output += d.toString('utf8')));
+      child.on('error', (err) => {
+        resolve({
+          testResults: store.loadTestResults(),
+          output: err.message
+        });
+      });
+      child.on('close', () => {
+        resolve({
+          testResults: store.loadTestResults(),
+          output
+        });
+      });
+    });
+  });
 
   ipcMain.handle('store:get-state', async () => store.getState());
   ipcMain.handle('store:update-state', async (_e, patch) => store.updateState(patch));
@@ -267,6 +438,21 @@ function registerIpc() {
 }
 
 app.whenReady().then(async () => {
+  // Allow microphone dictation permissions cleanly inside Electron
+  try {
+    session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
+      if (permission === 'media' || permission === 'audioCapture') return true;
+      return true;
+    });
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+      if (permission === 'media' || permission === 'audioCapture' || permission === 'clipboard-read') {
+        callback(true);
+      } else {
+        callback(false);
+      }
+    });
+  } catch {}
+
   store = new StudioStore();
   bridge = new OpencodeBridge({
     cwd: APP_ROOT,

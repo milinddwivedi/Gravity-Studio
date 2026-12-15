@@ -22,11 +22,19 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   approvePlan: (payload) => ipcRenderer.invoke('orchestrator:approve-plan', payload),
   cancelOrchestration: (runId) => ipcRenderer.invoke('orchestrator:cancel', runId),
   listSideAgents: (projectDir) => ipcRenderer.invoke('side-agents:list', projectDir),
+  clearSideAgents: (projectDir) => ipcRenderer.invoke('side-agents:clear', projectDir),
   spawnSideAgent: (payload) => ipcRenderer.invoke('side-agents:spawn', payload),
   messageSideAgent: (payload) => ipcRenderer.invoke('side-agents:message', payload),
   listArtifacts: (projectDir) => ipcRenderer.invoke('artifacts:list', projectDir),
   saveArtifact: (payload) => ipcRenderer.invoke('artifacts:save', payload),
   deleteArtifact: (payload) => ipcRenderer.invoke('artifacts:delete', payload),
+
+  // Verification Gate, Git & Parity Dashboard
+  runVerificationGate: (payload) => ipcRenderer.invoke('verifier:run', payload),
+  getFullGitDiff: (projectDir) => ipcRenderer.invoke('verifier:diff', projectDir),
+  createGitCheckpoint: (payload) => ipcRenderer.invoke('verifier:checkpoint', payload),
+  getParityDashboard: () => ipcRenderer.invoke('parity:get-dashboard'),
+  runRegressionTests: () => ipcRenderer.invoke('parity:run-tests'),
 
   // Events from main
   onEngineEvent: (callback) => {

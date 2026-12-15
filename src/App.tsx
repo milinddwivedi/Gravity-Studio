@@ -16,6 +16,7 @@ import { LeftDrawer } from './components/LeftDrawer';
 import { ModelPickerModal } from './components/ModelPickerModal';
 import { NavRail } from './components/NavRail';
 import { NotepadPanel } from './components/NotepadPanel';
+import { ParityDashboardView } from './components/ParityDashboardView';
 import { PlanArtifactsPanel } from './components/PlanArtifactsPanel';
 import { ProjectsView } from './components/ProjectsView';
 import { SettingsModal } from './components/SettingsModal';
@@ -26,13 +27,16 @@ import type {
   BrowserCapture,
   ColorSeed,
   CustomAgent,
+  EffortLevel,
   EngineStatus,
   ModelInfo,
   NavSection,
   NoteItem,
   OrchestrationStatus,
+  PermissionPreset,
   PermissionRequest,
   PlanApprovalRequest,
+  ProjectBrowserState,
   ProjectNotesState,
   RightTab,
   SessionMessage,
@@ -40,7 +44,8 @@ import type {
   SkillItem,
   StudioSettings,
   StudioState,
-  ThemeMode
+  ThemeMode,
+  VerificationResult
 } from './types';
 
 declare global {
@@ -53,6 +58,7 @@ declare global {
       openModelPicker: (open: boolean) => void;
       openSettings: (open: boolean) => void;
       openSlashMenu: (open: boolean) => void;
+      setDraft: (text: string) => void;
     };
   }
 }
@@ -68,6 +74,11 @@ const FALLBACK_NOTES: ProjectNotesState = {
       updatedAt: Date.now()
     }
   ]
+};
+
+const DEFAULT_BROWSER_STATE: ProjectBrowserState = {
+  activeTabId: 'tab-1',
+  tabs: [{ id: 'tab-1', title: 'Example', url: 'https://example.com' }]
 };
 
 const DEFAULT_ORCHESTRATION_MODELS = {
@@ -99,6 +110,8 @@ export default function App() {
   const [attachedSkillIds, setAttachedSkillIds] = useState<string[]>([]);
   const [sideAgents, setSideAgents] = useState<SideAgentRecord[]>([]);
   const [orchestration, setOrchestration] = useState<OrchestrationStatus | null>(null);
+  const [verification, setVerification] = useState<VerificationResult | null>(null);
+  const [verifyingNow, setVerifyingNow] = useState(false);
   const [planApproval, setPlanApproval] = useState<PlanApprovalRequest | null>(null);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [pendingAttachment, setPendingAttachment] = useState<{
@@ -112,6 +125,7 @@ export default function App() {
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const [grillNextTurn, setGrillNextTurn] = useState(false);
 
   const resizingRef = useRef(false);
 
@@ -220,6 +234,8 @@ export default function App() {
           });
         } else if (evt.type === 'orchestration-status') {
           setOrchestration(evt.status || null);
+        } else if (evt.type === 'verification-result') {
+          setVerification(evt.verification || null);
         } else if (evt.type === 'side-agent-updated' && evt.sideAgent) {
           setSideAgents((prev) => {
             const idx = prev.findIndex((a) => a.id === evt.sideAgent.id);
@@ -298,10 +314,12 @@ export default function App() {
     };
   });
 
-  // Visual audit controls
+  // Visual & Interactive E2E Audit Controls
   useEffect(() => {
     window.__gravityAudit = {
       setTheme: (mode, seed) => {
+        document.documentElement.setAttribute('data-theme', mode);
+        document.documentElement.setAttribute('data-seed', seed);
         setStudioState((prev) =>
           prev
             ? { ...prev, settings: { ...prev.settings, themeMode: mode, colorSeed: seed } }
@@ -312,7 +330,8 @@ export default function App() {
       setNav: (nav) => setActiveNav(nav),
       openModelPicker: (open) => setModelPickerOpen(open),
       openSettings: (open) => setSettingsOpen(open),
-      openSlashMenu: (open) => setSlashMenuOpen(open)
+      openSlashMenu: (open) => setSlashMenuOpen(open),
+      setDraft: (text) => setDraftText(text)
     };
   }, []);
 
@@ -386,6 +405,7 @@ export default function App() {
     setActiveSessionId(created.id);
     setMessages([]);
     setOrchestration(null);
+    setVerification(null);
     setPlanApproval(null);
     setActiveNav('chats');
     await refreshSessions(activeProject.path);
@@ -400,18 +420,36 @@ export default function App() {
     if (activeProject) await refreshSessions(activeProject.path);
   };
 
+  const handleTogglePinSession = async (sessionId: string) => {
+    const cur = studioState?.settings.pinnedSessionIds || [];
+    const next = cur.includes(sessionId)
+      ? cur.filter((id) => id !== sessionId)
+      : [...cur, sessionId];
+    await updateSettings({ pinnedSessionIds: next });
+  };
+
+  const handleRenameSession = async (sessionId: string, title: string) => {
+    const cur = studioState?.settings.sessionTitles || {};
+    await updateSettings({ sessionTitles: { ...cur, [sessionId]: title } });
+  };
+
   const handleSend = async (rawText: string) => {
     if (!activeProject || isBusy) return;
     const userPrompt = rawText.trim() || (pendingAttachment ? 'Please analyze this screenshot.' : '');
     if (!userPrompt) return;
 
+    const isGrillTurn = grillNextTurn || /^\/grill\b/i.test(userPrompt);
+    const cleanPrompt = userPrompt.replace(/^\/grill\s*/i, '').trim() || userPrompt;
+    setGrillNextTurn(false);
+
     setDraftText('');
     setFailoverBanner(null);
     setPlanApproval(null);
+    setVerification(null);
     setIsBusy(true);
 
     try {
-      const sessionId = await ensureSessionForProject(userPrompt);
+      const sessionId = await ensureSessionForProject(cleanPrompt);
       if (!sessionId) return;
 
       const files = pendingAttachment
@@ -419,12 +457,11 @@ export default function App() {
         : undefined;
       const previewShot = pendingAttachment?.dataUrl;
       const effectivePrompt = pendingAttachment?.contextText
-        ? `${pendingAttachment.contextText}\n\n${userPrompt}`
-        : userPrompt;
+        ? `${pendingAttachment.contextText}\n\n${cleanPrompt}`
+        : cleanPrompt;
 
       setPendingAttachment(null);
 
-      // Optimistic user bubble
       setMessages((prev) => [
         ...prev,
         {
@@ -432,14 +469,14 @@ export default function App() {
           type: 'user',
           text: effectivePrompt,
           metadata: {
-            displayPrompt: userPrompt,
+            displayPrompt: cleanPrompt,
             screenshotPreview: previewShot
           }
         }
       ]);
 
       const mode = studioState?.settings.intelligenceMode || 'orchestrated';
-      if (mode !== 'fast') {
+      if (mode !== 'fast' && !isGrillTurn) {
         setRightTab('plan');
       }
 
@@ -450,7 +487,10 @@ export default function App() {
         agent: activeAgent,
         model: selectedModelKey,
         mode,
+        effort: studioState?.settings.effortLevel || 'standard',
+        permissionPreset: studioState?.settings.permissionPreset || 'auto',
         requirePlanApproval: studioState?.settings.requirePlanApproval ?? false,
+        grillOnly: isGrillTurn,
         autoSkills: studioState?.settings.autoSkills ?? true,
         autoFailover: studioState?.settings.autoFailover ?? true,
         explicitSkillSlugs: attachedSkillIds,
@@ -461,6 +501,9 @@ export default function App() {
 
       if (res?.messages) {
         setMessages(res.messages);
+      }
+      if (res?.verification) {
+        setVerification(res.verification);
       }
       if (activeProject.path) {
         const arts = await window.gravityAPI.listArtifacts(activeProject.path).catch(() => []);
@@ -507,11 +550,17 @@ export default function App() {
   };
 
   const handleAnalyzeBrowserCapture = (capture: BrowserCapture) => {
+    const errText =
+      capture.consoleErrors && capture.consoleErrors.length > 0
+        ? `- Console Errors (${capture.consoleErrors.length}):\n  ${capture.consoleErrors.join('\n  ')}`
+        : '- Console Errors: none detected';
+
     const contextText = [
       `Attached Embedded Browser Page:`,
       `- URL: ${capture.url}`,
       `- Title: ${capture.title}`,
       capture.headings?.length ? `- Headings: ${capture.headings.join(' | ')}` : '',
+      errText,
       capture.summary ? `- Page Text Snippet: ${capture.summary}` : ''
     ]
       .filter(Boolean)
@@ -523,7 +572,7 @@ export default function App() {
       contextText
     });
     if (!draftText.trim()) {
-      setDraftText('Analyze this web page screenshot and tell me any UI, text, or layout improvements.');
+      setDraftText('Analyze this web page screenshot and console errors, and suggest or fix any UI issues.');
     }
     if (
       models.some((m) => m.key === 'opencode/nemotron-3.5-super-vl-free') &&
@@ -537,11 +586,13 @@ export default function App() {
     setActiveNav('chats');
   };
 
-  const handleRunBrowserAgent = (goal: string, currentUrl: string) => {
+  const handleRunBrowserAgent = (goal: string, currentUrl: string, consoleErrors: string[]) => {
     setActiveNav('chats');
     const browserAgent = studioState?.customAgents.find((a) => a.id === 'browser-ui-agent');
     if (browserAgent) setActiveAgentId(browserAgent.id);
-    handleSend(`Use Playwright browser tools to open ${currentUrl} and complete this task: ${goal}`);
+    const errCtx =
+      consoleErrors.length > 0 ? `\nObserved console errors on page:\n${consoleErrors.join('\n')}` : '';
+    handleSend(`Use Playwright browser tools to open ${currentUrl} and complete this task: ${goal}${errCtx}`);
   };
 
   const handleStartSelfEnhance = async (promptText?: string) => {
@@ -586,20 +637,22 @@ export default function App() {
         setFailoverBanner('Plan & Build mode enabled with Plan Approval ON.');
         break;
       case '/team':
-        await updateSettings({ intelligenceMode: 'council' });
+        await updateSettings({ intelligenceMode: 'council', effortLevel: 'deep' });
         setRightTab('team');
-        setFailoverBanner('Max Accuracy Team enabled: parallel side agents + Planner + Builder + Critic.');
+        setFailoverBanner('Max Accuracy Team + Deep Effort enabled.');
         break;
       case '/fast':
-        await updateSettings({ intelligenceMode: 'fast', requirePlanApproval: false });
-        setFailoverBanner('Switched to Fast single-model mode.');
+        await updateSettings({ intelligenceMode: 'fast', effortLevel: 'quick', requirePlanApproval: false });
+        setFailoverBanner('Switched to Fast / Quick mode.');
         break;
       case '/grill': {
         const coach = studioState?.customAgents.find((a) => a.id === 'requirements-coach');
         if (coach) setActiveAgentId(coach.id);
-        setDraftText(
-          'Interview me with 4 concise multiple-choice questions to nail down what I want to build before writing code.'
-        );
+        setGrillNextTurn(true);
+        setFailoverBanner('Hard-Gated /grill active: next message will ask clarifying questions ONLY (no file edits).');
+        if (!draftText.trim()) {
+          setDraftText('Interview me about what I want to build in this project before making any edits.');
+        }
         break;
       }
       case '/browser':
@@ -612,7 +665,7 @@ export default function App() {
             studioState?.customAgents.find((a) => a.id === 'independent-critic') || activeAgent;
           await handleSpawnSideAgent(
             critic,
-            'Review the current project structure and recent changes for bugs, edge cases, and polish opportunities.'
+            'Review the current project structure and Git diff for bugs, edge cases, and polish opportunities.'
           );
         }
         break;
@@ -629,6 +682,20 @@ export default function App() {
     }
   };
 
+  const handleRunVerificationNow = async () => {
+    if (!activeProject?.path) return;
+    setVerifyingNow(true);
+    try {
+      const res = await window.gravityAPI.runVerificationGate({
+        projectDir: activeProject.path,
+        effort: studioState?.settings.effortLevel || 'standard'
+      });
+      setVerification(res);
+    } finally {
+      setVerifyingNow(false);
+    }
+  };
+
   const currentNotes: ProjectNotesState =
     (activeProject && studioState?.notesByProject[activeProject.id]) || FALLBACK_NOTES;
 
@@ -637,6 +704,20 @@ export default function App() {
     await updateStudioState({
       notesByProject: {
         ...studioState.notesByProject,
+        [activeProject.id]: next
+      }
+    });
+  };
+
+  const currentBrowserState: ProjectBrowserState =
+    (activeProject && studioState?.settings.browserTabsByProject?.[activeProject.id]) ||
+    DEFAULT_BROWSER_STATE;
+
+  const handleUpdateBrowserState = async (next: ProjectBrowserState) => {
+    if (!studioState || !activeProject) return;
+    await updateSettings({
+      browserTabsByProject: {
+        ...(studioState.settings.browserTabsByProject || {}),
         [activeProject.id]: next
       }
     });
@@ -734,6 +815,10 @@ export default function App() {
         }}
         onNewChat={handleNewChat}
         onDeleteSession={handleDeleteSession}
+        pinnedSessionIds={studioState?.settings.pinnedSessionIds || []}
+        onTogglePinSession={handleTogglePinSession}
+        sessionTitles={studioState?.settings.sessionTitles || {}}
+        onRenameSession={handleRenameSession}
         onStartSelfEnhance={() => handleStartSelfEnhance()}
       />
 
@@ -771,6 +856,8 @@ export default function App() {
             updateSettings({ autoSkills: !(studioState?.settings.autoSkills ?? true) })
           }
         />
+      ) : activeNav === 'parity' ? (
+        <ParityDashboardView />
       ) : (
         <ChatCanvas
           project={activeProject}
@@ -778,6 +865,12 @@ export default function App() {
           selectedModel={selectedModel}
           intelligenceMode={studioState?.settings.intelligenceMode || 'orchestrated'}
           onChangeIntelligenceMode={(mode) => updateSettings({ intelligenceMode: mode })}
+          effortLevel={studioState?.settings.effortLevel || 'standard'}
+          onChangeEffortLevel={(level: EffortLevel) => updateSettings({ effortLevel: level })}
+          permissionPreset={studioState?.settings.permissionPreset || 'auto'}
+          onChangePermissionPreset={(preset: PermissionPreset) =>
+            updateSettings({ permissionPreset: preset })
+          }
           requirePlanApproval={studioState?.settings.requirePlanApproval ?? false}
           onTogglePlanApproval={() =>
             updateSettings({
@@ -793,6 +886,7 @@ export default function App() {
           permissions={permissions}
           onReplyPermission={handleReplyPermission}
           orchestration={orchestration}
+          verification={verification}
           planApproval={planApproval}
           onRespondPlanApproval={handleRespondPlanApproval}
           isBusy={isBusy}
@@ -813,6 +907,12 @@ export default function App() {
           onExecuteSlashCommand={handleExecuteSlashCommand}
           slashMenuExternalOpen={slashMenuOpen}
           onChangeSlashMenuExternal={setSlashMenuOpen}
+          voiceLanguage={studioState?.settings.voiceLanguage || 'en-US'}
+          onChangeVoiceLanguage={(lang) => updateSettings({ voiceLanguage: lang })}
+          voiceReadAloud={studioState?.settings.voiceReadAloud ?? false}
+          onToggleVoiceReadAloud={() =>
+            updateSettings({ voiceReadAloud: !(studioState?.settings.voiceReadAloud ?? false) })
+          }
         />
       )}
 
@@ -909,6 +1009,9 @@ export default function App() {
           {rightTab === 'plan' && (
             <PlanArtifactsPanel
               orchestration={orchestration}
+              verification={verification}
+              onRunVerificationNow={handleRunVerificationNow}
+              verifyingNow={verifyingNow}
               artifacts={artifacts}
               onDeleteArtifact={async (artifactId) => {
                 if (!activeProject) return;
@@ -934,6 +1037,8 @@ export default function App() {
           )}
           {rightTab === 'browser' && (
             <BrowserPanel
+              browserState={currentBrowserState}
+              onUpdateBrowserState={handleUpdateBrowserState}
               onAnalyzeCapture={handleAnalyzeBrowserCapture}
               onRunBrowserAgent={handleRunBrowserAgent}
             />

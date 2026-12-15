@@ -495,8 +495,10 @@ class OpencodeBridge {
     return res?.data || res;
   }
 
-  async waitForTurnCompletion(sessionID, existingIds, timeoutMs = 180000) {
+  async waitForTurnCompletion(sessionID, existingIds, timeoutMs = 90000) {
     const start = Date.now();
+    let finalCompletedAt = null;
+
     while (Date.now() - start < timeoutMs) {
       const [messages, permissions] = await Promise.all([
         this.getMessages(sessionID),
@@ -515,29 +517,96 @@ class OpencodeBridge {
       const latest = newAssistants[newAssistants.length - 1];
       const hasIdleAfter = newMessages.some((m) => m.type === 'idle');
 
-      if (latest && latest.time && typeof latest.time.completed === 'number') {
-        const hasTextOrTool =
-          Array.isArray(latest.content) &&
-          latest.content.some(
-            (part) =>
-              (part.type === 'text' && part.text && part.text.trim().length > 0) ||
-              part.type === 'tool'
-          );
-        const errInfo = latest.error || latest.metadata?.error || null;
+      // Guard: if the model invoked OpenCode's blocking interactive "question" tool,
+      // interrupt immediately and convert questions into plain Markdown chat text.
+      let blockedQuestionPart = null;
+      for (const msg of newAssistants) {
+        for (const part of msg.content || []) {
+          if (
+            part.type === 'tool' &&
+            part.name === 'question' &&
+            (part.state?.status === 'running' || part.state?.status === 'streaming')
+          ) {
+            blockedQuestionPart = part;
+          }
+        }
+      }
+      if (blockedQuestionPart) {
+        await this.interruptSession(sessionID).catch(() => {});
+        const rawQuestions = blockedQuestionPart.state?.input?.questions;
+        const formatted = Array.isArray(rawQuestions) && rawQuestions.length > 0
+          ? rawQuestions
+              .map((q, idx) => {
+                const opts = Array.isArray(q.options)
+                  ? q.options.map((o) => `  - ${o.label || o}`).join('\n')
+                  : '';
+                return `${idx + 1}. **${q.question || q.header || 'Clarification'}**\n${opts}`;
+              })
+              .join('\n\n')
+          : 'Please clarify how you would like me to proceed before I make any edits.';
+        const fallbackAssistant = latest
+          ? {
+              ...latest,
+              content: [
+                ...(Array.isArray(latest.content) ? latest.content : []),
+                { type: 'text', text: formatted }
+              ]
+            }
+          : { id: `q-${Date.now()}`, type: 'assistant', content: [{ type: 'text', text: formatted }] };
         return {
           messages,
-          assistant: latest,
-          hasOutput: hasTextOrTool,
-          error: errInfo
+          assistant: fallbackAssistant,
+          hasOutput: true,
+          error: null
         };
       }
 
-      if (hasIdleAfter && newAssistants.length === 0) {
+      const isToolStep = Boolean(
+        latest && (latest.finish === 'tool-calls' || latest.finish === 'tool_calls')
+      );
+      const isFinalAssistantDone = Boolean(
+        latest && latest.time && typeof latest.time.completed === 'number' && !isToolStep
+      );
+      if (isFinalAssistantDone) {
+        if (finalCompletedAt === null) finalCompletedAt = Date.now();
+      } else {
+        finalCompletedAt = null;
+      }
+
+      const hasAssistantError = Boolean(latest && (latest.error || latest.metadata?.error));
+      const fallbackSettled =
+        isFinalAssistantDone && finalCompletedAt !== null && Date.now() - finalCompletedAt >= 2000;
+
+      if (hasIdleAfter || (isFinalAssistantDone && (hasAssistantError || fallbackSettled))) {
+        const hasTextOrTool = newAssistants.some(
+          (msg) =>
+            Array.isArray(msg.content) &&
+            msg.content.some(
+              (part) =>
+                (part.type === 'text' && part.text && part.text.trim().length > 0) ||
+                part.type === 'tool'
+            )
+        );
+        const textAssistants = newAssistants.filter(
+          (msg) =>
+            Array.isArray(msg.content) &&
+            msg.content.some((part) => part.type === 'text' && part.text && part.text.trim().length > 0)
+        );
+        const bestAssistant = textAssistants[textAssistants.length - 1] || latest || null;
+        const errInfo = bestAssistant?.error || bestAssistant?.metadata?.error || null;
+        if (!hasTextOrTool && !errInfo && hasIdleAfter && newAssistants.length === 0) {
+          return {
+            messages,
+            assistant: null,
+            hasOutput: false,
+            error: 'Model ended turn without a reply'
+          };
+        }
         return {
           messages,
-          assistant: null,
-          hasOutput: false,
-          error: 'Model ended turn without a reply'
+          assistant: bestAssistant,
+          hasOutput: hasTextOrTool,
+          error: errInfo
         };
       }
 
@@ -554,7 +623,7 @@ class OpencodeBridge {
     metadata,
     model,
     autoFailover = true,
-    timeoutMs = 180000
+    timeoutMs = 90000
   }) {
     const currentModel = parseModelRef(model);
     const candidates = [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];

@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
 import {
+  Check,
   FolderOpen,
   FolderPlus,
+  MessageCircle,
   MessageSquarePlus,
+  Pencil,
+  Pin,
   Search,
   Sparkles,
   Trash2,
-  MessageCircle
+  X
 } from 'lucide-react';
 import type { NavSection, ProjectItem } from '../types';
 
@@ -21,6 +25,10 @@ interface LeftDrawerProps {
   onSelectSession: (id: string) => void;
   onNewChat: () => void;
   onDeleteSession: (id: string) => void;
+  pinnedSessionIds: string[];
+  onTogglePinSession: (id: string) => void;
+  sessionTitles: Record<string, string>;
+  onRenameSession: (id: string, title: string) => void;
   onStartSelfEnhance: () => void;
 }
 
@@ -35,13 +43,26 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   onSelectSession,
   onNewChat,
   onDeleteSession,
+  pinnedSessionIds,
+  onTogglePinSession,
+  sessionTitles,
+  onRenameSession,
   onStartSelfEnhance
 }) => {
   const [search, setSearch] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
 
-  const filteredSessions = sessions.filter((s) =>
-    (s.title || 'Untitled Chat').toLowerCase().includes(search.toLowerCase())
-  );
+  const getTitle = (s: any) => sessionTitles[s.id] || s.title || 'Coding Session';
+
+  const filteredSessions = sessions
+    .filter((s) => getTitle(s).toLowerCase().includes(search.toLowerCase()))
+    .sort((a, b) => {
+      const aPin = pinnedSessionIds.includes(a.id) ? 1 : 0;
+      const bPin = pinnedSessionIds.includes(b.id) ? 1 : 0;
+      return bPin - aPin;
+    });
 
   return (
     <aside className="left-drawer">
@@ -68,7 +89,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             Gravity Studio
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-            Free · Multi-Model · Customizable
+            Antigravity Parity · Free
           </div>
         </div>
         <button
@@ -97,8 +118,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             background: 'var(--md-sys-color-primary-container)',
             color: 'var(--md-sys-color-on-primary-container)',
             cursor: 'pointer',
-            textAlign: 'left',
-            transition: 'transform 120ms ease'
+            textAlign: 'left'
           }}
         >
           <Sparkles size={18} style={{ flexShrink: 0 }} />
@@ -156,9 +176,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                   padding: '8px 10px',
                   borderRadius: 12,
                   border: 'none',
-                  background: isSel
-                    ? 'var(--md-sys-color-secondary-container)'
-                    : 'transparent',
+                  background: isSel ? 'var(--md-sys-color-secondary-container)' : 'transparent',
                   color: isSel
                     ? 'var(--md-sys-color-on-secondary-container)'
                     : 'var(--md-sys-color-on-surface)',
@@ -260,13 +278,48 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           ) : (
             filteredSessions.map((s) => {
               const isSel = s.id === activeSessionId;
+              const isPinned = pinnedSessionIds.includes(s.id);
+              const title = getTitle(s);
+
+              if (renamingId === s.id) {
+                return (
+                  <div key={s.id} style={{ display: 'flex', gap: 4, padding: '4px 6px' }}>
+                    <input
+                      className="m3-input"
+                      style={{ height: 28, fontSize: 12, padding: '2px 8px' }}
+                      value={renameText}
+                      autoFocus
+                      onChange={(e) => setRenameText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && renameText.trim()) {
+                          onRenameSession(s.id, renameText.trim());
+                          setRenamingId(null);
+                        } else if (e.key === 'Escape') {
+                          setRenamingId(null);
+                        }
+                      }}
+                    />
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 26, height: 26 }}
+                      onClick={() => {
+                        if (renameText.trim()) onRenameSession(s.id, renameText.trim());
+                        setRenamingId(null);
+                      }}
+                    >
+                      <Check size={13} />
+                    </button>
+                  </div>
+                );
+              }
+
               return (
                 <div
                   key={s.id}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 4,
+                    gap: 2,
                     borderRadius: 12,
                     background: isSel ? 'var(--md-sys-color-surface-container-highest)' : 'transparent',
                     paddingRight: 4
@@ -274,21 +327,26 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                 >
                   <button
                     onClick={() => onSelectSession(s.id)}
+                    onDoubleClick={() => {
+                      setRenamingId(s.id);
+                      setRenameText(title);
+                    }}
                     style={{
                       flex: 1,
                       minWidth: 0,
                       display: 'flex',
                       alignItems: 'center',
-                      gap: 8,
-                      padding: '8px 10px',
+                      gap: 7,
+                      padding: '8px 8px',
                       border: 'none',
                       background: 'transparent',
                       color: 'var(--md-sys-color-on-surface)',
                       cursor: 'pointer',
                       textAlign: 'left'
                     }}
+                    title={`${title} (Double-click to rename)`}
                   >
-                    <MessageCircle size={14} style={{ flexShrink: 0, opacity: 0.75 }} />
+                    <MessageCircle size={13} style={{ flexShrink: 0, opacity: 0.75 }} />
                     <span
                       style={{
                         fontSize: 12.5,
@@ -298,20 +356,67 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                         whiteSpace: 'nowrap'
                       }}
                     >
-                      {s.title || 'Coding Session'}
+                      {title}
                     </span>
                   </button>
-                  <button
-                    className="m3-icon-btn"
-                    style={{ width: 26, height: 26, flexShrink: 0 }}
-                    title="Delete chat"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteSession(s.id);
-                    }}
-                  >
-                    <Trash2 size={13} />
-                  </button>
+
+                  {confirmDeleteId === s.id ? (
+                    <div style={{ display: 'flex', gap: 2 }}>
+                      <button
+                        className="m3-icon-btn"
+                        style={{ width: 24, height: 24, color: 'var(--md-sys-color-error)' }}
+                        title="Confirm delete"
+                        onClick={() => {
+                          onDeleteSession(s.id);
+                          setConfirmDeleteId(null);
+                        }}
+                      >
+                        <Check size={13} />
+                      </button>
+                      <button
+                        className="m3-icon-btn"
+                        style={{ width: 24, height: 24 }}
+                        title="Cancel"
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', gap: 1, flexShrink: 0 }}>
+                      <button
+                        className="m3-icon-btn"
+                        style={{
+                          width: 24,
+                          height: 24,
+                          color: isPinned ? 'var(--md-sys-color-primary)' : undefined
+                        }}
+                        title={isPinned ? 'Unpin chat' : 'Pin chat to top'}
+                        onClick={() => onTogglePinSession(s.id)}
+                      >
+                        <Pin size={12} />
+                      </button>
+                      <button
+                        className="m3-icon-btn"
+                        style={{ width: 24, height: 24 }}
+                        title="Rename chat"
+                        onClick={() => {
+                          setRenamingId(s.id);
+                          setRenameText(title);
+                        }}
+                      >
+                        <Pencil size={11} />
+                      </button>
+                      <button
+                        className="m3-icon-btn"
+                        style={{ width: 24, height: 24 }}
+                        title="Delete chat"
+                        onClick={() => setConfirmDeleteId(s.id)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })

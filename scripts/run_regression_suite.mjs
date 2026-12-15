@@ -1,0 +1,344 @@
+import fs from 'fs';
+import path from 'path';
+import { spawn } from 'child_process';
+import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
+const { StudioStore, DEFAULT_AGENTS } = require('../electron/store.cjs');
+const { GravityOrchestrator, isDestructivePermission } = require('../electron/orchestrator.cjs');
+const { OpencodeBridge } = require('../electron/opencodeBridge.cjs');
+const verifier = require('../electron/verifier.cjs');
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(__dirname, '..');
+const isQuick = process.argv.includes('--quick');
+
+function runElectronAudit() {
+  return new Promise((resolve) => {
+    const winExe = path.join(appRoot, 'node_modules', 'electron', 'dist', 'electron.exe');
+    const electronBin =
+      process.platform === 'win32' && fs.existsSync(winExe)
+        ? winExe
+        : path.join(appRoot, 'node_modules', '.bin', 'electron');
+    const child = spawn(electronBin, ['.', '--audit-screenshots'], {
+      cwd: appRoot,
+      shell: false,
+      windowsHide: true
+    });
+    let out = '';
+    child.stdout.on('data', (d) => {
+      out += d.toString();
+    });
+    child.stderr.on('data', (d) => {
+      out += d.toString();
+    });
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      resolve({ ok: false, code: -1, output: out + '\n[Audit timed out after 90s]' });
+    }, 90000);
+
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ ok: code === 0, code, output: out });
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, code: -1, output: err.message });
+    });
+  });
+}
+
+async function runCase(id, name, fn) {
+  const started = Date.now();
+  try {
+    const detail = await fn();
+    const durationMs = Date.now() - started;
+    console.log(`[PASS] ${id} ${name} (${durationMs}ms) - ${detail}`);
+    return { id, name, ok: true, status: 'pass', durationMs, detail };
+  } catch (err) {
+    const durationMs = Date.now() - started;
+    const detail = err?.message || String(err);
+    console.error(`[FAIL] ${id} ${name} (${durationMs}ms) - ${detail}`);
+    return { id, name, ok: false, status: 'fail', durationMs, detail };
+  }
+}
+
+async function main() {
+  const store = new StudioStore();
+  const dataDir = path.join(appRoot, 'data');
+  const telemetryPath = path.join(dataDir, 'telemetry.json');
+  const prevTelemetry = fs.existsSync(telemetryPath) ? fs.readFileSync(telemetryPath, 'utf8') : null;
+  const prevSideAgents = store.loadSideAgents();
+
+  const tests = [];
+
+  tests.push(
+    await runCase('T-01', 'Git Repo, Diff & Repo Map Ground Truth', async () => {
+      const isGit = await verifier.isGitRepo(appRoot);
+      if (!isGit) throw new Error('Expected Gravity Studio to be a Git repository');
+      const diff = await verifier.getFullGitDiff(appRoot);
+      const repo = verifier.getRepoMap(appRoot, 80);
+      if (!Array.isArray(repo.files) || repo.files.length < 10) {
+        throw new Error(`Expected >= 10 mapped files, got ${repo.files?.length}`);
+      }
+      return `isGit=${isGit}, mappedFiles=${repo.files.length}, changedFiles=${diff.changedFiles?.length || 0}`;
+    })
+  );
+
+  tests.push(
+    await runCase('T-02', 'Real Verification Gate (Typecheck + Build)', async () => {
+      const res = await verifier.runVerificationGate(appRoot, 'standard');
+      if (!res.ok) {
+        const failed = res.checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.output.slice(0, 120)}`);
+        throw new Error(failed.join(' | ') || 'Verification gate failed');
+      }
+      if (!Array.isArray(res.checks) || res.checks.length < 2) {
+        throw new Error(`Expected >= 2 checks, got ${res.checks?.length}`);
+      }
+      return `${res.checks.map((c) => `${c.name}(${c.durationMs}ms)`).join(', ')}`;
+    })
+  );
+
+  tests.push(
+    await runCase('T-03', 'Multi-Source Skills Discovery & Matching', async () => {
+      const all = store.listSkills(appRoot);
+      const hasGuard = all.some((s) => s.slug === 'ag-parity-guard');
+      if (!hasGuard) throw new Error('Missing project skill ag-parity-guard');
+      const scopes = new Set(all.map((s) => s.scope));
+      const matched = store.matchAutoSkills('audit website experience UI and responsiveness', appRoot, 3);
+      if (!matched.some((m) => m.slug === 'website-experience-audit')) {
+        throw new Error('Expected website-experience-audit to match UI audit prompt');
+      }
+      return `skills=${all.length}, scopes=[${[...scopes].join(',')}], matched=[${matched.map((m) => m.slug).join(',')}]`;
+    })
+  );
+
+  tests.push(
+    await runCase('T-04', 'Persistent Side Agents Round-Trip', async () => {
+      const testId = `sa-regression-${Date.now()}`;
+      try {
+        const nextList = [
+          ...prevSideAgents,
+          {
+            id: testId,
+            agentName: 'Regression Test Agent',
+            role: 'Tester',
+            model: 'opencode/deepseek-v4.1-flash-free',
+            status: 'done',
+            summary: 'Persistence verification entry',
+            fullOutput: 'Persistence check OK',
+            projectDir: appRoot,
+            createdAt: Date.now(),
+            completedAt: Date.now()
+          }
+        ];
+        store.saveSideAgents(nextList);
+        const freshStore = new StudioStore();
+        const reloaded = freshStore.loadSideAgents();
+        if (!reloaded.some((a) => a.id === testId)) {
+          throw new Error('Fresh StudioStore failed to reload persisted side agent');
+        }
+        return `persisted and reloaded ${testId} cleanly`;
+      } finally {
+        store.saveSideAgents(prevSideAgents);
+      }
+    })
+  );
+
+  if (isQuick) {
+    tests.push({
+      id: 'T-05',
+      name: 'Orchestrator Safety, /grill Gate & Live Plan->Verify->Review',
+      ok: true,
+      status: 'skipped',
+      durationMs: 0,
+      detail: 'Skipped in --quick mode'
+    });
+    tests.push({
+      id: 'T-06',
+      name: 'Electron UI E2E (Composer, Multi-Tab Browser, Parity Dashboard, 0 Console Errors)',
+      ok: true,
+      status: 'skipped',
+      durationMs: 0,
+      detail: 'Skipped in --quick mode'
+    });
+  } else {
+    tests.push(
+      await runCase('T-05', 'Orchestrator Safety, /grill Gate & Live Plan->Verify->Review', async () => {
+        if (!isDestructivePermission({ title: 'Run shell command', pattern: 'rm -rf /', metadata: { command: 'rm -rf /' } })) {
+          throw new Error('Expected rm -rf / to be flagged destructive');
+        }
+        if (isDestructivePermission({ title: 'Run shell command', pattern: 'ls -la', metadata: { command: 'ls -la' } })) {
+          throw new Error('Did not expect ls -la to be flagged destructive');
+        }
+
+        let orchestrator = null;
+        const bridge = new OpencodeBridge({
+          cwd: appRoot,
+          onEvent: (evt) => {
+            if (evt.type === 'failover-notice') {
+              console.log(`   [T-05 failover] ${evt.from} -> ${evt.to}`);
+            }
+            if (
+              evt.type === 'session-messages-updated' &&
+              orchestrator &&
+              Array.isArray(evt.permissions) &&
+              evt.permissions.length > 0
+            ) {
+              console.log('   [T-05 perm] auto-handling permission count:', evt.permissions.length);
+              orchestrator
+                .enforcePermissionPreset(evt.sessionID, evt.permissions, 'turbo')
+                .catch(() => {});
+            }
+          }
+        });
+        orchestrator = new GravityOrchestrator({
+          bridge,
+          store,
+          onEvent: (evt) => {
+            if (evt.type === 'orchestration-status') {
+              console.log(`   [T-05 stage] ${evt.status.stage}: ${evt.status.focusText}`);
+            }
+          }
+        });
+        let session = null;
+        const createdArtifacts = [];
+
+        try {
+          console.log('   [T-05] Starting OpenCodeBridge...');
+          await bridge.start();
+          session = await bridge.createSession({
+            title: 'Parity Regression Suite T-05',
+            directory: appRoot,
+            model: 'opencode/deepseek-v4.1-flash-free'
+          });
+          console.log('   [T-05] Testing /grill hard gate...');
+          const grillRes = await orchestrator.runTask({
+            sessionID: session.id,
+            projectDir: appRoot,
+            userPrompt: 'I want to improve the app sidebar slightly.',
+            agent: DEFAULT_AGENTS[0],
+            model: 'opencode/deepseek-v4.1-flash-free',
+            mode: 'fast',
+            grillOnly: true,
+            autoSkills: false,
+            autoFailover: true,
+            orchestrationModels: {
+              planner: 'opencode/deepseek-v4.1-flash-free'
+            }
+          });
+          if (!grillRes.ok) throw new Error('Read-only /grill turn failed');
+
+          console.log('   [T-05] Testing orchestrated Plan -> Verify -> Full-Diff Review...');
+          const diffBefore = await verifier.getFullGitDiff(appRoot);
+          const orchRes = await orchestrator.runTask({
+            sessionID: session.id,
+            projectDir: appRoot,
+            userPrompt:
+              'Read package.json in this project and summarize its verification script in 2 short bullet points. Do NOT modify or write any files.',
+            agent: DEFAULT_AGENTS[0],
+            model: 'opencode/deepseek-v4.1-flash-free',
+            mode: 'orchestrated',
+            effort: 'quick',
+            permissionPreset: 'auto',
+            requirePlanApproval: false,
+            autoSkills: false,
+            autoFailover: true,
+            orchestrationModels: {
+              planner: 'opencode/deepseek-v4.1-flash-free',
+              builder: 'opencode/deepseek-v4.1-flash-free',
+              reviewer: 'opencode/mimo-v2.6-flash-free'
+            }
+          });
+          if (orchRes.planArtifact?.id) createdArtifacts.push(orchRes.planArtifact.id);
+          if (orchRes.summaryArtifact?.id) createdArtifacts.push(orchRes.summaryArtifact.id);
+
+          const diffAfter = await verifier.getFullGitDiff(appRoot);
+          if (!orchRes.ok) throw new Error('Orchestrated T-05 run failed');
+          if (!orchRes.verification?.ok) {
+            throw new Error('Orchestrator verification gate did not return ok=true');
+          }
+          if (diffBefore.changedFiles.length !== diffAfter.changedFiles.length) {
+            throw new Error('Read-only prompt modified workspace files unexpectedly');
+          }
+
+          return `grill=ok, orchestrated=ok, verificationGate=ok, reviewVerdict=${orchRes.reviewVerdict || 'n/a'}`;
+        } finally {
+          for (const id of createdArtifacts) {
+            store.deleteArtifact(appRoot, id);
+          }
+          if (session?.id) {
+            await bridge.deleteSession(session.id).catch(() => {});
+          }
+          bridge.stop();
+          store.saveSideAgents(prevSideAgents);
+          if (prevTelemetry !== null) {
+            fs.writeFileSync(telemetryPath, prevTelemetry, 'utf8');
+          } else if (fs.existsSync(telemetryPath)) {
+            fs.unlinkSync(telemetryPath);
+          }
+        }
+      })
+    );
+
+    tests.push(
+      await runCase('T-06', 'Electron UI E2E (Composer, Multi-Tab Browser, Parity Dashboard, 0 Console Errors)', async () => {
+        const auditRes = await runElectronAudit();
+        if (!auditRes.ok) {
+          throw new Error(`Electron audit exited with ${auditRes.code}: ${auditRes.output.slice(-300)}`);
+        }
+        const auditDir = path.join(appRoot, '.audit');
+        const consolePath = path.join(auditDir, 'console.json');
+        const e2ePath = path.join(auditDir, 'ui-e2e.json');
+        if (!fs.existsSync(consolePath) || !fs.existsSync(e2ePath)) {
+          throw new Error('Missing .audit/console.json or .audit/ui-e2e.json');
+        }
+        const consoleErrors = JSON.parse(fs.readFileSync(consolePath, 'utf8'));
+        const e2e = JSON.parse(fs.readFileSync(e2ePath, 'utf8'));
+
+        if (Array.isArray(consoleErrors) && consoleErrors.length > 0) {
+          throw new Error(`Console errors detected: ${JSON.stringify(consoleErrors)}`);
+        }
+        if (!e2e.dynamicComposer?.pass) {
+          throw new Error(`dynamicComposer failed: ${JSON.stringify(e2e.dynamicComposer)}`);
+        }
+        if (!e2e.multiTabBrowser?.pass) {
+          throw new Error(`multiTabBrowser failed: ${JSON.stringify(e2e.multiTabBrowser)}`);
+        }
+        if (!e2e.darkTheme?.pass) {
+          throw new Error(`darkTheme failed: ${JSON.stringify(e2e.darkTheme)}`);
+        }
+        if (!e2e.parityDashboard?.pass) {
+          throw new Error(`parityDashboard failed: ${JSON.stringify(e2e.parityDashboard)}`);
+        }
+        return `consoleErrors=0, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}, fileBlocked=${e2e.multiTabBrowser.fileBlockedWarning}`;
+      })
+    );
+  }
+
+  const passedCount = tests.filter((t) => t.status === 'pass').length;
+  const failedCount = tests.filter((t) => t.status === 'fail').length;
+  const skippedCount = tests.filter((t) => t.status === 'skipped').length;
+  const ok = failedCount === 0;
+
+  store.saveTestResults({
+    runAt: Date.now(),
+    mode: isQuick ? 'quick' : 'full',
+    ok,
+    passed: passedCount,
+    failed: failedCount,
+    skipped: skippedCount,
+    tests
+  });
+
+  console.log(`\nSUMMARY: passed=${passedCount}, failed=${failedCount}, skipped=${skippedCount}`);
+  if (!ok) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error('REGRESSION SUITE FATAL:', err);
+  process.exit(1);
+});

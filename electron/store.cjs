@@ -6,6 +6,10 @@ const APP_ROOT = path.resolve(__dirname, '..');
 const WORKSPACE_ROOT = path.resolve(APP_ROOT, '..');
 const DATA_DIR = path.join(APP_ROOT, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'studio-state.json');
+const SIDE_AGENTS_FILE = path.join(DATA_DIR, 'side-agents.json');
+const PARITY_FILE = path.join(DATA_DIR, 'parity-matrix.json');
+const TELEMETRY_FILE = path.join(DATA_DIR, 'telemetry.json');
+const TEST_RESULTS_FILE = path.join(DATA_DIR, 'test-results.json');
 const BACKUPS_DIR = path.join(APP_ROOT, '.spiral-backups');
 const GLOBAL_SKILLS_DIR = path.join(process.env.USERPROFILE || '', '.config', 'opencode', 'skills');
 const ANTIGRAVITY_SKILLS_DIR = path.join(process.env.USERPROFILE || '', '.gemini', 'config', 'skills');
@@ -202,11 +206,18 @@ const DEFAULT_STATE = {
     density: 'comfortable',
     autoFailover: true,
     intelligenceMode: 'orchestrated',
+    effortLevel: 'standard',
+    permissionPreset: 'auto',
     requirePlanApproval: false,
     autoSkills: true,
     orchestrationModels: DEFAULT_ORCHESTRATION_MODELS,
     rightPanelWidth: 450,
-    defaultRightTab: 'notepad',
+    defaultRightTab: 'team',
+    pinnedSessionIds: [],
+    sessionTitles: {},
+    browserTabsByProject: {},
+    voiceLanguage: 'en-US',
+    voiceReadAloud: false,
     quickPrompts: [
       { id: 'qp1', label: 'Explain This Project', prompt: 'Explain what this project does in simple, non-technical language.' },
       { id: 'qp2', label: 'Fix Any Errors', prompt: 'Check the current project for errors or bugs and fix them safely.' },
@@ -371,6 +382,75 @@ class StudioStore {
         : this.state.settings
     };
     return this.saveState(next);
+  }
+
+  loadJsonSafe(filePath, fallback) {
+    try {
+      if (fs.existsSync(filePath)) {
+        return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      }
+    } catch {}
+    return fallback;
+  }
+
+  saveJsonSafe(filePath, data) {
+    ensureDir(DATA_DIR);
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+    return data;
+  }
+
+  loadSideAgents() {
+    const list = this.loadJsonSafe(SIDE_AGENTS_FILE, []);
+    return Array.isArray(list) ? list : [];
+  }
+
+  saveSideAgents(list) {
+    const clean = Array.isArray(list) ? list.slice(0, 60) : [];
+    return this.saveJsonSafe(SIDE_AGENTS_FILE, clean);
+  }
+
+  loadParityMatrix() {
+    return this.loadJsonSafe(PARITY_FILE, { version: '1.0.0', releaseDefects: { P0: 0, P1: 0, P2: 0, P3: 0 }, features: [] });
+  }
+
+  saveParityMatrix(matrix) {
+    return this.saveJsonSafe(PARITY_FILE, matrix);
+  }
+
+  loadTelemetry() {
+    return this.loadJsonSafe(TELEMETRY_FILE, {
+      totalRuns: 0,
+      successfulRuns: 0,
+      failedRuns: 0,
+      verificationPasses: 0,
+      verificationFailures: 0,
+      autoFixRecoveries: 0,
+      failovers: 0,
+      lastRunAt: null
+    });
+  }
+
+  recordTelemetry(delta = {}) {
+    const cur = this.loadTelemetry();
+    const next = {
+      totalRuns: cur.totalRuns + (delta.totalRuns || 0),
+      successfulRuns: cur.successfulRuns + (delta.successfulRuns || 0),
+      failedRuns: cur.failedRuns + (delta.failedRuns || 0),
+      verificationPasses: cur.verificationPasses + (delta.verificationPasses || 0),
+      verificationFailures: cur.verificationFailures + (delta.verificationFailures || 0),
+      autoFixRecoveries: cur.autoFixRecoveries + (delta.autoFixRecoveries || 0),
+      failovers: cur.failovers + (delta.failovers || 0),
+      lastRunAt: Date.now()
+    };
+    return this.saveJsonSafe(TELEMETRY_FILE, next);
+  }
+
+  loadTestResults() {
+    return this.loadJsonSafe(TEST_RESULTS_FILE, { runAt: null, ok: null, tests: [] });
+  }
+
+  saveTestResults(results) {
+    return this.saveJsonSafe(TEST_RESULTS_FILE, results);
   }
 
   listSkills(projectDir) {

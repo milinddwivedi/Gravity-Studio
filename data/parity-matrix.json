@@ -1,0 +1,181 @@
+{
+  "version": "1.1.0",
+  "referenceVersion": "Antigravity 44.9.1",
+  "updatedAt": "2026-12-15T23:05:00+05:30",
+  "releaseDefects": {
+    "P0": 0,
+    "P1": 0,
+    "P2": 1,
+    "P3": 2
+  },
+  "features": [
+    {
+      "id": "AG-CONV-01",
+      "category": "Conversation",
+      "name": "Dynamic Auto-Expanding Composer",
+      "reference": "Expands 1..30 lines smoothly, caps with scroll, shrinks on clear",
+      "current": "useLayoutEffect auto-resize 44px..220px, internal scroll on overflow, resets to 44px on clear",
+      "status": "Working",
+      "severity": "P1",
+      "evidence": "Verified in ChatCanvas.tsx & Electron E2E T-06: 44->113->218->220px (scrollHeight 638px), clear=44px",
+      "missing": "",
+      "testId": "T-06"
+    },
+    {
+      "id": "AG-CONV-02",
+      "category": "Conversation",
+      "name": "@ Mentions & Message Actions",
+      "reference": "@ file mentions, Copy, Quote, Edit/Resend, Retry",
+      "current": "@ file/folder picker from workspace, / commands, image attach, Copy, Quote, Edit/Resend, Retry actions",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "Implemented in ChatCanvas.tsx + App.tsx; typecheck, Vite build (npm run verify) & 0-error UI audit pass",
+      "missing": "",
+      "testId": "T-02, T-06"
+    },
+    {
+      "id": "AG-CONV-03",
+      "category": "Conversation",
+      "name": "Conversation Pin, Rename & Confirm Delete",
+      "reference": "Pin/unpin, rename, delete confirmation, persist across restart",
+      "current": "Pin/unpin (pinnedSessionIds), inline rename (sessionTitles), and 2-click delete confirmation persisted in studio-state.json",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "Implemented in LeftDrawer.tsx + store.cjs + App.tsx; verified via npm run verify & T-06",
+      "missing": "",
+      "testId": "T-02, T-06"
+    },
+    {
+      "id": "AG-CONV-04",
+      "category": "Voice",
+      "name": "Live Microphone Dictation & Speech Output",
+      "reference": "Mic button with listening/transcribing states, language picker, TTS",
+      "current": "Mic button with idle/listening/transcribing states, language selector, Electron media permissions, and optional Web Speech TTS",
+      "status": "Partial",
+      "severity": "P3",
+      "evidence": "Implemented in ChatCanvas.tsx + main.cjs session permission handler; verified in build & UI audit",
+      "missing": "Requires online Chromium speech recognition until local Whisper sidecar (AG-VOICE-01) is added",
+      "testId": "T-02, T-06"
+    },
+    {
+      "id": "AG-ORCH-01",
+      "category": "Accuracy & Agents",
+      "name": "Verification Gate + Full-Diff Independent Review",
+      "reference": "Runs typecheck/build/tests, feeds real errors + full git diff to Reviewer",
+      "current": "Runs npm run typecheck & build, captures git diff, passes real outputs + diff to Independent Code Reviewer with auto-repair loop",
+      "status": "Working",
+      "severity": "P1",
+      "evidence": "Verified live in T-02 (typecheck 3.2s, build 4.5s) and T-05 (Plan -> Build -> Verification Gate -> Review PASS)",
+      "missing": "",
+      "testId": "T-02, T-05"
+    },
+    {
+      "id": "AG-ORCH-02",
+      "category": "Accuracy & Agents",
+      "name": "Persistent Parallel Side Agents",
+      "reference": "Subagents persist across restarts and run independent child sessions",
+      "current": "Side agents run independent OpenCode child sessions and persist across restarts in data/side-agents.json",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "Verified in T-04: persisted side agent reloaded cleanly by fresh StudioStore instance",
+      "missing": "",
+      "testId": "T-04"
+    },
+    {
+      "id": "AG-ORCH-03",
+      "category": "Accuracy & Agents",
+      "name": "Effort Dial (Quick/Standard/Deep) & Hard-Gated /grill",
+      "reference": "Effort controls research/critique/review depth; /grill blocks edits",
+      "current": "Quick/Standard/Deep effort dial drives research/critique/repair rounds; /grill runs strictly read-only interview with blocking question-tool guard",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "Verified live in T-05 (grill=ok read-only before orchestrated Plan -> Verify -> Review)",
+      "missing": "",
+      "testId": "T-05"
+    },
+    {
+      "id": "AG-ORCH-04",
+      "category": "Accuracy & Agents",
+      "name": "Isolated Git Worktrees for Concurrent Writers",
+      "reference": "Parallel editing agents work in separate Git worktrees",
+      "current": "Not yet isolated (Milestone 3 scope)",
+      "status": "Missing",
+      "severity": "P2",
+      "evidence": "Tracked in IMPLEMENTATION_ROADMAP.md for Milestone 3",
+      "missing": "electron/worktrees.cjs",
+      "testId": "M3"
+    },
+    {
+      "id": "AG-BROW-01",
+      "category": "Browser",
+      "name": "Multi-Tab Browser + Console Error Capture + Security Guard",
+      "reference": "Multiple tabs (Ctrl+T/W/Tab/L), mounted state, console errors, block file://",
+      "current": "Multi-tab strip, Ctrl+T/W/Tab/L shortcuts, mounted webviews, console-message error tracking, strict file:// block banner",
+      "status": "Working",
+      "severity": "P1",
+      "evidence": "Verified in Electron E2E T-06: tabs 2->1, fileBlocked=true, consoleErrors=0",
+      "missing": "",
+      "testId": "T-06"
+    },
+    {
+      "id": "AG-WORK-01",
+      "category": "Skills & Rules",
+      "name": "Multi-Source Skills, AGENTS.md & Parity Guard",
+      "reference": "96+ skills, AGENTS.md rules, ag-parity-guard scope gate",
+      "current": "97 skills discovered across project, global, Antigravity, and plugin scopes + AGENTS.md + ag-parity-guard",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "Verified in T-03: 97 skills, 4 scopes, matched website-experience-audit & found ag-parity-guard",
+      "missing": "",
+      "testId": "T-03"
+    },
+    {
+      "id": "AG-GIT-01",
+      "category": "Git & Context",
+      "name": "Git Diff/Status, Repo Map & Checkpoints",
+      "reference": "Full git diff, repo map + PROJECT_MEMORY.md, safe Git checkpoints",
+      "current": "verifier.cjs inspects Git status/diff, creates pre-task Git checkpoints, and builds repo map + PROJECT_MEMORY.md context",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "Verified in T-01: isGit=true, mappedFiles=44, changedFiles inspected",
+      "missing": "",
+      "testId": "T-01"
+    },
+    {
+      "id": "AG-CTRL-01",
+      "category": "Controls",
+      "name": "Permission Presets (Review / Auto / Turbo)",
+      "reference": "Selectable Review, Auto, Turbo modes with destructive safeguards",
+      "current": "Selectable Review / Auto / Turbo preset enforced in orchestrator.cjs with destructive command guardrails",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "Verified in T-05 (isDestructivePermission true/false + auto preset) & T-06 UI audit",
+      "missing": "",
+      "testId": "T-05, T-06"
+    },
+    {
+      "id": "AG-QUAL-01",
+      "category": "Quality",
+      "name": "Live Antigravity Parity Dashboard & Regression Suite",
+      "reference": "In-app live matrix, telemetry, test runner, visual audit",
+      "current": "Live ParityDashboardView, telemetry tracking, npm run verify, and automated T-01..T-06 Playwright/Electron audit suite",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "Verified in T-06 (parityDashboard=true) & full regression suite (passed=6, failed=0)",
+      "missing": "",
+      "testId": "T-01..T-06"
+    },
+    {
+      "id": "AG-VOICE-01",
+      "category": "Voice",
+      "name": "Offline Local Whisper Dictation Sidecar",
+      "reference": "Fully offline speech-to-text without internet",
+      "current": "Not bundled (Milestone 4 scope)",
+      "status": "Missing",
+      "severity": "P3",
+      "evidence": "Tracked in IMPLEMENTATION_ROADMAP.md for Milestone 4",
+      "missing": "whisper.cpp / local offline transcription runner",
+      "testId": "M4"
+    }
+  ]
+}

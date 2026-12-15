@@ -1,4 +1,18 @@
 const { extractAssistantText } = require('./opencodeBridge.cjs');
+const verifier = require('./verifier.cjs');
+
+const DESTRUCTIVE_PATTERN =
+  /\b(rm\s+-rf|remove-item.*-recurse|rmdir\s+\/s|del\s+\/s|format\s+|git\s+push\s+--force|git\s+reset\s+--hard|drop\s+table|truncate\s+table)\b/i;
+
+function isDestructivePermission(perm) {
+  const hay = [
+    perm?.title || '',
+    perm?.type || '',
+    Array.isArray(perm?.pattern) ? perm.pattern.join(' ') : perm?.pattern || '',
+    JSON.stringify(perm?.metadata || {})
+  ].join(' ');
+  return DESTRUCTIVE_PATTERN.test(hay);
+}
 
 function parseChecklistFromPlan(planText) {
   const lines = String(planText || '').split(/\r?\n/);
@@ -22,7 +36,7 @@ function parseChecklistFromPlan(planText) {
   return [
     'Investigate files & plan approach',
     'Implement changes accurately',
-    'Independent review & verification'
+    'Verification gate & full-diff review'
   ];
 }
 
@@ -31,9 +45,21 @@ function buildSkillContext(skills) {
   return (
     '\n\n[Active In-Work Skills — follow these instructions carefully]:\n' +
     skills
-      .map((s) => `### Skill: ${s.name} (${s.slug})\n${String(s.instructions || '').slice(0, 3500)}`)
+      .map((s) => `### Skill: ${s.name} (${s.slug})\n${String(s.instructions || '').slice(0, 4000)}`)
       .join('\n\n')
   );
+}
+
+function buildRepoContext(projectDir) {
+  const repo = verifier.getRepoMap(projectDir, 55);
+  const parts = [];
+  if (repo.files.length > 0) {
+    parts.push(`[Workspace Repo Map (${repo.files.length} files)]:\n${repo.files.join('\n')}`);
+  }
+  if (repo.memory) {
+    parts.push(`[PROJECT_MEMORY.md]:\n${repo.memory}`);
+  }
+  return parts.length > 0 ? '\n\n' + parts.join('\n\n') : '';
 }
 
 class GravityOrchestrator {
@@ -41,9 +67,10 @@ class GravityOrchestrator {
     this.bridge = bridge;
     this.store = store;
     this.onEvent = typeof onEvent === 'function' ? onEvent : () => {};
-    this.sideAgents = [];
+    this.sideAgents = this.store.loadSideAgents();
     this.activeRuns = new Map();
     this.approvalWaiters = new Map();
+    this.activePermissionPolicy = 'auto';
   }
 
   emit(payload) {
@@ -55,16 +82,51 @@ class GravityOrchestrator {
     return this.sideAgents.filter((a) => !a.projectDir || a.projectDir === projectDir);
   }
 
+  clearSideAgents(projectDir) {
+    if (!projectDir) {
+      this.sideAgents = [];
+    } else {
+      this.sideAgents = this.sideAgents.filter((a) => a.projectDir && a.projectDir !== projectDir);
+    }
+    this.store.saveSideAgents(this.sideAgents);
+    return this.listSideAgents(projectDir);
+  }
+
   upsertSideAgent(record) {
     const idx = this.sideAgents.findIndex((a) => a.id === record.id);
     if (idx === -1) {
       this.sideAgents.unshift(record);
-      if (this.sideAgents.length > 40) this.sideAgents.pop();
+      if (this.sideAgents.length > 50) this.sideAgents.pop();
     } else {
       this.sideAgents[idx] = { ...this.sideAgents[idx], ...record };
     }
-    this.emit({ type: 'side-agent-updated', sideAgent: this.sideAgents[idx === -1 ? 0 : idx] });
-    return this.sideAgents[idx === -1 ? 0 : idx];
+    const saved = this.sideAgents[idx === -1 ? 0 : idx];
+    this.store.saveSideAgents(this.sideAgents);
+    this.emit({ type: 'side-agent-updated', sideAgent: saved });
+    return saved;
+  }
+
+  async enforcePermissionPreset(sessionID, permissions, preset) {
+    if (!Array.isArray(permissions) || permissions.length === 0) return;
+    if (preset === 'turbo') {
+      for (const perm of permissions) {
+        if (!isDestructivePermission(perm)) {
+          try {
+            await this.bridge.replyPermission(sessionID, perm.id, 'once');
+          } catch {}
+        }
+      }
+    } else if (preset === 'auto') {
+      const readOnlyRx = /\b(read|list|glob|grep|search|find)\b/i;
+      for (const perm of permissions) {
+        const hay = `${perm?.type || ''} ${perm?.title || ''}`;
+        if (!isDestructivePermission(perm) && readOnlyRx.test(hay)) {
+          try {
+            await this.bridge.replyPermission(sessionID, perm.id, 'once');
+          } catch {}
+        }
+      }
+    }
   }
 
   resolvePlanApproval(runId, decision) {
@@ -101,7 +163,7 @@ class GravityOrchestrator {
     autoFailover = true
   }) {
     const id = `sa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const record = this.upsertSideAgent({
+    this.upsertSideAgent({
       id,
       parentSessionID,
       projectDir,
@@ -170,10 +232,12 @@ class GravityOrchestrator {
   }) {
     const matched = autoSkills ? this.store.matchAutoSkills(prompt, projectDir, 2) : [];
     const skillText = buildSkillContext(matched);
+    const repoText = buildRepoContext(projectDir);
     const fullPrompt = [
       `[Side Agent Role: ${agentName} (${role})]`,
       systemPrompt ? `Instructions: ${systemPrompt}` : '',
       skillText,
+      repoText,
       `\nTask:\n${prompt}`
     ]
       .filter(Boolean)
@@ -237,7 +301,11 @@ class GravityOrchestrator {
       const sk = bySlug.get(slug);
       if (sk && !seen.has(sk.slug)) {
         seen.add(sk.slug);
-        selected.push({ ...sk, instructions: String(sk.instructions || '').slice(0, 3500), autoMatched: false });
+        selected.push({
+          ...sk,
+          instructions: String(sk.instructions || '').slice(0, 4000),
+          autoMatched: false
+        });
       }
     }
 
@@ -260,7 +328,10 @@ class GravityOrchestrator {
     agent,
     model,
     mode = 'orchestrated',
+    effort = 'standard',
+    permissionPreset = 'auto',
     requirePlanApproval = false,
+    grillOnly = false,
     autoSkills = true,
     autoFailover = true,
     explicitSkillSlugs = [],
@@ -271,6 +342,7 @@ class GravityOrchestrator {
     const runId = `run-${Date.now()}`;
     const runState = { runId, sessionID, cancelled: false };
     this.activeRuns.set(runId, runState);
+    this.activePermissionPolicy = permissionPreset;
 
     const models = {
       planner: orchestrationModels.planner || 'opencode/subq-savant-1.4-free',
@@ -292,6 +364,7 @@ class GravityOrchestrator {
       autoMatched: Boolean(s.autoMatched)
     }));
     const skillContext = buildSkillContext(activeSkills);
+    const repoContext = buildRepoContext(projectDir);
 
     const emitStatus = (stage, focusText, steps) => {
       this.emit({
@@ -300,6 +373,8 @@ class GravityOrchestrator {
           runId,
           sessionID,
           mode,
+          effort,
+          permissionPreset,
           stage,
           focusText,
           steps,
@@ -309,15 +384,74 @@ class GravityOrchestrator {
     };
 
     try {
-      // MODE 1: FAST (Single Model + In-Work Skills + Auto-Failover)
+      // HARD-GATED /grill MODE: Strictly read-only alignment questions, no edits!
+      if (grillOnly) {
+        const steps = [
+          { id: 'grill', title: 'Interview & clarify requirements', status: 'in_progress', model: models.planner }
+        ];
+        emitStatus('grilling', 'Asking clarifying questions before any code edits...', steps);
+
+        const grillPrompt = [
+          `[STRICT READ-ONLY /GRILL INTERVIEW MODE]`,
+          `DO NOT modify any files, DO NOT create files, and DO NOT run build/edit commands yet.`,
+          `Write all questions directly as numbered Markdown text in your chat reply. DO NOT call the "question" tool or any interactive prompt tool.`,
+          `Instead, ask the user 3 to 5 clear, non-technical multiple-choice questions (with a recommended default for each) to clarify exactly what they want before building.`,
+          skillContext,
+          repoContext,
+          `\nUser Request:\n${userPrompt}`
+        ].join('\n');
+
+        const res = await this.bridge.sendPromptAndWait({
+          sessionID,
+          text: grillPrompt,
+          files,
+          model: models.planner,
+          autoFailover,
+          metadata: {
+            displayPrompt: userPrompt,
+            agentId: 'requirements-coach',
+            agentName: 'Requirements Coach (/grill)',
+            screenshotPreview,
+            activeSkills: activeSkillChips
+          }
+        });
+        steps[0].status = res.ok ? 'done' : 'error';
+        emitStatus('done', 'Waiting for your answers before coding', steps);
+        this.store.recordTelemetry({
+          totalRuns: 1,
+          successfulRuns: res.ok ? 1 : 0,
+          failedRuns: res.ok ? 0 : 1,
+          failovers: res.failedOverFrom ? 1 : 0
+        });
+        return { ok: res.ok, runId, messages: res.messages, activeSkills: activeSkillChips };
+      }
+
+      // Effective approval & effort behavior
+      const effectiveApproval =
+        permissionPreset === 'review'
+          ? true
+          : permissionPreset === 'turbo'
+            ? false
+            : requirePlanApproval;
+
+      const isQuickEffort = effort === 'quick' || mode === 'fast';
+      const isDeepEffort = effort === 'deep' || mode === 'council';
+      const maxRepairRounds = isQuickEffort ? 0 : isDeepEffort ? 3 : 2;
+
+      // FAST / QUICK SINGLE-MODEL PATH
       if (mode === 'fast') {
-        const steps = [{ id: 'exec', title: 'Generate solution', status: 'in_progress', model: model || models.builder }];
+        const steps = [
+          { id: 'exec', title: 'Generate solution', status: 'in_progress', model: model || models.builder },
+          { id: 'verify', title: 'Run verification check', status: 'pending', model: 'verifier' }
+        ];
         emitStatus('building', `Running ${agent?.name || 'Everyday Coder'}...`, steps);
 
         const fullText = [
           `[Active Persona: ${agent?.name || 'Everyday Coder'}]`,
           agent?.systemPrompt ? `Instructions: ${agent.systemPrompt}` : '',
+          `[Permission Preset: ${permissionPreset}]`,
           skillContext,
+          repoContext,
           `\nUser Request:\n${userPrompt}`
         ]
           .filter(Boolean)
@@ -339,30 +473,59 @@ class GravityOrchestrator {
         });
 
         steps[0].status = res.ok ? 'done' : 'error';
-        emitStatus('done', 'Completed', steps);
-        return { ok: res.ok, runId, messages: res.messages, activeSkills: activeSkillChips };
+        steps[1].status = 'in_progress';
+        emitStatus('verifying', 'Running ground-truth verification gate...', steps);
+
+        const verification = await verifier.runVerificationGate(projectDir, effort);
+        this.emit({ type: 'verification-result', sessionID, verification });
+        steps[1].status = verification.ok ? 'done' : 'error';
+
+        emitStatus(
+          'done',
+          verification.ok ? 'Completed & verified' : 'Completed with verification warnings',
+          steps
+        );
+        this.store.recordTelemetry({
+          totalRuns: 1,
+          successfulRuns: res.ok && verification.ok ? 1 : 0,
+          failedRuns: res.ok && verification.ok ? 0 : 1,
+          verificationPasses: verification.ok ? 1 : 0,
+          verificationFailures: verification.ok ? 0 : 1,
+          failovers: res.failedOverFrom ? 1 : 0
+        });
+        return {
+          ok: res.ok,
+          runId,
+          messages: res.messages,
+          activeSkills: activeSkillChips,
+          verification
+        };
       }
 
-      // MODE 2 & 3: ORCHESTRATED (2-Model Plan -> Build -> Review) or COUNCIL (Max Accuracy Team)
-      const isCouncil = mode === 'council';
-      const steps = isCouncil
+      // MULTI-MODEL ORCHESTRATED / MAX TEAM PATH
+      // Save a safe Git recovery point before edits if repo exists
+      await verifier.createGitCheckpoint(projectDir, `pre-${runId}`).catch(() => {});
+
+      const steps = isDeepEffort
         ? [
             { id: 'research', title: 'Parallel team research', status: 'in_progress', model: models.researcher },
-            { id: 'plan', title: 'Architect implementation plan', status: 'pending', model: models.planner },
+            { id: 'plan', title: 'Architect & critique plan', status: 'pending', model: models.planner },
             { id: 'build', title: 'Build & execute solution', status: 'pending', model: models.builder },
-            { id: 'review', title: 'Independent accuracy review', status: 'pending', model: models.reviewer }
+            { id: 'verify', title: 'Verification gate (build/checks)', status: 'pending', model: 'verifier' },
+            { id: 'review', title: 'Full-diff independent review', status: 'pending', model: models.reviewer }
           ]
         : [
             { id: 'plan', title: 'Analyze & design plan', status: 'in_progress', model: models.planner },
             { id: 'build', title: 'Build & execute solution', status: 'pending', model: models.builder },
-            { id: 'review', title: 'Independent accuracy review', status: 'pending', model: models.reviewer }
+            { id: 'verify', title: 'Verification gate (build/checks)', status: 'pending', model: 'verifier' },
+            { id: 'review', title: 'Full-diff independent review', status: 'pending', model: models.reviewer }
           ];
 
       let councilContext = '';
-      if (isCouncil) {
+      if (isDeepEffort) {
         emitStatus(
           'researching',
-          'Side agents investigating codebase & risks in parallel...',
+          'Side agents investigating codebase & edge cases in parallel...',
           steps
         );
 
@@ -374,7 +537,7 @@ class GravityOrchestrator {
             agentName: 'Codebase Researcher',
             model: models.researcher,
             displayPrompt: `Research files & structure for: ${userPrompt.slice(0, 80)}`,
-            prompt: `You are a read-only Codebase Researcher. Inspect the project at "${projectDir}" without editing files. Summarize the exact files, existing patterns, and constraints relevant to this request:\n\n${userPrompt}${skillContext}`,
+            prompt: `You are a read-only Codebase Researcher. Inspect the project at "${projectDir}" without editing files. Summarize exact files, patterns, and constraints relevant to:\n\n${userPrompt}${skillContext}${repoContext}`,
             autoFailover
           }),
           this.runChildAgent({
@@ -383,8 +546,8 @@ class GravityOrchestrator {
             role: 'Strategy & Risk Advisor',
             agentName: 'Strategy & Risk Advisor',
             model: models.reviewer,
-            displayPrompt: `Identify edge cases & UX risks for: ${userPrompt.slice(0, 80)}`,
-            prompt: `You are a Strategy & Risk Advisor. List the top 4 edge cases, potential bugs, or UX traps to avoid when solving this request, and propose concrete verification criteria:\n\n${userPrompt}`,
+            displayPrompt: `Identify edge cases & verification criteria for: ${userPrompt.slice(0, 80)}`,
+            prompt: `You are a Strategy & Risk Advisor. List the top 4 edge cases, potential bugs, or UX traps to avoid when solving this request, plus concrete verification criteria:\n\n${userPrompt}`,
             autoFailover
           })
         ];
@@ -415,25 +578,24 @@ class GravityOrchestrator {
           reports.map((r) => `## ${r.agentName}\n${r.fullOutput}`).join('\n\n');
 
         steps[0].status = 'done';
-        steps[1].status = 'in_progress';
       }
 
-      // STAGE 1: PLANNER (SubQ Savant 1.4 Free)
-      const planIdx = isCouncil ? 1 : 0;
-      const buildIdx = isCouncil ? 2 : 1;
-      const reviewIdx = isCouncil ? 3 : 2;
+      const planIdx = isDeepEffort ? 1 : 0;
+      const buildIdx = isDeepEffort ? 2 : 1;
+      const verifyIdx = isDeepEffort ? 3 : 2;
+      const reviewIdx = isDeepEffort ? 4 : 3;
 
-      emitStatus(
-        'planning',
-        `Planning with ${models.planner.split('/').pop()}...`,
-        steps
-      );
+      // STAGE 1: PLANNER
+      steps[planIdx].status = 'in_progress';
+      emitStatus('planning', `Planning with ${models.planner.split('/').pop()}...`, steps);
 
       const plannerPrompt = [
         `You are the Lead Architect & Planner (read-only: DO NOT edit files yet).`,
+        `Do NOT call the "question" tool; write any questions or output directly in Markdown text.`,
         `Analyze the request and write a concise, accurate implementation plan.`,
-        `You MUST include a section starting with "CHECKLIST:" containing 3 to 5 bullet points of concrete steps, followed by "APPROACH:" (files/logic) and "VERIFICATION:" (how to verify correctness).`,
+        `You MUST include a section starting with "CHECKLIST:" containing 3 to 5 bullet points of concrete steps, followed by "APPROACH:" (exact files/changes) and "VERIFICATION:" (how to verify).`,
         skillContext,
+        repoContext,
         councilContext,
         `\nProject Folder: ${projectDir}`,
         `\nUser Request:\n${userPrompt}`
@@ -451,10 +613,27 @@ class GravityOrchestrator {
         prompt: plannerPrompt,
         autoFailover
       });
-
       if (runState.cancelled) return { ok: false, cancelled: true, runId };
 
-      const planMarkdown = plannerResult.fullOutput || '';
+      let planMarkdown = plannerResult.fullOutput || '';
+
+      // Deep Effort Plan Critique before editing
+      if (isDeepEffort) {
+        const critique = await this.runChildAgent({
+          parentSessionID: sessionID,
+          projectDir,
+          role: 'Plan Critic',
+          agentName: 'Plan Critique Reviewer',
+          model: models.reviewer,
+          displayPrompt: `Critique plan before building`,
+          prompt: `Review this plan critically for missing edge cases, wrong assumptions, or unsafe edits. Reply concisely with any missing steps or confirm the plan is solid:\n\n${planMarkdown}`,
+          autoFailover
+        });
+        if (critique?.fullOutput) {
+          planMarkdown += `\n\n## Plan Critique Notes\n${critique.fullOutput}`;
+        }
+      }
+
       const planChecklist = parseChecklistFromPlan(planMarkdown);
       const planArtifact = this.store.saveArtifact(projectDir, {
         title: `Plan - ${userPrompt.slice(0, 42)}`,
@@ -465,12 +644,11 @@ class GravityOrchestrator {
         this.emit({ type: 'artifact-created', projectDir, artifact: planArtifact });
       }
 
-      // Replace generic plan steps or attach sub-summary
       steps[planIdx].status = 'done';
 
-      // Optional Plan Approval Gate
+      // Plan Approval Gate
       let extraFeedback = '';
-      if (requirePlanApproval) {
+      if (effectiveApproval) {
         emitStatus('awaiting_approval', 'Waiting for your plan approval...', steps);
         this.emit({
           type: 'plan-approval-needed',
@@ -496,22 +674,21 @@ class GravityOrchestrator {
         }
       }
 
-      // STAGE 2: BUILDER (DeepSeek V4.1 Flash Free)
+      // STAGE 2: BUILDER
       steps[buildIdx].status = 'in_progress';
-      emitStatus(
-        'building',
-        `Building with ${models.builder.split('/').pop()}...`,
-        steps
-      );
+      emitStatus('building', `Building with ${models.builder.split('/').pop()}...`, steps);
 
       const builderPrompt = [
         `[Active Persona: ${agent?.name || 'Everyday Coder'}]`,
         agent?.systemPrompt ? `Instructions: ${agent.systemPrompt}` : '',
+        `[Permission Preset: ${permissionPreset}]`,
+        `Do NOT call the "question" tool; write any questions or output directly in Markdown text.`,
         skillContext,
+        repoContext,
         `\n[Approved Plan to Execute]:\n${planMarkdown}`,
         extraFeedback,
         `\nUser Request:\n${userPrompt}`,
-        `\nExecute carefully, verify any code edits, and explain the final result clearly in plain English.`
+        `\nExecute carefully. Do not fabricate command results — our real Verification Gate will run checks right after you finish.`
       ]
         .filter(Boolean)
         .join('\n');
@@ -532,77 +709,116 @@ class GravityOrchestrator {
         }
       });
 
-      if (runState.cancelled) return { ok: false, cancelled: true, runId, messages: buildRes.messages };
+      if (runState.cancelled) {
+        return { ok: false, cancelled: true, runId, messages: buildRes.messages };
+      }
 
-      const builderText = extractAssistantText(buildRes.assistant);
+      let currentMessages = buildRes.messages;
+      let builderText = extractAssistantText(buildRes.assistant);
+      let failoversCount = buildRes.failedOverFrom ? 1 : 0;
       steps[buildIdx].status = buildRes.ok ? 'done' : 'error';
 
-      // STAGE 3: INDEPENDENT REVIEWER (MiMo V2.6 Flash Free)
-      steps[reviewIdx].status = 'in_progress';
-      emitStatus(
-        'reviewing',
-        `Independent review with ${models.reviewer.split('/').pop()}...`,
-        steps
-      );
+      // STAGE 3 & 4: VERIFICATION GATE -> FULL-DIFF REVIEW -> FIX LOOP
+      let verification = null;
+      let reviewText = '';
+      let verdict = 'PASS';
+      let autoFixCount = 0;
 
-      let diffsSummary = '';
-      try {
-        const diffs = await this.bridge.getDiffs(sessionID);
-        if (Array.isArray(diffs) && diffs.length > 0) {
-          diffsSummary =
-            `\nModified Files (${diffs.length}):\n` +
-            diffs.map((d) => `- ${d.file || d.path} (+${d.additions || 0}/-${d.deletions || 0})`).join('\n');
+      for (let round = 0; round <= maxRepairRounds; round++) {
+        if (runState.cancelled) break;
+
+        // Real Verification Gate
+        steps[verifyIdx].status = 'in_progress';
+        emitStatus('verifying', `Running real Verification Gate (${effort})...`, steps);
+
+        verification = await verifier.runVerificationGate(projectDir, effort);
+        this.emit({ type: 'verification-result', sessionID, verification });
+        steps[verifyIdx].status = verification.ok ? 'done' : 'error';
+
+        // Full-Diff Independent Review
+        steps[reviewIdx].status = 'in_progress';
+        emitStatus(
+          'reviewing',
+          `Reviewing full Git diff & checks with ${models.reviewer.split('/').pop()}...`,
+          steps
+        );
+
+        const rawFullDiff = String(verification.gitDiff?.fullDiff || '');
+        const cappedFullDiff =
+          rawFullDiff.length > 10000
+            ? rawFullDiff.slice(0, 10000) + '\n... [diff truncated at 10,000 chars for reviewer budget]'
+            : rawFullDiff;
+        const diffSection = verification.gitDiff?.isGit
+          ? `Changed Files:\n${verification.gitDiff.changedFiles.join('\n') || '(none)'}\n\nFull Git Diff:\n${cappedFullDiff || '(no uncommitted file diff)'}`
+          : '(Not a Git repository)';
+
+        const checksSection =
+          verification.checks.length > 0
+            ? verification.checks
+                .map(
+                  (c) =>
+                    `- ${c.command}: ${c.ok ? 'PASS' : 'FAIL'} (exit ${c.exitCode}, ${(c.durationMs / 1000).toFixed(1)}s)\n${c.ok ? '' : c.output}`
+                )
+                .join('\n')
+            : '(No package.json build/test scripts in this workspace)';
+
+        const reviewerPrompt = [
+          `You are an Independent Critic & Verification Reviewer (read-only: DO NOT edit files).`,
+          `Do NOT call the "question" tool; write any questions or output directly in Markdown text.`,
+          `Inspect the ACTUAL Verification Gate command outputs AND the ACTUAL Git Diff below — do NOT trust prose claims alone.`,
+          `If any verification command failed OR the diff has bugs/omissions, end with "VERDICT: FIX_REQUIRED" and list exact concrete fixes.`,
+          `Otherwise, end with "VERDICT: PASS".`,
+          `\nUser Request:\n${userPrompt}`,
+          `\nReal Verification Gate Results (${verification.ok ? 'GREEN' : 'FAILED'}):\n${checksSection}`,
+          `\n${diffSection}`,
+          `\nBuilder Summary:\n${builderText.slice(0, 3000)}`
+        ].join('\n');
+
+        const reviewResult = await this.runChildAgent({
+          parentSessionID: sessionID,
+          projectDir,
+          role: 'Independent Reviewer',
+          agentName: 'Independent Code Reviewer',
+          model: models.reviewer,
+          displayPrompt: `Full-Diff Review (round ${round + 1})`,
+          prompt: reviewerPrompt,
+          autoFailover
+        });
+
+        reviewText = reviewResult.fullOutput || '';
+        const explicitFix = /VERDICT:\s*FIX_REQUIRED/i.test(reviewText);
+        const failedGate = !verification.ok;
+        steps[reviewIdx].status = !failedGate && !explicitFix ? 'done' : 'error';
+
+        if (!failedGate && !explicitFix) {
+          verdict = autoFixCount > 0 ? 'FIX_REQUIRED -> FIXED & VERIFIED' : 'PASS';
+          break;
         }
-      } catch {}
 
-      const reviewerPrompt = [
-        `You are an Independent Critic & Accuracy Verifier (read-only: DO NOT edit files).`,
-        `Check whether the Builder's work accurately and completely satisfied the user's request and the plan.`,
-        `Be strict about bugs, missing edge cases, wrong assumptions, or unverified claims.`,
-        `End your response with an explicit final line: either "VERDICT: PASS" or "VERDICT: FIX_REQUIRED" followed by bullet points of exact fixes needed.`,
-        `\nUser Request:\n${userPrompt}`,
-        `\nPlan Summary:\n${planMarkdown.slice(0, 2500)}`,
-        diffsSummary,
-        `\nBuilder Output:\n${builderText.slice(0, 4000)}`
-      ]
-        .filter(Boolean)
-        .join('\n');
+        if (round === maxRepairRounds) {
+          verdict = 'NEEDS_ATTENTION';
+          break;
+        }
 
-      const reviewResult = await this.runChildAgent({
-        parentSessionID: sessionID,
-        projectDir,
-        role: 'Independent Reviewer',
-        agentName: 'Independent Code Reviewer',
-        model: models.reviewer,
-        displayPrompt: `Review: ${userPrompt.slice(0, 85)}`,
-        prompt: reviewerPrompt,
-        autoFailover
-      });
-
-      if (runState.cancelled) return { ok: false, cancelled: true, runId, messages: buildRes.messages };
-
-      const reviewText = reviewResult.fullOutput || '';
-      const needsFix = /VERDICT:\s*FIX_REQUIRED/i.test(reviewText);
-      steps[reviewIdx].status = 'done';
-
-      let finalMessages = buildRes.messages;
-
-      // Auto-Repair Pass (max 1)
-      if (needsFix) {
+        // Repair Pass
+        autoFixCount++;
         const fixStep = {
-          id: 'fix',
-          title: 'Apply reviewer fixes & re-verify',
+          id: `fix-${round + 1}`,
+          title: `Fix & re-verify (pass ${autoFixCount})`,
           status: 'in_progress',
           model: models.builder
         };
         steps.push(fixStep);
-        emitStatus('fixing', 'Applying reviewer fixes automatically...', steps);
+        emitStatus('fixing', `Applying fix pass ${autoFixCount} from real errors & review...`, steps);
 
         const fixPrompt = [
-          `The Independent Reviewer found issues that must be fixed:`,
-          reviewText,
-          `\nPlease fix every issue listed above, re-verify, and provide the updated final summary.`
-        ].join('\n\n');
+          `Verification Gate Status: ${verification.summary}`,
+          failedGate ? `Failed Command Output:\n${checksSection}` : '',
+          `Independent Reviewer Feedback:\n${reviewText}`,
+          `\nFix every concrete error or issue above carefully. After your edits, the Verification Gate and Reviewer will run again.`
+        ]
+          .filter(Boolean)
+          .join('\n\n');
 
         const fixRes = await this.bridge.sendPromptAndWait({
           sessionID,
@@ -610,43 +826,69 @@ class GravityOrchestrator {
           model: models.builder,
           autoFailover,
           metadata: {
-            displayPrompt: 'Auto-fix based on Independent Reviewer feedback',
+            displayPrompt: `Auto-fix pass ${autoFixCount} from Verification Gate & Reviewer`,
             agentId: agent?.id,
             agentName: agent?.name
           }
         });
-        if (fixRes?.messages) finalMessages = fixRes.messages;
+        if (fixRes?.messages) currentMessages = fixRes.messages;
+        if (fixRes?.failedOverFrom) failoversCount++;
+        builderText = extractAssistantText(fixRes?.assistant) || builderText;
         fixStep.status = fixRes?.ok ? 'done' : 'error';
       }
 
       const summaryArtifact = this.store.saveArtifact(projectDir, {
         title: `Verification - ${userPrompt.slice(0, 38)}`,
         kind: 'review',
-        content: `## Request\n${userPrompt}\n\n## Reviewer Verdict\n${reviewText}`
+        content: [
+          `## Request\n${userPrompt}`,
+          `## Verification Gate\n${verification?.summary || 'N/A'}`,
+          `## Reviewer Verdict (${verdict})\n${reviewText}`
+        ].join('\n\n')
       });
       if (summaryArtifact) {
         this.emit({ type: 'artifact-created', projectDir, artifact: summaryArtifact });
       }
 
-      emitStatus('done', needsFix ? 'Completed with review fixes applied' : 'Verified & complete', steps);
+      const overallSuccess = Boolean(buildRes.ok && (verification ? verification.ok : true));
+      this.store.recordTelemetry({
+        totalRuns: 1,
+        successfulRuns: overallSuccess ? 1 : 0,
+        failedRuns: overallSuccess ? 0 : 1,
+        verificationPasses: verification?.ok ? 1 : 0,
+        verificationFailures: verification && !verification.ok ? 1 : 0,
+        autoFixRecoveries: autoFixCount > 0 && overallSuccess ? 1 : 0,
+        failovers: failoversCount
+      });
+
+      emitStatus(
+        'done',
+        overallSuccess
+          ? `Verified & complete (${verdict})`
+          : 'Finished with remaining verification issues',
+        steps
+      );
 
       return {
-        ok: true,
+        ok: overallSuccess,
         runId,
-        messages: finalMessages,
+        messages: currentMessages,
         activeSkills: activeSkillChips,
         planArtifact,
         summaryArtifact,
-        reviewVerdict: needsFix ? 'FIX_REQUIRED -> FIXED' : 'PASS'
+        verification,
+        reviewVerdict: verdict
       };
     } finally {
       this.activeRuns.delete(runId);
       this.approvalWaiters.delete(runId);
+      this.activePermissionPolicy = 'auto';
     }
   }
 }
 
 module.exports = {
   GravityOrchestrator,
-  parseChecklistFromPlan
+  parseChecklistFromPlan,
+  isDestructivePermission
 };

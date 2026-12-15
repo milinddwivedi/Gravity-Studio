@@ -6,15 +6,21 @@ import {
   Circle,
   Copy,
   FileText,
+  GitBranch,
   Loader2,
+  Play,
+  ShieldCheck,
   Sparkles,
   Trash2,
   XCircle
 } from 'lucide-react';
-import type { ArtifactItem, OrchestrationStatus } from '../types';
+import type { ArtifactItem, OrchestrationStatus, VerificationResult } from '../types';
 
 interface PlanArtifactsPanelProps {
   orchestration: OrchestrationStatus | null;
+  verification: VerificationResult | null;
+  onRunVerificationNow: () => void;
+  verifyingNow: boolean;
   artifacts: ArtifactItem[];
   onDeleteArtifact: (artifactId: string) => void;
   onSendArtifactToChat: (artifact: ArtifactItem) => void;
@@ -22,6 +28,9 @@ interface PlanArtifactsPanelProps {
 
 export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
   orchestration,
+  verification,
+  onRunVerificationNow,
+  verifyingNow,
   artifacts,
   onDeleteArtifact,
   onSendArtifactToChat
@@ -37,9 +46,9 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
   const pct = steps.length > 0 ? Math.round((doneCount / steps.length) * 100) : 0;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 14, gap: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 14, gap: 10 }}>
       {/* Live Orchestration Checklist */}
-      <div className="m3-card" style={{ padding: 13 }}>
+      <div className="m3-card" style={{ padding: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13.5 }}>
             <Sparkles size={15} color="var(--md-sys-color-primary)" />
@@ -79,7 +88,7 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
               </div>
             )}
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               {steps.map((st) => (
                 <div
                   key={st.id}
@@ -111,30 +120,72 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                 </div>
               ))}
             </div>
-
-            {orchestration.activeSkills.length > 0 && (
-              <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                {orchestration.activeSkills.map((sk) => (
-                  <span
-                    key={sk.slug}
-                    style={{
-                      fontSize: 10.5,
-                      padding: '2px 8px',
-                      borderRadius: 9999,
-                      background: 'var(--md-sys-color-secondary-container)',
-                      color: 'var(--md-sys-color-on-secondary-container)'
-                    }}
-                  >
-                    Skill: {sk.name}
-                  </span>
-                ))}
-              </div>
-            )}
           </>
         ) : (
-          <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', lineHeight: 1.5 }}>
+          <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', lineHeight: 1.45 }}>
             Send any task in <strong>Plan &amp; Build</strong> or <strong>Max Team</strong> mode to
-            watch the Planner, Builder, and Reviewer steps live here.
+            watch Planner, Builder, Verification Gate, and Full-Diff Review live here.
+          </div>
+        )}
+      </div>
+
+      {/* Ground-Truth Verification Gate Card */}
+      <div className="m3-card" style={{ padding: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13 }}>
+            <ShieldCheck size={15} color={verification?.ok === false ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-tertiary)'} />
+            Verification Gate
+          </div>
+          <button
+            className="m3-btn m3-btn-tonal"
+            style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+            disabled={verifyingNow}
+            onClick={onRunVerificationNow}
+          >
+            <Play size={11} />
+            {verifyingNow ? 'Running...' : 'Verify Now'}
+          </button>
+        </div>
+
+        {verification ? (
+          <div style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {verification.checks.map((c) => (
+                <span
+                  key={c.name}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '2px 8px',
+                    borderRadius: 9999,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    background: c.ok
+                      ? 'var(--md-sys-color-tertiary-container)'
+                      : 'var(--md-sys-color-error-container)',
+                    color: c.ok
+                      ? 'var(--md-sys-color-on-tertiary-container)'
+                      : 'var(--md-sys-color-on-error-container)'
+                  }}
+                >
+                  {c.ok ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
+                  {c.name} ({(c.durationMs / 1000).toFixed(1)}s)
+                </span>
+              ))}
+            </div>
+            {verification.gitDiff?.isGit && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                <GitBranch size={12} />
+                <span>
+                  {verification.gitDiff.changedFiles.length} uncommitted file(s) inspected in review
+                </span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+            Runs real <code>typecheck</code> &amp; <code>build</code> checks plus full Git diff review.
           </div>
         )}
       </div>
@@ -148,14 +199,14 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
         <div
           className="m3-card"
           style={{
-            padding: 18,
+            padding: 16,
             textAlign: 'center',
-            fontSize: 12.5,
+            fontSize: 12,
             color: 'var(--md-sys-color-on-surface-variant)'
           }}
         >
-          <FileText size={24} style={{ marginBottom: 6, opacity: 0.7 }} />
-          <div>Plans and verification reports created by your AI team appear here automatically.</div>
+          <FileText size={22} style={{ marginBottom: 5, opacity: 0.7 }} />
+          <div>Plans and verification reports appear here automatically.</div>
         </div>
       ) : (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -191,7 +242,7 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
             >
               <div
                 style={{
-                  padding: '8px 12px',
+                  padding: '7px 12px',
                   borderBottom: '1px solid var(--md-sys-color-outline-variant)',
                   background: 'var(--md-sys-color-surface-container)',
                   display: 'flex',
@@ -206,7 +257,7 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                 <div style={{ display: 'flex', gap: 4 }}>
                   <button
                     className="m3-chip"
-                    style={{ height: 26, fontSize: 11 }}
+                    style={{ height: 25, fontSize: 11 }}
                     onClick={() => {
                       navigator.clipboard.writeText(selectedArtifact.content).catch(() => {});
                       setCopied(true);
@@ -217,14 +268,14 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                   </button>
                   <button
                     className="m3-btn m3-btn-tonal"
-                    style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                    style={{ height: 25, padding: '0 8px', fontSize: 11 }}
                     onClick={() => onSendArtifactToChat(selectedArtifact)}
                   >
                     Discuss
                   </button>
                   <button
                     className="m3-icon-btn"
-                    style={{ width: 26, height: 26 }}
+                    style={{ width: 25, height: 25 }}
                     onClick={() => onDeleteArtifact(selectedArtifact.id)}
                     title="Delete artifact"
                   >
