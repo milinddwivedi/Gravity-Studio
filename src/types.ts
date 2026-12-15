@@ -210,6 +210,9 @@ export interface SessionMessage {
     screenshotPreview?: string;
     activeSkills?: Array<{ slug: string; name: string; autoMatched?: boolean }>;
     planArtifactId?: string;
+    turnGroupId?: string;
+    isFailoverRetry?: boolean;
+    failoverAttempt?: number;
     error?: any;
   };
   agent?: string;

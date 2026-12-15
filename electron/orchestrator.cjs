@@ -197,6 +197,43 @@ class GravityOrchestrator {
       if (run.sessionID) {
         this.bridge.interruptSession(run.sessionID).catch(() => {});
       }
+      if (run.childSessionIDs) {
+        for (const childSid of run.childSessionIDs) {
+          this.bridge.interruptSession(childSid).catch(() => {});
+        }
+      }
+      if (run.sideAgentIds) {
+        for (const saId of run.sideAgentIds) {
+          const existing = this.sideAgents.find((a) => a.id === saId);
+          if (existing && existing.status === 'running') {
+            this.upsertSideAgent({
+              id: saId,
+              status: 'error',
+              summary: 'Stopped by user',
+              completedAt: Date.now()
+            });
+          }
+        }
+      }
+      const nextSteps = Array.isArray(run.steps)
+        ? run.steps.map((s) => (s.status === 'in_progress' ? { ...s, status: 'error' } : s))
+        : [];
+      run.steps = nextSteps;
+      this.emit({
+        type: 'orchestration-status',
+        status: {
+          runId,
+          sessionID: run.sessionID,
+          mode: run.mode,
+          effort: run.effort,
+          permissionPreset: run.permissionPreset,
+          stage: 'cancelled',
+          focusText: 'Stopped by user',
+          steps: nextSteps,
+          activeSkills: run.activeSkillChips,
+          autoRoutedAgent: run.autoRoutedAgent
+        }
+      });
       return true;
     }
     return false;
@@ -210,9 +247,29 @@ class GravityOrchestrator {
     model,
     prompt,
     displayPrompt,
-    autoFailover = true
+    autoFailover = true,
+    timeoutMs = 45000,
+    runState = null
   }) {
+    if (runState?.cancelled) {
+      return {
+        id: `sa-cancelled-${Date.now()}`,
+        parentSessionID,
+        projectDir,
+        role,
+        agentName,
+        model,
+        status: 'error',
+        prompt: displayPrompt || prompt,
+        summary: 'Stopped by user',
+        fullOutput: '',
+        createdAt: Date.now(),
+        completedAt: Date.now()
+      };
+    }
+
     const id = `sa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    runState?.sideAgentIds?.add(id);
     this.upsertSideAgent({
       id,
       parentSessionID,
@@ -236,15 +293,39 @@ class GravityOrchestrator {
         directory: projectDir,
         model
       });
+      runState?.childSessionIDs?.add(childSession.id);
       this.upsertSideAgent({ id, sessionID: childSession.id });
+
+      if (runState?.cancelled) {
+        this.bridge.interruptSession(childSession.id).catch(() => {});
+        return this.upsertSideAgent({
+          id,
+          sessionID: childSession.id,
+          status: 'error',
+          summary: 'Stopped by user',
+          completedAt: Date.now()
+        });
+      }
 
       const res = await this.bridge.sendPromptAndWait({
         sessionID: childSession.id,
         text: prompt,
         model,
         autoFailover,
-        timeoutMs: 75000
+        timeoutMs,
+        isChildSession: true,
+        emitSessionUpdates: false
       });
+
+      if (runState?.cancelled) {
+        return this.upsertSideAgent({
+          id,
+          sessionID: childSession.id,
+          status: 'error',
+          summary: 'Stopped by user',
+          completedAt: Date.now()
+        });
+      }
 
       const fullOutput = extractAssistantText(res.assistant) || '(No text output)';
       const summary = fullOutput.replace(/\s+/g, ' ').slice(0, 180);
@@ -263,8 +344,8 @@ class GravityOrchestrator {
       return this.upsertSideAgent({
         id,
         status: 'error',
-        summary: err.message,
-        fullOutput: `Error: ${err.message}`,
+        summary: runState?.cancelled ? 'Stopped by user' : err.message,
+        fullOutput: runState?.cancelled ? 'Stopped by user' : `Error: ${err.message}`,
         completedAt: Date.now()
       });
     }
@@ -320,7 +401,9 @@ class GravityOrchestrator {
         sessionID: existing.sessionID,
         text,
         model: existing.model,
-        autoFailover: true
+        autoFailover: true,
+        isChildSession: true,
+        emitSessionUpdates: false
       });
       const reply = extractAssistantText(res.assistant) || '(No text output)';
       const combined = `${existing.fullOutput}\n\n---\n**Follow-up:** ${text}\n\n${reply}`;
@@ -390,10 +473,6 @@ class GravityOrchestrator {
     orchestrationModels = {}
   }) {
     const runId = `run-${Date.now()}`;
-    const runState = { runId, sessionID, cancelled: false };
-    this.activeRuns.set(runId, runState);
-    this.activePermissionPolicy = permissionPreset;
-
     const allAgents = this.store.getState().customAgents || [];
     const isAutoAgent = !agent || agent.id === 'auto';
     const autoPick = isAutoAgent
@@ -429,7 +508,24 @@ class GravityOrchestrator {
     const skillContext = buildSkillContext(activeSkills);
     const repoContext = buildRepoContext(projectDir);
 
+    const runState = {
+      runId,
+      sessionID,
+      cancelled: false,
+      childSessionIDs: new Set(),
+      sideAgentIds: new Set(),
+      steps: [],
+      mode,
+      effort,
+      permissionPreset,
+      activeSkillChips,
+      autoRoutedAgent
+    };
+    this.activeRuns.set(runId, runState);
+    this.activePermissionPolicy = permissionPreset;
+
     const emitStatus = (stage, focusText, steps) => {
+      runState.steps = Array.isArray(steps) ? steps : [];
       this.emit({
         type: 'orchestration-status',
         status: {
@@ -440,7 +536,7 @@ class GravityOrchestrator {
           permissionPreset,
           stage,
           focusText,
-          steps,
+          steps: runState.steps,
           activeSkills: activeSkillChips,
           autoRoutedAgent
         }
@@ -605,7 +701,8 @@ class GravityOrchestrator {
             model: models.researcher,
             displayPrompt: `Research files & structure for: ${userPrompt.slice(0, 80)}`,
             prompt: `You are a read-only Codebase Researcher. Inspect the project at "${projectDir}" without editing files. Summarize exact files, patterns, and constraints relevant to:\n\n${userPrompt}${skillContext}${repoContext}`,
-            autoFailover
+            autoFailover,
+            runState
           }),
           this.runChildAgent({
             parentSessionID: sessionID,
@@ -615,7 +712,8 @@ class GravityOrchestrator {
             model: models.reviewer,
             displayPrompt: `Identify edge cases & verification criteria for: ${userPrompt.slice(0, 80)}`,
             prompt: `You are a Strategy & Risk Advisor. List the top 4 edge cases, potential bugs, or UX traps to avoid when solving this request, plus concrete verification criteria:\n\n${userPrompt}`,
-            autoFailover
+            autoFailover,
+            runState
           })
         ];
 
@@ -632,7 +730,8 @@ class GravityOrchestrator {
               model: models.visual,
               displayPrompt: `Visual / UI quality guidance for: ${userPrompt.slice(0, 80)}`,
               prompt: `You are a Google Material Design 3 & Visual QA specialist. Give concise UI, layout, and accessibility guidance for:\n\n${userPrompt}`,
-              autoFailover
+              autoFailover,
+              runState
             })
           );
         }
@@ -640,9 +739,14 @@ class GravityOrchestrator {
         const reports = await Promise.all(parallelTasks);
         if (runState.cancelled) return { ok: false, cancelled: true, runId };
 
+        const goodReports = reports.filter(
+          (r) => r && r.status === 'done' && !/^Error:/i.test(String(r.fullOutput || '').trim())
+        );
         councilContext =
-          '\n\n[Parallel Team Findings]:\n' +
-          reports.map((r) => `## ${r.agentName}\n${r.fullOutput}`).join('\n\n');
+          goodReports.length > 0
+            ? '\n\n[Parallel Team Findings]:\n' +
+              goodReports.map((r) => `## ${r.agentName}\n${r.fullOutput}`).join('\n\n')
+            : '';
 
         steps[0].status = 'done';
       }
@@ -678,44 +782,60 @@ class GravityOrchestrator {
         model: models.planner,
         displayPrompt: `Plan: ${userPrompt.slice(0, 90)}`,
         prompt: plannerPrompt,
-        autoFailover
+        autoFailover,
+        runState
       });
       if (runState.cancelled) return { ok: false, cancelled: true, runId };
 
-      let planMarkdown = plannerResult.fullOutput || '';
+      let planMarkdown = String(plannerResult.fullOutput || '').trim();
+      const planFailed =
+        plannerResult.status !== 'done' ||
+        /^Error:/i.test(planMarkdown) ||
+        planMarkdown.length < 20;
 
-      // Deep Effort Plan Critique before editing
-      if (isDeepEffort) {
-        const critique = await this.runChildAgent({
-          parentSessionID: sessionID,
-          projectDir,
-          role: 'Plan Critic',
-          agentName: 'Plan Critique Reviewer',
-          model: models.reviewer,
-          displayPrompt: `Critique plan before building`,
-          prompt: `Review this plan critically for missing edge cases, wrong assumptions, or unsafe edits. Reply concisely with any missing steps or confirm the plan is solid:\n\n${planMarkdown}`,
-          autoFailover
-        });
-        if (critique?.fullOutput) {
-          planMarkdown += `\n\n## Plan Critique Notes\n${critique.fullOutput}`;
+      let planChecklist = [];
+      let planArtifact = null;
+
+      if (planFailed) {
+        planMarkdown = '';
+        steps[planIdx].status = 'error';
+        emitStatus('building', 'Planner timed out — continuing directly to Builder...', steps);
+      } else {
+        // Deep Effort Plan Critique before editing (only when we have a real plan!)
+        if (isDeepEffort) {
+          const critique = await this.runChildAgent({
+            parentSessionID: sessionID,
+            projectDir,
+            role: 'Plan Critic',
+            agentName: 'Plan Critique Reviewer',
+            model: models.reviewer,
+            displayPrompt: `Critique plan before building`,
+            prompt: `Review this plan critically for missing edge cases, wrong assumptions, or unsafe edits. Reply concisely with any missing steps or confirm the plan is solid:\n\n${planMarkdown}`,
+            autoFailover,
+            runState
+          });
+          if (runState.cancelled) return { ok: false, cancelled: true, runId };
+          if (critique?.status === 'done' && critique?.fullOutput && !/^Error:/i.test(critique.fullOutput.trim())) {
+            planMarkdown += `\n\n## Plan Critique Notes\n${critique.fullOutput}`;
+          }
         }
+
+        planChecklist = parseChecklistFromPlan(planMarkdown);
+        planArtifact = this.store.saveArtifact(projectDir, {
+          title: `Plan - ${userPrompt.slice(0, 42)}`,
+          kind: 'plan',
+          content: planMarkdown
+        });
+        if (planArtifact) {
+          this.emit({ type: 'artifact-created', projectDir, artifact: planArtifact });
+        }
+
+        steps[planIdx].status = 'done';
       }
 
-      const planChecklist = parseChecklistFromPlan(planMarkdown);
-      const planArtifact = this.store.saveArtifact(projectDir, {
-        title: `Plan - ${userPrompt.slice(0, 42)}`,
-        kind: 'plan',
-        content: planMarkdown
-      });
-      if (planArtifact) {
-        this.emit({ type: 'artifact-created', projectDir, artifact: planArtifact });
-      }
-
-      steps[planIdx].status = 'done';
-
-      // Plan Approval Gate
+      // Plan Approval Gate (only when a valid plan exists)
       let extraFeedback = '';
-      if (effectiveApproval) {
+      if (effectiveApproval && !planFailed) {
         emitStatus('awaiting_approval', 'Waiting for your plan approval...', steps);
         this.emit({
           type: 'plan-approval-needed',
@@ -753,7 +873,7 @@ class GravityOrchestrator {
         ANTIGRAVITY_STYLE_GUIDE,
         skillContext,
         repoContext,
-        `\n[Approved Plan to Execute]:\n${planMarkdown}`,
+        planMarkdown ? `\n[Approved Plan to Execute]:\n${planMarkdown}` : councilContext,
         extraFeedback,
         `\nUser Request:\n${userPrompt}`,
         `\nExecute carefully. Do not fabricate command results — our real Verification Gate will run checks right after you finish.`
@@ -851,7 +971,8 @@ class GravityOrchestrator {
           model: models.reviewer,
           displayPrompt: `Full-Diff Review (round ${round + 1})`,
           prompt: reviewerPrompt,
-          autoFailover
+          autoFailover,
+          runState
         });
 
         reviewText = reviewResult.fullOutput || '';
@@ -948,6 +1069,14 @@ class GravityOrchestrator {
         verification,
         reviewVerdict: verdict
       };
+    } catch (err) {
+      if (!runState.cancelled) {
+        const failedSteps = Array.isArray(runState.steps)
+          ? runState.steps.map((s) => (s.status === 'in_progress' ? { ...s, status: 'error' } : s))
+          : [];
+        emitStatus('error', err?.message || 'Task failed', failedSteps);
+      }
+      throw err;
     } finally {
       this.activeRuns.delete(runId);
       this.approvalWaiters.delete(runId);

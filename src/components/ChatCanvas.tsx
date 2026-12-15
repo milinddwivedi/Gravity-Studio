@@ -128,6 +128,66 @@ interface ChatCanvasProps {
   leftCollapsed?: boolean;
   rightCollapsed?: boolean;
   terminalOpen?: boolean;
+  queuedMessages?: Array<{ id: string; text: string }>;
+  onQueueMessage?: (text: string) => void;
+  onRemoveQueued?: (id: string) => void;
+  onEditQueued?: (id: string) => void;
+  onSendQueuedNow?: (id: string) => void;
+}
+
+function isRawToolJsonText(text: string): { isRaw: boolean; toolName?: string } {
+  let trimmed = String(text || '').trim();
+  if (!trimmed) return { isRaw: false };
+  const fenced = trimmed.match(/^```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```$/);
+  if (fenced) trimmed = fenced[1].trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return { isRaw: false };
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { isRaw: false };
+    const keys = Object.keys(parsed);
+    const hasName = typeof parsed.name === 'string' && parsed.name.trim().length > 0;
+    const hasArgs =
+      (parsed.arguments !== undefined && (typeof parsed.arguments === 'object' || typeof parsed.arguments === 'string')) ||
+      (parsed.parameters !== undefined && (typeof parsed.parameters === 'object' || typeof parsed.parameters === 'string'));
+    const allowed = keys.every((k) => k === 'name' || k === 'arguments' || k === 'parameters' || k === 'id' || k === 'type');
+    return hasName && hasArgs && allowed ? { isRaw: true, toolName: parsed.name } : { isRaw: false };
+  } catch {
+    return { isRaw: false };
+  }
+}
+
+type RenderMessage = SessionMessage & { _collapsedRetries?: number };
+
+function collapseVisibleMessages(raw: SessionMessage[]): RenderMessage[] {
+  const result: RenderMessage[] = [];
+  for (const m of raw) {
+    if (m.type !== 'user' && m.type !== 'assistant') continue;
+
+    if (m.type === 'user') {
+      if (m.metadata?.isFailoverRetry) continue;
+      const norm = (m.metadata?.displayPrompt || m.text || '').trim();
+      const prev = result[result.length - 1];
+      if (prev && prev.type === 'user') {
+        const prevNorm = (prev.metadata?.displayPrompt || prev.text || '').trim();
+        if (norm && norm === prevNorm) {
+          prev._collapsedRetries = (prev._collapsedRetries || 1) + 1;
+          continue;
+        }
+      }
+      result.push({ ...m });
+      continue;
+    }
+
+    const parts = Array.isArray(m.content) ? m.content : [];
+    const hasReason = parts.some((p) => p.type === 'reasoning' && p.text && p.text.trim());
+    const hasTool = parts.some((p) => p.type === 'tool');
+    const hasText = parts.some((p) => p.type === 'text' && p.text && p.text.trim());
+    if (!hasReason && !hasTool && !hasText && !m.error) {
+      continue;
+    }
+    result.push({ ...m });
+  }
+  return result;
 }
 
 const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
@@ -254,7 +314,12 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   onToggleTerminal,
   leftCollapsed,
   rightCollapsed,
-  terminalOpen
+  terminalOpen,
+  queuedMessages = [],
+  onQueueMessage,
+  onRemoveQueued,
+  onEditQueued,
+  onSendQueuedNow
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -371,9 +436,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     }
   }, [messages, isBusy, voiceReadAloud, voiceLanguage]);
 
-  const visibleMessages = messages.filter(
-    (m) => m.type === 'user' || m.type === 'assistant'
-  );
+  const visibleMessages = collapseVisibleMessages(messages);
 
   const handleDraftChange = (val: string) => {
     onChangeDraft(val);
@@ -507,8 +570,16 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     const sendCombo = enterToSend ? e.key === 'Enter' && !e.shiftKey : e.key === 'Enter' && e.ctrlKey;
     if (sendCombo) {
       e.preventDefault();
-      if (!isBusy && (draftText.trim() || pendingAttachment)) {
+      if (draftText.trim() || pendingAttachment) {
         const trimmed = draftText.trim();
+        if (isBusy) {
+          if (trimmed && onQueueMessage) {
+            setSlashOpen(false);
+            setMentionMenuOpen(false);
+            onQueueMessage(draftText);
+          }
+          return;
+        }
         if (SLASH_COMMANDS.some((c) => c.cmd === trimmed)) {
           setSlashOpen(false);
           onChangeDraft('');
@@ -517,6 +588,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         }
         setSlashOpen(false);
         setMentionMenuOpen(false);
+        userScrolledUpRef.current = false;
         onSend(draftText);
       }
     }
@@ -864,7 +936,11 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
       )}
 
       {/* Live Orchestration Focus Strip */}
-      {isBusy && orchestration && (
+      {isBusy &&
+        orchestration &&
+        orchestration.stage !== 'done' &&
+        orchestration.stage !== 'cancelled' &&
+        orchestration.stage !== 'error' && (
         <div
           style={{
             padding: '8px 16px',
@@ -1089,6 +1165,11 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       />
                     )}
                     <div style={{ whiteSpace: 'pre-wrap' }}>{display}</div>
+                    {(msg._collapsedRetries || 0) > 1 && (
+                      <div style={{ marginTop: 4, fontSize: 10.5, opacity: 0.72 }}>
+                        Auto-retried {msg._collapsedRetries}x on model failover (duplicates collapsed)
+                      </div>
+                    )}
                     {activeSk.length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
                         {activeSk.map((sk) => (
@@ -1294,47 +1375,102 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   </div>
                 )}
 
-                {combinedText ? (
-                  <div className="md-prose">
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm]}
-                      components={{
-                        pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-                        code: ({ children, className }) => {
-                          const raw = String(children || '').trim();
-                          const looksLikeFile =
-                            !className &&
-                            onOpenFileInRightPanel &&
-                            /\.(tsx?|jsx?|cjs|mjs|css|json|md)$/i.test(raw) &&
-                            !raw.includes(' ');
-                          if (looksLikeFile) {
-                            return (
-                              <code
-                                onClick={() => onOpenFileInRightPanel(raw)}
-                                style={{
-                                  cursor: 'pointer',
-                                  color: 'var(--md-sys-color-primary)',
-                                  textDecoration: 'underline',
-                                  textDecorationStyle: 'dotted'
-                                }}
-                                title={`Open ${raw} in Files panel`}
-                              >
-                                {children}
-                              </code>
-                            );
-                          }
-                          return <code className={className}>{children}</code>;
-                        }
-                      }}
-                    >
-                      {combinedText}
-                    </ReactMarkdown>
-                  </div>
-                ) : (
-                  <div style={{ fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                    {msg.error ? `Error: ${JSON.stringify(msg.error)}` : 'Working on your request...'}
-                  </div>
-                )}
+                {(() => {
+                  const rawCheck =
+                    toolParts.length === 0 && combinedText ? isRawToolJsonText(combinedText) : { isRaw: false };
+                  if (rawCheck.isRaw) {
+                    return (
+                      <div
+                        data-testid="raw-tool-json-notice"
+                        className="m3-card"
+                        style={{
+                          padding: '10px 14px',
+                          background: 'var(--md-sys-color-error-container)',
+                          color: 'var(--md-sys-color-on-error-container)',
+                          borderRadius: 12,
+                          fontSize: 12.5,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                          <span>
+                            <strong>{msg.model?.id || 'Fallback model'}</strong> printed raw tool JSON (<code>{rawCheck.toolName}</code>) instead of executing it.
+                          </span>
+                          <button
+                            className="m3-btn m3-btn-tonal"
+                            style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                            disabled={isBusy}
+                            onClick={() => {
+                              const lastUser = [...visibleMessages].reverse().find((m) => m.type === 'user');
+                              if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '');
+                            }}
+                          >
+                            <RotateCcw size={12} /> Retry Turn
+                          </button>
+                        </div>
+                        <pre
+                          style={{
+                            margin: 0,
+                            padding: '6px 8px',
+                            borderRadius: 8,
+                            background: 'rgba(0,0,0,0.08)',
+                            fontSize: 11,
+                            fontFamily: 'var(--md-font-mono)',
+                            overflowX: 'auto'
+                          }}
+                        >
+                          {combinedText}
+                        </pre>
+                      </div>
+                    );
+                  }
+                  if (combinedText) {
+                    return (
+                      <div className="md-prose">
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm]}
+                          components={{
+                            pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+                            code: ({ children, className }) => {
+                              const raw = String(children || '').trim();
+                              const looksLikeFile =
+                                !className &&
+                                onOpenFileInRightPanel &&
+                                /\.(tsx?|jsx?|cjs|mjs|css|json|md)$/i.test(raw) &&
+                                !raw.includes(' ');
+                              if (looksLikeFile) {
+                                return (
+                                  <code
+                                    onClick={() => onOpenFileInRightPanel(raw)}
+                                    style={{
+                                      cursor: 'pointer',
+                                      color: 'var(--md-sys-color-primary)',
+                                      textDecoration: 'underline',
+                                      textDecorationStyle: 'dotted'
+                                    }}
+                                    title={`Open ${raw} in Files panel`}
+                                  >
+                                    {children}
+                                  </code>
+                                );
+                              }
+                              return <code className={className}>{children}</code>;
+                            }
+                          }}
+                        >
+                          {combinedText}
+                        </ReactMarkdown>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div style={{ fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      {msg.error ? `Error: ${JSON.stringify(msg.error)}` : 'Working on your request...'}
+                    </div>
+                  );
+                })()}
 
                 {isHovered && combinedText && (
                   <div style={{ display: 'flex', gap: 4, marginTop: 8 }}>
@@ -1814,6 +1950,75 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </div>
         )}
 
+        {queuedMessages.length > 0 && (
+          <div
+            data-testid="queued-message-bar"
+            style={{
+              marginBottom: 8,
+              padding: '6px 10px',
+              borderRadius: 12,
+              background: 'var(--md-sys-color-surface-container)',
+              border: '1px solid var(--md-sys-color-outline-variant)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--md-sys-color-primary)' }}>
+              Queued next ({queuedMessages.length}) — sends automatically when AI finishes
+            </div>
+            {queuedMessages.map((q) => (
+              <div
+                key={q.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '4px 8px',
+                  borderRadius: 8,
+                  background: 'var(--md-sys-color-surface-container-lowest)',
+                  fontSize: 12
+                }}
+              >
+                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {q.text}
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                  {onSendQueuedNow && (
+                    <button
+                      className="m3-chip"
+                      style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => onSendQueuedNow(q.id)}
+                    >
+                      Send Now
+                    </button>
+                  )}
+                  {onEditQueued && (
+                    <button
+                      className="m3-chip"
+                      style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => onEditQueued(q.id)}
+                    >
+                      Edit
+                    </button>
+                  )}
+                  {onRemoveQueued && (
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 20, height: 20 }}
+                      onClick={() => onRemoveQueued(q.id)}
+                      title="Remove from queue"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div
           className={`ag-composer-box ${composerDragOver ? 'ag-drop-target' : ''}`}
           onDragOver={(e) => {
@@ -1899,8 +2104,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               resize: 'none',
               outline: 'none',
               lineHeight: 1.5,
-              padding: '4px 2px',
-              transition: 'height 80ms ease'
+              padding: '4px 2px'
             }}
           />
 
@@ -2093,24 +2297,40 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 </>
               )}
               {isBusy ? (
-                <button
-                  className="m3-btn"
-                  style={{
-                    background: 'var(--md-sys-color-error)',
-                    color: 'var(--md-sys-color-on-error)',
-                    height: 36,
-                    padding: '0 16px'
-                  }}
-                  onClick={onInterrupt}
-                >
-                  <Square size={14} />
-                  Stop
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {draftText.trim() && onQueueMessage && (
+                    <button
+                      className="m3-btn m3-btn-tonal"
+                      style={{ height: 36, padding: '0 12px' }}
+                      onClick={() => onQueueMessage(draftText)}
+                      title="Queue message to run right after current response"
+                    >
+                      <Send size={13} />
+                      Queue
+                    </button>
+                  )}
+                  <button
+                    className="m3-btn"
+                    style={{
+                      background: 'var(--md-sys-color-error)',
+                      color: 'var(--md-sys-color-on-error)',
+                      height: 36,
+                      padding: '0 16px'
+                    }}
+                    onClick={onInterrupt}
+                  >
+                    <Square size={14} />
+                    Stop
+                  </button>
+                </div>
               ) : (
                 <button
                   className="m3-btn m3-btn-filled"
                   disabled={!draftText.trim() && !pendingAttachment}
-                  onClick={() => onSend(draftText)}
+                  onClick={() => {
+                    userScrolledUpRef.current = false;
+                    onSend(draftText);
+                  }}
                 >
                   <Send size={14} />
                   Send

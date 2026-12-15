@@ -358,6 +358,27 @@ async function runVisualAudit(win) {
     );
     await settle(150);
     uiE2eResults.terminalDrawer = { pass: terminalVisible };
+
+    // 11. Duplicate Retry Collapse, Raw Tool JSON Notice & Message Queueing
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && (window.__gravityAudit.setRightTab('plan'), window.__gravityAudit.verifyDedupeAndQueue && window.__gravityAudit.verifyDedupeAndQueue())`
+    );
+    await settle(300);
+    const dedupeCheck = await win.webContents.executeJavaScript(`(() => ({
+      userBubbleCount: document.querySelectorAll('[data-testid="chat-user-message"]').length,
+      hasRawToolNotice: Boolean(document.querySelector('[data-testid="raw-tool-json-notice"]')),
+      hasQueuedBar: Boolean(document.querySelector('[data-testid="queued-message-bar"]'))
+    }))()`);
+    await snap('09-dedupe-and-queue.png');
+    uiE2eResults.dedupeAndQueue = {
+      ...dedupeCheck,
+      pass: Boolean(
+        dedupeCheck &&
+          dedupeCheck.userBubbleCount === 1 &&
+          dedupeCheck.hasRawToolNotice &&
+          dedupeCheck.hasQueuedBar
+      )
+    };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;

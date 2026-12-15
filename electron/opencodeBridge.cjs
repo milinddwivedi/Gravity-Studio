@@ -9,6 +9,7 @@ const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'mimo-v2.6-flash-free', label: 'MiMo V2.6 Flash Free' },
   { providerID: 'opencode', id: 'subq-savant-1.4-free', label: 'SubQ Savant 1.4 Free' },
   { providerID: 'opencode', id: 'nemotron-3.5-lightning-free', label: 'Nemotron 3.5 Lightning Free' },
+  { providerID: 'opencode', id: 'nemotron-3.5-super-vl-free', label: 'Nemotron 3.5 Super VL Free' },
   { providerID: 'ollama', id: 'qwen2.5-coder:3b', label: 'Offline Coding - Qwen 2.5 Coder 3B' }
 ];
 
@@ -73,6 +74,27 @@ class OpencodeBridge {
     this.sseAbort = null;
     this.logs = [];
     this.started = false;
+    this.modelCooldowns = new Map();
+  }
+
+  isModelCoolingDown(modelKey) {
+    const exp = this.modelCooldowns.get(modelKey);
+    if (!exp) return false;
+    if (Date.now() >= exp) {
+      this.modelCooldowns.delete(modelKey);
+      return false;
+    }
+    return true;
+  }
+
+  markModelUnhealthy(modelKey, durationMs = 90000) {
+    if (!modelKey) return;
+    this.modelCooldowns.set(modelKey, Date.now() + durationMs);
+  }
+
+  clearModelCooldown(modelKey) {
+    if (!modelKey) return;
+    this.modelCooldowns.delete(modelKey);
   }
 
   async start() {
@@ -495,7 +517,8 @@ class OpencodeBridge {
     return res?.data || res;
   }
 
-  async waitForTurnCompletion(sessionID, existingIds, timeoutMs = 90000) {
+  async waitForTurnCompletion(sessionID, existingIds, timeoutMs = 90000, opts = {}) {
+    const emitSessionUpdates = opts.emitSessionUpdates !== false;
     const start = Date.now();
     let finalCompletedAt = null;
 
@@ -505,12 +528,14 @@ class OpencodeBridge {
         this.getPermissions(sessionID).catch(() => [])
       ]);
 
-      this.onEvent({
-        type: 'session-messages-updated',
-        sessionID,
-        messages,
-        permissions
-      });
+      if (emitSessionUpdates) {
+        this.onEvent({
+          type: 'session-messages-updated',
+          sessionID,
+          messages,
+          permissions
+        });
+      }
 
       const newMessages = messages.filter((m) => !existingIds.has(m.id));
       const newAssistants = newMessages.filter((m) => m.type === 'assistant');
@@ -623,7 +648,9 @@ class OpencodeBridge {
     metadata,
     model,
     autoFailover = true,
-    timeoutMs = 90000
+    timeoutMs = 90000,
+    isChildSession = false,
+    emitSessionUpdates = !isChildSession
   }) {
     const currentModel = parseModelRef(model);
     const candidates = [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];
@@ -635,18 +662,34 @@ class OpencodeBridge {
       }
     }
 
+    const reqIsOffline = currentModel.providerID === 'ollama';
+    const orderedCandidates = candidates
+      .map((c, idx) => {
+        const key = `${c.providerID}/${c.id}`;
+        const isOff = c.providerID === 'ollama';
+        const cooling = this.isModelCoolingDown(key);
+        const bucket = !reqIsOffline && isOff ? (cooling ? 3 : 2) : cooling ? 1 : 0;
+        return { c, idx, bucket };
+      })
+      .sort((a, b) => a.bucket - b.bucket || a.idx - b.idx)
+      .map((r) => r.c);
+
+    const turnGroupId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let lastError = null;
-    for (let i = 0; i < candidates.length; i++) {
-      const candidate = candidates[i];
+    for (let i = 0; i < orderedCandidates.length; i++) {
+      const candidate = orderedCandidates[i];
+      const candidateKey = `${candidate.providerID}/${candidate.id}`;
       try {
         const before = await this.getMessages(sessionID);
         const existingIds = new Set(before.map((m) => m.id));
         if (i > 0) {
+          await this.interruptSession(sessionID).catch(() => {});
           this.onEvent({
             type: 'failover-notice',
             sessionID,
-            from: `${candidates[i - 1].providerID}/${candidates[i - 1].id}`,
-            to: `${candidate.providerID}/${candidate.id}`,
+            isChildSession: Boolean(isChildSession),
+            from: `${orderedCandidates[i - 1].providerID}/${orderedCandidates[i - 1].id}`,
+            to: candidateKey,
             toLabel: candidate.label
           });
         }
@@ -655,19 +698,45 @@ class OpencodeBridge {
           text,
           files,
           skills,
-          metadata,
+          metadata: {
+            ...(metadata || {}),
+            turnGroupId,
+            isFailoverRetry: i > 0,
+            failoverAttempt: i
+          },
           model: candidate
         });
-        const result = await this.waitForTurnCompletion(sessionID, existingIds, timeoutMs);
-        if (result.error || !result.hasOutput) {
+        const result = await this.waitForTurnCompletion(sessionID, existingIds, timeoutMs, {
+          emitSessionUpdates
+        });
+        const hasToolParts = Boolean(
+          result.assistant &&
+            Array.isArray(result.assistant.content) &&
+            result.assistant.content.some((p) => p.type === 'tool')
+        );
+        const rawToolJson =
+          !hasToolParts && isRawToolCallJsonText(extractAssistantText(result.assistant));
+        if (result.error || !result.hasOutput || rawToolJson) {
+          this.markModelUnhealthy(candidateKey, 90000);
           lastError = new Error(
-            result.error ? JSON.stringify(result.error) : 'Model returned an empty response'
+            rawToolJson
+              ? 'Model returned raw unexecuted tool JSON'
+              : result.error
+                ? JSON.stringify(result.error)
+                : 'Model returned an empty response'
           );
-          if (!autoFailover || i === candidates.length - 1) {
-            return { ok: false, error: lastError.message, messages: result.messages, model: candidate };
+          if (!autoFailover || i === orderedCandidates.length - 1) {
+            return {
+              ok: false,
+              error: lastError.message,
+              messages: result.messages,
+              model: candidate,
+              rawToolJson
+            };
           }
           continue;
         }
+        this.clearModelCooldown(candidateKey);
         return {
           ok: true,
           messages: result.messages,
@@ -676,13 +745,35 @@ class OpencodeBridge {
           failedOverFrom: i > 0 ? `${currentModel.providerID}/${currentModel.id}` : null
         };
       } catch (err) {
+        this.markModelUnhealthy(candidateKey, 90000);
         lastError = err;
-        if (!autoFailover || i === candidates.length - 1) {
+        if (!autoFailover || i === orderedCandidates.length - 1) {
           throw err;
         }
       }
     }
     throw lastError || new Error('All models failed');
+  }
+}
+
+function isRawToolCallJsonText(text) {
+  let trimmed = String(text || '').trim();
+  if (!trimmed) return false;
+  const fenced = trimmed.match(/^```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```$/);
+  if (fenced) trimmed = fenced[1].trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const keys = Object.keys(parsed);
+    const hasName = typeof parsed.name === 'string' && parsed.name.trim().length > 0;
+    const hasArgs =
+      (parsed.arguments !== undefined && (typeof parsed.arguments === 'object' || typeof parsed.arguments === 'string')) ||
+      (parsed.parameters !== undefined && (typeof parsed.parameters === 'object' || typeof parsed.parameters === 'string'));
+    const allowedKeys = keys.every((k) => k === 'name' || k === 'arguments' || k === 'parameters' || k === 'id' || k === 'type');
+    return hasName && hasArgs && allowedKeys;
+  } catch {
+    return false;
   }
 }
 
@@ -700,5 +791,6 @@ module.exports = {
   resolveOpencodeCli,
   parseModelRef,
   extractAssistantText,
+  isRawToolCallJsonText,
   DEFAULT_FAILOVER_CHAIN
 };

@@ -70,6 +70,7 @@ declare global {
       openCommandPalette?: (open: boolean) => void;
       openTerminal?: (open: boolean) => void;
       verifyOptimisticMessage?: (text: string) => { pass: boolean; visibleCount: number };
+      verifyDedupeAndQueue?: () => { ok: boolean };
     };
   }
 }
@@ -99,6 +100,19 @@ const DEFAULT_ORCHESTRATION_MODELS = {
   visual: 'opencode/nemotron-3.5-super-vl-free',
   researcher: 'opencode/subq-savant-1.4-free'
 };
+
+function msgSignature(list: SessionMessage[]): string {
+  if (!Array.isArray(list) || list.length === 0) return '0';
+  return list
+    .map((m) => {
+      const parts = Array.isArray(m.content) ? m.content : [];
+      const partSig = parts
+        .map((p) => `${p.type}:${p.text?.length || 0}:${p.state?.status || ''}`)
+        .join(',');
+      return `${m.id}|${m.type}|${m.time?.completed || ''}|${m.error ? 1 : 0}|${partSig}`;
+    })
+    .join(';');
+}
 
 export default function App() {
   const [studioState, setStudioState] = useState<StudioState | null>(null);
@@ -146,6 +160,7 @@ export default function App() {
   const [terminalRunning, setTerminalRunning] = useState(false);
   const [terminalLastExit, setTerminalLastExit] = useState<{ exitCode: number; durationMs: number } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<Array<{ id: string; text: string }>>([]);
   const [gitInfo, setGitInfo] = useState<{ isGit: boolean; branch: string; dirtyCount: number }>({
     isGit: false,
     branch: '',
@@ -160,8 +175,14 @@ export default function App() {
     prevUserCount: number;
   } | null>(null);
   const skipSessionLoadRef = useRef<string | null>(null);
+  const cancelledByUserRef = useRef(false);
+  const lastMsgSigRef = useRef('');
+  const activeSessionIdRef = useRef<string | null>(null);
+  const activeProjectRef = useRef<ProjectItem | null>(null);
+  const shortcutCtxRef = useRef<any>({});
   const rightWidthRef = useRef(rightWidth);
   rightWidthRef.current = rightWidth;
+  activeSessionIdRef.current = activeSessionId;
 
   const notify = useCallback((message: string, kind: 'success' | 'info' | 'error' = 'info') => {
     const id = 'toast-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
@@ -194,6 +215,7 @@ export default function App() {
       null
     );
   }, [studioState]);
+  activeProjectRef.current = activeProject;
 
   const activeAgent = useMemo<CustomAgent>(() => {
     const autoAgent: CustomAgent = {
@@ -341,20 +363,27 @@ export default function App() {
 
       cleanupEvent = window.gravityAPI.onEngineEvent((evt: any) => {
         if (evt.type === 'engine-ready') {
-          refreshEngineData(proj?.path);
-          if (proj?.path) refreshSessions(proj.path);
+          const curPath = activeProjectRef.current?.path || proj?.path;
+          refreshEngineData(curPath);
+          if (curPath) refreshSessions(curPath);
         } else if (evt.type === 'session-messages-updated') {
-          setActiveSessionId((curr) => {
-            if (curr && evt.sessionID === curr) {
-              setMessages(mergeWithOptimistic(curr, evt.messages || []));
-              setPermissions(Array.isArray(evt.permissions) ? evt.permissions : []);
+          const curr = activeSessionIdRef.current;
+          if (curr && evt.sessionID === curr) {
+            const nextMsgs = mergeWithOptimistic(curr, evt.messages || []);
+            const sig = msgSignature(nextMsgs);
+            if (sig !== lastMsgSigRef.current) {
+              lastMsgSigRef.current = sig;
+              setMessages(nextMsgs);
             }
-            return curr;
-          });
+            setPermissions(Array.isArray(evt.permissions) ? evt.permissions : []);
+          }
         } else if (evt.type === 'terminal-output') {
           setTerminalOutput((prev) => (prev + (evt.chunk || '')).slice(-60000));
         } else if (evt.type === 'orchestration-status') {
-          setOrchestration(evt.status || null);
+          const st = evt.status || null;
+          if (!st || !st.sessionID || st.sessionID === activeSessionIdRef.current) {
+            setOrchestration(st);
+          }
         } else if (evt.type === 'verification-result') {
           setVerification(evt.verification || null);
         } else if (evt.type === 'side-agent-updated' && evt.sideAgent) {
@@ -371,6 +400,8 @@ export default function App() {
         } else if (evt.type === 'artifact-created' && evt.artifact) {
           setArtifacts((prev) => [evt.artifact, ...prev.filter((a) => a.id !== evt.artifact.id)]);
         } else if (evt.type === 'failover-notice') {
+          if (evt.isChildSession) return;
+          if (evt.sessionID && evt.sessionID !== activeSessionIdRef.current) return;
           setFailoverBanner(
             `Switched automatically from ${evt.from} to ${evt.toLabel} so you can keep coding.`
           );
@@ -387,6 +418,7 @@ export default function App() {
   // Load messages when active session changes (skip if we just pushed an optimistic turn)
   useEffect(() => {
     if (!activeSessionId) {
+      lastMsgSigRef.current = '0';
       setMessages([]);
       return;
     }
@@ -396,13 +428,18 @@ export default function App() {
     }
     window.gravityAPI
       .getMessages(activeSessionId)
-      .then((msgs: SessionMessage[]) => setMessages(mergeWithOptimistic(activeSessionId, msgs || [])))
+      .then((msgs: SessionMessage[]) => {
+        const merged = mergeWithOptimistic(activeSessionId, msgs || []);
+        lastMsgSigRef.current = msgSignature(merged);
+        setMessages(merged);
+      })
       .catch(() => {});
   }, [activeSessionId, mergeWithOptimistic]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (bound once using ref so typing never tears down/re-attaches listeners)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const ctx = shortcutCtxRef.current;
       const k = e.key.toLowerCase();
       if (e.ctrlKey && e.shiftKey && k === 'p') {
         e.preventDefault();
@@ -412,22 +449,22 @@ export default function App() {
         setTerminalOpen((v) => !v);
       } else if (e.ctrlKey && e.shiftKey && k === 'b') {
         e.preventDefault();
-        updateSettings({ leftSidebarCollapsed: !(studioState?.settings.leftSidebarCollapsed ?? false) });
+        ctx.updateSettings?.({ leftSidebarCollapsed: !(ctx.leftSidebarCollapsed ?? false) });
       } else if (e.ctrlKey && e.key === '/') {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
       } else if (e.key === 'Escape') {
-        if (commandPaletteOpen) setCommandPaletteOpen(false);
-        else if (shortcutsOpen) setShortcutsOpen(false);
-        else if (modelPickerOpen) setModelPickerOpen(false);
-        else if (settingsOpen) setSettingsOpen(false);
-        else if (projectSettingsTarget) setProjectSettingsTarget(null);
+        if (ctx.commandPaletteOpen) setCommandPaletteOpen(false);
+        else if (ctx.shortcutsOpen) setShortcutsOpen(false);
+        else if (ctx.modelPickerOpen) setModelPickerOpen(false);
+        else if (ctx.settingsOpen) setSettingsOpen(false);
+        else if (ctx.projectSettingsTarget) setProjectSettingsTarget(null);
       } else if (e.ctrlKey && !e.shiftKey && k === 'k') {
         e.preventDefault();
         setModelPickerOpen((v) => !v);
       } else if (e.ctrlKey && !e.shiftKey && k === 'n') {
         e.preventDefault();
-        handleNewChat();
+        ctx.handleNewChat?.();
       } else if (e.ctrlKey && !e.shiftKey && k === 'b') {
         e.preventDefault();
         setRightTab((t) => (t === 'browser' ? 'team' : 'browser'));
@@ -435,7 +472,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   // Resizer drag
   useEffect(() => {
@@ -447,7 +484,7 @@ export default function App() {
     const onUp = () => {
       if (resizingRef.current) {
         resizingRef.current = false;
-        updateSettings({ rightPanelWidth: rightWidth });
+        shortcutCtxRef.current.updateSettings?.({ rightPanelWidth: rightWidthRef.current });
       }
     };
     window.addEventListener('mousemove', onMove);
@@ -456,7 +493,7 @@ export default function App() {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  });
+  }, []);
 
   // Visual & Interactive E2E Audit Controls
   useEffect(() => {
@@ -490,10 +527,42 @@ export default function App() {
         skipSessionLoadRef.current = sid;
         setActiveSessionId(sid);
         const afterEmpty = mergeWithOptimistic(sid, []);
+        lastMsgSigRef.current = msgSignature(afterEmpty);
         setMessages(afterEmpty);
         const pass = afterEmpty.some((m) => m.id === optMsg.id && (m.metadata?.displayPrompt || m.text) === text);
         pendingOptimisticRef.current = null;
         return { pass, visibleCount: afterEmpty.length };
+      },
+      verifyDedupeAndQueue: () => {
+        const dupPrompt = 'I want to delete the queue recordings as well, right now it is restricting.';
+        const sid = 'audit-dedupe-' + Date.now();
+        skipSessionLoadRef.current = sid;
+        setActiveSessionId(sid);
+        const sample: SessionMessage[] = [
+          ...Array.from({ length: 5 }, (_, idx) => ({
+            id: `dup-u-${idx}`,
+            type: 'user' as const,
+            text: dupPrompt,
+            metadata: { displayPrompt: dupPrompt }
+          })),
+          {
+            id: 'raw-tool-a1',
+            type: 'assistant' as const,
+            model: { providerID: 'ollama', id: 'qwen2.5-coder:3b' },
+            time: { created: Date.now(), completed: Date.now() },
+            content: [
+              {
+                type: 'text',
+                text: '{"name": "read", "arguments": {"path": "src/voxlocal/storage/database.py"}}'
+              }
+            ]
+          }
+        ];
+        lastMsgSigRef.current = msgSignature(sample);
+        setMessages(sample);
+        setIsBusy(true);
+        setQueuedMessages([{ id: 'q-audit-1', text: 'Now also verify database cleanup' }]);
+        return { ok: true };
       }
     };
   }, [mergeWithOptimistic]);
@@ -514,6 +583,8 @@ export default function App() {
   const handleSelectProject = async (projectId: string) => {
     if (!studioState) return;
     pendingOptimisticRef.current = null;
+    setQueuedMessages([]);
+    setOrchestration(null);
     const proj = studioState.projects.find((p) => p.id === projectId);
     await updateStudioState({ activeProjectId: projectId });
     setActiveNav('chats');
@@ -575,8 +646,10 @@ export default function App() {
     });
     pendingOptimisticRef.current = null;
     skipSessionLoadRef.current = created.id;
+    lastMsgSigRef.current = '0';
     setActiveSessionId(created.id);
     setMessages([]);
+    setQueuedMessages([]);
     setOrchestration(null);
     setVerification(null);
     setPlanApproval(null);
@@ -675,6 +748,7 @@ export default function App() {
     const isGrillTurn = grillNextTurn || /^\/grill\b/i.test(userPrompt);
     const cleanPrompt = userPrompt.replace(/^\/grill\s*/i, '').trim() || userPrompt;
     setGrillNextTurn(false);
+    cancelledByUserRef.current = false;
 
     setDraftText('');
     setFailoverBanner(null);
@@ -688,7 +762,10 @@ export default function App() {
         ? messages.filter((m) => m.type === 'user').length
         : 0;
       const sessionId = await ensureSessionForProject(cleanPrompt);
-      if (!sessionId) return;
+      if (!sessionId) {
+        setDraftText(rawText);
+        return;
+      }
 
       const files = pendingAttachment
         ? [{ uri: pendingAttachment.dataUrl, name: pendingAttachment.label }]
@@ -710,7 +787,11 @@ export default function App() {
         }
       };
       pendingOptimisticRef.current = { sessionID: sessionId, msg: optimisticMsg, prevUserCount };
-      setMessages((prev) => [...prev, optimisticMsg]);
+      setMessages((prev) => {
+        const next = [...prev, optimisticMsg];
+        lastMsgSigRef.current = msgSignature(next);
+        return next;
+      });
 
       const projOverrides = studioState?.settings.projectSettingsById?.[activeProject.id] || {};
       const mode =
@@ -756,7 +837,9 @@ export default function App() {
       });
 
       if (res?.messages) {
-        setMessages(mergeWithOptimistic(sessionId, res.messages));
+        const merged = mergeWithOptimistic(sessionId, res.messages);
+        lastMsgSigRef.current = msgSignature(merged);
+        setMessages(merged);
       }
       if (res?.verification) {
         setVerification(res.verification);
@@ -774,16 +857,75 @@ export default function App() {
     }
   };
 
-  const handleInterrupt = async () => {
+  const stopCurrentRun = async (clearQueue: boolean) => {
+    cancelledByUserRef.current = clearQueue;
+    if (clearQueue) setQueuedMessages([]);
     if (orchestration?.runId) {
       await window.gravityAPI.cancelOrchestration(orchestration.runId).catch(() => {});
     }
     if (activeSessionId) {
       await window.gravityAPI.interruptSession(activeSessionId).catch(() => {});
     }
+    setOrchestration((prev) =>
+      prev
+        ? {
+            ...prev,
+            stage: 'cancelled',
+            focusText: 'Stopped by user',
+            steps: (prev.steps || []).map((s) =>
+              s.status === 'in_progress' ? { ...s, status: 'error' } : s
+            )
+          }
+        : null
+    );
     setPlanApproval(null);
     setIsBusy(false);
   };
+
+  const handleInterrupt = async () => {
+    await stopCurrentRun(true);
+  };
+
+  const handleQueueMessage = (rawText: string) => {
+    const clean = rawText.trim();
+    if (!clean) return;
+    setQueuedMessages((prev) => [
+      ...prev,
+      { id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5), text: clean }
+    ]);
+    setDraftText('');
+    notify('Queued — will send automatically when AI finishes.', 'info');
+  };
+
+  const handleRemoveQueued = (id: string) => {
+    setQueuedMessages((prev) => prev.filter((q) => q.id !== id));
+  };
+
+  const handleEditQueued = (id: string) => {
+    const item = queuedMessages.find((q) => q.id === id);
+    if (!item) return;
+    setQueuedMessages((prev) => prev.filter((q) => q.id !== id));
+    setDraftText(item.text);
+  };
+
+  const handleSendQueuedNow = async (id: string) => {
+    const item = queuedMessages.find((q) => q.id === id);
+    if (!item) return;
+    setQueuedMessages((prev) => prev.filter((q) => q.id !== id));
+    if (isBusy) {
+      await stopCurrentRun(false);
+    }
+    cancelledByUserRef.current = false;
+    handleSend(item.text);
+  };
+
+  useEffect(() => {
+    if (!isBusy && queuedMessages.length > 0 && !cancelledByUserRef.current) {
+      const [next, ...rest] = queuedMessages;
+      setQueuedMessages(rest);
+      handleSend(next.text);
+    }
+  }, [isBusy, queuedMessages]);
 
   const handleRespondPlanApproval = async (approved: boolean, feedback?: string) => {
     if (!planApproval) return;
@@ -1141,6 +1283,16 @@ export default function App() {
 
   const leftCollapsed = studioState?.settings.leftSidebarCollapsed ?? false;
   const rightCollapsed = studioState?.settings.rightPanelCollapsed ?? false;
+  shortcutCtxRef.current = {
+    commandPaletteOpen,
+    shortcutsOpen,
+    modelPickerOpen,
+    settingsOpen,
+    projectSettingsTarget,
+    leftSidebarCollapsed: leftCollapsed,
+    updateSettings,
+    handleNewChat
+  };
 
   return (
     <div className="studio-shell">
@@ -1188,6 +1340,9 @@ export default function App() {
           sessions={sessions}
           activeSessionId={activeSessionId}
           onSelectSession={(id) => {
+            pendingOptimisticRef.current = null;
+            setQueuedMessages([]);
+            setOrchestration(null);
             setActiveSessionId(id);
             setActiveNav('chats');
           }}
@@ -1340,6 +1495,11 @@ export default function App() {
               leftCollapsed={leftCollapsed}
               rightCollapsed={rightCollapsed}
               terminalOpen={terminalOpen}
+              queuedMessages={queuedMessages}
+              onQueueMessage={handleQueueMessage}
+              onRemoveQueued={handleRemoveQueued}
+              onEditQueued={handleEditQueued}
+              onSendQueuedNow={handleSendQueuedNow}
             />
           )}
         </div>
@@ -1468,6 +1628,8 @@ export default function App() {
               {rightTab === 'plan' && (
                 <PlanArtifactsPanel
                   orchestration={orchestration}
+                  isBusy={isBusy}
+                  onClearOrchestration={() => setOrchestration(null)}
                   verification={verification}
                   onRunVerificationNow={handleRunVerificationNow}
                   verifyingNow={verifyingNow}

@@ -11,7 +11,7 @@ const {
   isDestructivePermission,
   selectAutoAgent
 } = require('../electron/orchestrator.cjs');
-const { OpencodeBridge } = require('../electron/opencodeBridge.cjs');
+const { OpencodeBridge, isRawToolCallJsonText } = require('../electron/opencodeBridge.cjs');
 const verifier = require('../electron/verifier.cjs');
 const integrations = require('../electron/integrations.cjs');
 const terminal = require('../electron/terminal.cjs');
@@ -221,6 +221,135 @@ async function main() {
     })
   );
 
+  tests.push(
+    await runCase('T-09', 'Chat Reliability, Failover Deduplication, Cooldown & Cancel Guards', async () => {
+      if (!isRawToolCallJsonText('{"name": "read", "arguments": {"path": "src/voxlocal/storage/database.py"}}')) {
+        throw new Error('Expected raw tool JSON to be detected');
+      }
+      if (!isRawToolCallJsonText('```json\n{"name": "grep", "parameters": {"q": "foo"}}\n```')) {
+        throw new Error('Expected fenced raw tool JSON to be detected');
+      }
+      if (isRawToolCallJsonText('Sure, I updated `database.py` cleanly.')) {
+        throw new Error('Did not expect normal prose to match raw tool JSON');
+      }
+
+      const events = [];
+      const b = new OpencodeBridge({ cwd: appRoot, onEvent: (e) => events.push(e) });
+      const sentAttempts = [];
+      let waitPollCalls = 0;
+
+      b.getMessages = async () => [];
+      b.getPermissions = async () => [];
+      b.interruptSession = async () => ({ ok: true });
+      b.sendPrompt = async ({ model, metadata }) => {
+        sentAttempts.push({ model: `${model.providerID}/${model.id}`, metadata });
+        return { ok: true };
+      };
+      b.waitForTurnCompletion = async (sid, existingIds, timeoutMs, opts = {}) => {
+        waitPollCalls++;
+        if (opts.emitSessionUpdates !== false) {
+          events.push({ type: 'session-messages-updated', sessionID: sid, messages: [] });
+        }
+        const cur = sentAttempts[sentAttempts.length - 1];
+        if (cur.model === 'opencode/deepseek-v4.1-flash-free') {
+          return {
+            messages: [],
+            assistant: {
+              id: 'a-raw',
+              type: 'assistant',
+              content: [{ type: 'text', text: '{"name": "read", "arguments": {"path": "x.py"}}' }]
+            },
+            hasOutput: true,
+            error: null
+          };
+        }
+        return {
+          messages: [],
+          assistant: { id: 'a-ok', type: 'assistant', content: [{ type: 'text', text: 'Done cleanly.' }] },
+          hasOutput: true,
+          error: null
+        };
+      };
+
+      const res1 = await b.sendPromptAndWait({
+        sessionID: 's-parent',
+        text: 'hello',
+        model: 'opencode/deepseek-v4.1-flash-free',
+        autoFailover: true
+      });
+      if (!res1.ok || res1.failedOverFrom !== 'opencode/deepseek-v4.1-flash-free') {
+        throw new Error(`Expected failover from deepseek on raw tool JSON, got ${JSON.stringify(res1)}`);
+      }
+      if (sentAttempts[0].metadata.isFailoverRetry !== false || sentAttempts[1].metadata.isFailoverRetry !== true) {
+        throw new Error('Failover retry metadata tagging incorrect');
+      }
+      if (!b.isModelCoolingDown('opencode/deepseek-v4.1-flash-free')) {
+        throw new Error('Failed model should be placed on cooldown');
+      }
+
+      // Second child turn must skip cooling-down model AND suppress session-messages-updated
+      const updatesBeforeChild = events.filter((e) => e.type === 'session-messages-updated').length;
+      sentAttempts.length = 0;
+      const res2 = await b.sendPromptAndWait({
+        sessionID: 's-child',
+        text: 'research',
+        model: 'opencode/deepseek-v4.1-flash-free',
+        autoFailover: true,
+        isChildSession: true
+      });
+      const updatesAfterChild = events.filter((e) => e.type === 'session-messages-updated').length;
+      if (!res2.ok || sentAttempts.length !== 1 || sentAttempts[0].model === 'opencode/deepseek-v4.1-flash-free') {
+        throw new Error(`Expected cooldown skip on turn 2, attempts=${JSON.stringify(sentAttempts)}`);
+      }
+      if (updatesAfterChild !== updatesBeforeChild) {
+        throw new Error('Child session should not emit parent session-messages-updated events');
+      }
+
+      // Orchestrator cancelRun must interrupt main + child sessions and clear in_progress steps
+      const interrupted = [];
+      const mockBridge = {
+        interruptSession: async (sid) => {
+          interrupted.push(sid);
+        }
+      };
+      const orchEvents = [];
+      const orch = new GravityOrchestrator({
+        bridge: mockBridge,
+        store,
+        onEvent: (e) => orchEvents.push(e)
+      });
+      orch.activeRuns.set('run-cancel-test', {
+        runId: 'run-cancel-test',
+        sessionID: 'parent-sid',
+        cancelled: false,
+        childSessionIDs: new Set(['child-sid-1', 'child-sid-2']),
+        sideAgentIds: new Set(),
+        steps: [
+          { id: 'research', title: 'Research', status: 'in_progress', model: 'm1' },
+          { id: 'build', title: 'Build', status: 'pending', model: 'm2' }
+        ],
+        mode: 'council',
+        effort: 'deep',
+        permissionPreset: 'turbo',
+        activeSkillChips: []
+      });
+      const cancelled = orch.cancelRun('run-cancel-test');
+      const cancelEvt = orchEvents.find((e) => e.type === 'orchestration-status');
+      if (
+        !cancelled ||
+        !interrupted.includes('parent-sid') ||
+        !interrupted.includes('child-sid-1') ||
+        !interrupted.includes('child-sid-2') ||
+        cancelEvt?.status?.stage !== 'cancelled' ||
+        cancelEvt?.status?.steps.some((s) => s.status === 'in_progress')
+      ) {
+        throw new Error(`cancelRun did not cleanly stop run/children: interrupted=${JSON.stringify(interrupted)}`);
+      }
+
+      return `rawToolJson=ok, cooldownSkip=ok, retryTag=ok, childIsolated=ok, cancelStopsChildren=${interrupted.length}`;
+    })
+  );
+
   if (isQuick) {
     tests.push({
       id: 'T-05',
@@ -405,7 +534,10 @@ async function main() {
         if (!e2e.terminalDrawer?.pass) {
           throw new Error(`terminalDrawer failed: ${JSON.stringify(e2e.terminalDrawer)}`);
         }
-        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), cmdPalette=ok, terminalDrawer=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
+        if (!e2e.dedupeAndQueue?.pass) {
+          throw new Error(`dedupeAndQueue failed: ${JSON.stringify(e2e.dedupeAndQueue)}`);
+        }
+        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, cmdPalette=ok, terminalDrawer=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
       })
     );
   }

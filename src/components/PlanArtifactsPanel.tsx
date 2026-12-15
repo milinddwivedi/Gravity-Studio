@@ -20,6 +20,8 @@ import type { ArtifactItem, OrchestrationStatus, VerificationResult } from '../t
 
 interface PlanArtifactsPanelProps {
   orchestration: OrchestrationStatus | null;
+  isBusy?: boolean;
+  onClearOrchestration?: () => void;
   verification: VerificationResult | null;
   onRunVerificationNow: () => void;
   verifyingNow: boolean;
@@ -30,6 +32,8 @@ interface PlanArtifactsPanelProps {
 
 export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
   orchestration,
+  isBusy = true,
+  onClearOrchestration,
   verification,
   onRunVerificationNow,
   verifyingNow,
@@ -64,11 +68,54 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
             <Sparkles size={15} color="var(--md-sys-color-primary)" />
             Live Orchestration Progress
           </div>
-          {steps.length > 0 && (
-            <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--md-sys-color-primary)' }}>
-              {pct}%
-            </span>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {orchestration && (
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  padding: '2px 7px',
+                  borderRadius: 9999,
+                  background:
+                    orchestration.stage === 'done'
+                      ? 'var(--md-sys-color-tertiary-container)'
+                      : orchestration.stage === 'cancelled' || orchestration.stage === 'error'
+                        ? 'var(--md-sys-color-error-container)'
+                        : 'var(--md-sys-color-primary-container)',
+                  color:
+                    orchestration.stage === 'done'
+                      ? 'var(--md-sys-color-on-tertiary-container)'
+                      : orchestration.stage === 'cancelled' || orchestration.stage === 'error'
+                        ? 'var(--md-sys-color-on-error-container)'
+                        : 'var(--md-sys-color-on-primary-container)'
+                }}
+              >
+                {orchestration.stage === 'done'
+                  ? 'Done'
+                  : orchestration.stage === 'cancelled'
+                    ? 'Stopped'
+                    : orchestration.stage === 'error'
+                      ? 'Error'
+                      : isBusy
+                        ? 'Running'
+                        : 'Paused'}
+              </span>
+            )}
+            {steps.length > 0 && (
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--md-sys-color-primary)' }}>
+                {pct}%
+              </span>
+            )}
+            {orchestration && !isBusy && onClearOrchestration && (
+              <button
+                className="m3-chip"
+                style={{ height: 22, fontSize: 10.5, padding: '0 7px' }}
+                onClick={onClearOrchestration}
+              >
+                Clear
+              </button>
+            )}
+          </div>
         </div>
 
         {orchestration ? (
@@ -113,9 +160,14 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
                     {st.status === 'done' ? (
                       <CheckCircle2 size={14} color="var(--md-sys-color-tertiary)" />
-                    ) : st.status === 'in_progress' ? (
+                    ) : st.status === 'in_progress' &&
+                      isBusy &&
+                      orchestration.stage !== 'cancelled' &&
+                      orchestration.stage !== 'error' ? (
                       <Loader2 size={14} className="pulse-dot" color="var(--md-sys-color-primary)" />
-                    ) : st.status === 'error' ? (
+                    ) : st.status === 'error' ||
+                      (st.status === 'in_progress' &&
+                        (orchestration.stage === 'cancelled' || orchestration.stage === 'error')) ? (
                       <XCircle size={14} color="var(--md-sys-color-error)" />
                     ) : (
                       <Circle size={14} color="var(--md-sys-color-outline)" />
