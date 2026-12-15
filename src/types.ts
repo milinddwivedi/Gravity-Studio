@@ -1,6 +1,6 @@
 export type ThemeMode = 'light' | 'dark';
 export type ColorSeed = 'google-blue' | 'emerald' | 'amethyst' | 'terracotta';
-export type NavSection = 'projects' | 'chats' | 'agents' | 'skills' | 'files' | 'parity' | 'settings';
+export type NavSection = 'projects' | 'chats' | 'agents' | 'skills' | 'plugins' | 'files' | 'parity' | 'settings';
 export type RightTab = 'team' | 'plan' | 'notepad' | 'browser' | 'files' | 'customize';
 export type IntelligenceMode = 'fast' | 'orchestrated' | 'council';
 export type EffortLevel = 'quick' | 'standard' | 'deep';
@@ -69,6 +69,37 @@ export interface ProjectBrowserState {
   tabs: BrowserTab[];
 }
 
+export interface ProjectOverrideSettings {
+  defaultMode?: IntelligenceMode | 'inherit';
+  defaultEffort?: EffortLevel | 'inherit';
+  defaultPermissionPreset?: PermissionPreset | 'inherit';
+  defaultAgentId?: string;
+}
+
+export interface PluginIntegrationItem {
+  id: string;
+  name: string;
+  category: 'git' | 'cloud' | 'database' | 'browser' | 'docs' | 'custom';
+  description: string;
+  connected: boolean;
+  accountLabel?: string;
+  mcpEnabled: boolean;
+  mcpServerName?: string;
+  authType: 'gh-cli' | 'token-and-mcp' | 'mcp-only';
+  docsUrl?: string;
+  tokenUrl?: string;
+  tokenPlaceholder?: string;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  gitCommit: string;
+  gitBranch: string;
+  status: 'up-to-date' | 'changes-available' | 'local-only';
+  message: string;
+  checkedAt: number;
+}
+
 export interface StudioSettings {
   themeMode: ThemeMode;
   colorSeed: ColorSeed;
@@ -84,6 +115,9 @@ export interface StudioSettings {
   defaultRightTab: RightTab;
   pinnedSessionIds: string[];
   sessionTitles: Record<string, string>;
+  sessionOrderByProject?: Record<string, string[]>;
+  projectSettingsById?: Record<string, ProjectOverrideSettings>;
+  collapsedProjectIds?: string[];
   browserTabsByProject: Record<string, ProjectBrowserState>;
   voiceLanguage: string;
   voiceReadAloud: boolean;
@@ -161,6 +195,7 @@ export interface SessionMessage {
     displayPrompt?: string;
     agentName?: string;
     agentId?: string;
+    autoRoutedReason?: string;
     attachedNoteTitle?: string;
     attachedBrowserUrl?: string;
     screenshotPreview?: string;
@@ -215,6 +250,7 @@ export interface OrchestrationStatus {
   focusText: string;
   steps: OrchestrationStep[];
   activeSkills: Array<{ slug: string; name: string; autoMatched?: boolean }>;
+  autoRoutedAgent?: { id: string; name: string; reason: string };
 }
 
 export interface VerificationCheck {

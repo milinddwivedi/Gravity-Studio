@@ -58,9 +58,20 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   readFile: (filePath) => ipcRenderer.invoke('files:read', filePath),
   writeFile: (payload) => ipcRenderer.invoke('files:write', payload),
 
-  // Embedded Browser Capture
+  // Embedded Browser Capture & App/Plugins/Project Docs
   captureWebview: (webContentsId) => ipcRenderer.invoke('browser:capture', webContentsId),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
+  openPath: (dirPath) => ipcRenderer.invoke('shell:open-path', dirPath),
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+  checkUpdates: () => ipcRenderer.invoke('app:check-updates'),
+  readProjectDoc: (payload) => ipcRenderer.invoke('project-doc:read', payload),
+  writeProjectDoc: (payload) => ipcRenderer.invoke('project-doc:write', payload),
+  listPlugins: () => ipcRenderer.invoke('plugins:list'),
+  togglePluginMcp: (payload) => ipcRenderer.invoke('plugins:toggle-mcp', payload),
+  connectPluginToken: (payload) => ipcRenderer.invoke('plugins:connect-token', payload),
+  launchGitHubLogin: () => ipcRenderer.invoke('plugins:github-login'),
+  addCustomMcp: (payload) => ipcRenderer.invoke('plugins:add-custom', payload),
+  removeCustomMcp: (name) => ipcRenderer.invoke('plugins:remove-custom', name),
 
   // Cloud API Keys
   connectProviderKey: (payload) => ipcRenderer.invoke('provider:connect-key', payload),

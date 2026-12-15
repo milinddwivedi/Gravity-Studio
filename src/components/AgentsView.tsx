@@ -142,6 +142,82 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
           gap: 12
         }}
       >
+        <div
+          className="m3-card"
+          style={{
+            padding: 16,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+            gap: 12,
+            border:
+              activeAgentId === 'auto'
+                ? '2px solid var(--md-sys-color-primary)'
+                : '1px solid var(--md-sys-color-outline-variant)',
+            background:
+              activeAgentId === 'auto'
+                ? 'var(--md-sys-color-surface-container-low)'
+                : 'var(--md-sys-color-surface-container-lowest)'
+          }}
+        >
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <div
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: 12,
+                  background: 'var(--md-sys-color-primary-container)',
+                  color: 'var(--md-sys-color-on-primary-container)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+              >
+                <Sparkles size={19} />
+              </div>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  padding: '2px 8px',
+                  borderRadius: 9999,
+                  background: 'var(--md-sys-color-tertiary-container)',
+                  color: 'var(--md-sys-color-on-tertiary-container)',
+                  fontWeight: 600
+                }}
+              >
+                Recommended
+              </span>
+            </div>
+            <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 4 }}>Auto (Smart Router)</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-sys-color-on-surface-variant)', lineHeight: 1.45 }}>
+              Just like Antigravity — automatically selects Browser QA, UI Designer, Reviewer, Researcher, or Coder for every prompt.
+            </div>
+          </div>
+
+          <button
+            className={`m3-btn ${activeAgentId === 'auto' ? 'm3-btn-tonal' : 'm3-btn-filled'}`}
+            onClick={() =>
+              onSelectAgent({
+                id: 'auto',
+                name: 'Auto (Smart Router)',
+                tagline: 'Automatically picks the best specialist for each prompt.',
+                icon: 'sparkles',
+                recommendedModel: 'opencode/deepseek-v4.1-flash-free',
+                systemPrompt: ''
+              })
+            }
+          >
+            {activeAgentId === 'auto' ? (
+              <>
+                <Check size={14} /> Active in Chat
+              </>
+            ) : (
+              'Enable Auto Router'
+            )}
+          </button>
+        </div>
+
         {agents.map((ag) => {
           const IconComp = ICON_MAP[ag.icon] || Bot;
           const isActive = ag.id === activeAgentId;

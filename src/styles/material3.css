@@ -1,53 +1,53 @@
 /* Google Material Design 3 Tonal Tokens & Expressive Surface System */
 
 :root {
-  --md-font-sans: 'Google Sans Text', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --md-font-display: 'Google Sans', 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --md-font-sans: 'Inter', 'Google Sans Text', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --md-font-display: 'Inter', 'Google Sans', 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --md-font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
 
   --md-radius-xs: 8px;
   --md-radius-sm: 12px;
   --md-radius-md: 16px;
-  --md-radius-lg: 24px;
-  --md-radius-xl: 28px;
+  --md-radius-lg: 20px;
+  --md-radius-xl: 24px;
   --md-radius-full: 9999px;
 
-  --md-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
-  --md-elevation-2: 0 2px 6px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.05);
-  --md-elevation-3: 0 8px 24px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+  --md-elevation-1: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
+  --md-elevation-2: 0 4px 12px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --md-elevation-3: 0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05);
 
-  /* Default: Light + Google Blue */
+  /* Default: Light + Antigravity Clean Airy Surface System */
   --md-sys-color-primary: #1a73e8;
   --md-sys-color-on-primary: #ffffff;
-  --md-sys-color-primary-container: #d3e3fd;
-  --md-sys-color-on-primary-container: #041e49;
+  --md-sys-color-primary-container: #e8f0fe;
+  --md-sys-color-on-primary-container: #0842a0;
 
-  --md-sys-color-secondary: #5f6368;
+  --md-sys-color-secondary: #5b616e;
   --md-sys-color-on-secondary: #ffffff;
-  --md-sys-color-secondary-container: #c2e7ff;
-  --md-sys-color-on-secondary-container: #001d35;
+  --md-sys-color-secondary-container: #e4edfc;
+  --md-sys-color-on-secondary-container: #0b356e;
 
   --md-sys-color-tertiary: #137333;
-  --md-sys-color-tertiary-container: #c4eed0;
-  --md-sys-color-on-tertiary-container: #072711;
+  --md-sys-color-tertiary-container: #e6f4ea;
+  --md-sys-color-on-tertiary-container: #0d652d;
 
-  --md-sys-color-error: #b3261e;
+  --md-sys-color-error: #c5221f;
   --md-sys-color-on-error: #ffffff;
-  --md-sys-color-error-container: #f9dedc;
-  --md-sys-color-on-error-container: #410e0b;
+  --md-sys-color-error-container: #fce8e6;
+  --md-sys-color-on-error-container: #a50e0e;
 
-  --md-sys-color-surface: #f8f9fa;
-  --md-sys-color-surface-dim: #eceff3;
+  --md-sys-color-surface: #ffffff;
+  --md-sys-color-surface-dim: #f1f3f6;
   --md-sys-color-surface-container-lowest: #ffffff;
-  --md-sys-color-surface-container-low: #f3f6fc;
-  --md-sys-color-surface-container: #edf2fa;
-  --md-sys-color-surface-container-high: #e4eaf5;
-  --md-sys-color-surface-container-highest: #dce3f0;
+  --md-sys-color-surface-container-low: #f7f8fa;
+  --md-sys-color-surface-container: #f1f3f6;
+  --md-sys-color-surface-container-high: #e8ecf1;
+  --md-sys-color-surface-container-highest: #dfe4ec;
 
-  --md-sys-color-on-surface: #1f1f1f;
-  --md-sys-color-on-surface-variant: #444746;
-  --md-sys-color-outline: #747775;
-  --md-sys-color-outline-variant: #d3dbe5;
+  --md-sys-color-on-surface: #181a1f;
+  --md-sys-color-on-surface-variant: #5b616e;
+  --md-sys-color-outline: #8b92a1;
+  --md-sys-color-outline-variant: rgba(15, 23, 42, 0.09);
 }
 
 /* Color Seeds (Light Mode) */
@@ -112,18 +112,18 @@
   --md-sys-color-error-container: #8c1d18;
   --md-sys-color-on-error-container: #f9dedc;
 
-  --md-sys-color-surface: #111318;
+  --md-sys-color-surface: #13151a;
   --md-sys-color-surface-dim: #0d0f13;
-  --md-sys-color-surface-container-lowest: #0e1015;
-  --md-sys-color-surface-container-low: #171a21;
-  --md-sys-color-surface-container: #1d2129;
-  --md-sys-color-surface-container-high: #262b35;
-  --md-sys-color-surface-container-highest: #313744;
+  --md-sys-color-surface-container-lowest: #191c23;
+  --md-sys-color-surface-container-low: #0f1116;
+  --md-sys-color-surface-container: #1b1f27;
+  --md-sys-color-surface-container-high: #232833;
+  --md-sys-color-surface-container-highest: #2c3240;
 
-  --md-sys-color-on-surface: #e3e3e3;
-  --md-sys-color-on-surface-variant: #c4c7c5;
-  --md-sys-color-outline: #8e918f;
-  --md-sys-color-outline-variant: #343a46;
+  --md-sys-color-on-surface: #e6e8ee;
+  --md-sys-color-on-surface-variant: #9ba3b4;
+  --md-sys-color-outline: #6b7280;
+  --md-sys-color-outline-variant: rgba(255, 255, 255, 0.09);
 }
 
 [data-theme='dark'][data-seed='emerald'] {
@@ -169,10 +169,12 @@ body,
   margin: 0;
   padding: 0;
   font-family: var(--md-font-sans);
+  font-size: 13.5px;
   background: var(--md-sys-color-surface);
   color: var(--md-sys-color-on-surface);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 [data-density='compact'] {
@@ -518,4 +520,63 @@ button.m3-card:hover {
 }
 .pulse-dot {
   animation: pulseSoft 1.3s ease-in-out infinite;
+}
+
+/* Antigravity Precision Curves, Hairline Borders & Editorial Surfaces */
+.ag-composer-box {
+  background: var(--md-sys-color-surface-container-lowest);
+  border-radius: 18px;
+  padding: 10px 14px 9px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  box-shadow: var(--md-elevation-2);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+.ag-composer-box:focus-within {
+  border-color: var(--md-sys-color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-sys-color-primary) 13%, transparent), var(--md-elevation-2);
+}
+
+.ag-tree-branch {
+  border-left: 1px solid var(--md-sys-color-outline-variant);
+  margin-left: 13px;
+  padding-left: 9px;
+  margin-top: 2px;
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ag-drop-target {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent) !important;
+}
+
+.ag-popover {
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 14px;
+  box-shadow: var(--md-elevation-3);
+  color: var(--md-sys-color-on-surface);
+}
+
+.ag-tool-card {
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.ag-tool-card:hover {
+  border-color: var(--md-sys-color-outline);
+}
+
+.ag-assistant-turn {
+  width: 100%;
+  padding: 6px 2px 10px;
+}
+
+.ag-row-hover:hover {
+  background: var(--md-sys-color-surface-container) !important;
 }

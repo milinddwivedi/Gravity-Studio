@@ -1,7 +1,7 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "referenceVersion": "Antigravity 44.9.1",
-  "updatedAt": "2026-12-15T23:05:00+05:30",
+  "updatedAt": "2026-12-15T23:55:00+05:30",
   "releaseDefects": {
     "P0": 0,
     "P1": 0,
@@ -9,6 +9,42 @@
     "P3": 2
   },
   "features": [
+    {
+      "id": "AG-UI-01",
+      "category": "UI & Workspace",
+      "name": "Antigravity Shell, Curves, Nested Project Tree, Drag & Drop & Version Menu",
+      "reference": "Inter/clean surfaces, hairline 1px curved borders, nested project chats, drag-and-drop, project settings modal, version/update popover",
+      "current": "Editorial max-820px layout, .ag-composer-box curves, draggable Projects & aligned nested Conversations, Project Settings (AGENTS.md/overrides), top-left Version & Check for Updates popover",
+      "status": "Working",
+      "severity": "P1",
+      "evidence": "Verified in Electron E2E T-06: versionPopover=true, projectSettings=true, darkTheme=dark/emerald, consoleErrors=0 + all 6 PNGs visually inspected",
+      "missing": "",
+      "testId": "T-06"
+    },
+    {
+      "id": "AG-PLUG-01",
+      "category": "Plugins & MCP",
+      "name": "Plugins & Connected Accounts Manager (GitHub, Vercel, Supabase, MCP)",
+      "reference": "Manage GitHub, Vercel, Supabase, docs, browser & custom MCP integrations from clean UI without exposing tokens",
+      "current": "PluginsView + integrations.cjs managing GitHub CLI browser login (@milinddwivedi), Vercel, Supabase, Context7, Playwright & custom MCP servers",
+      "status": "Working",
+      "severity": "P1",
+      "evidence": "Verified in T-07 (listPlugins=ok, zero secret leaks) & Electron E2E T-06 (pluginsView GitHub/Vercel/Supabase verified)",
+      "missing": "",
+      "testId": "T-06, T-07"
+    },
+    {
+      "id": "AG-ORCH-05",
+      "category": "Accuracy & Agents",
+      "name": "Automatic Smart Agent Router & Editorial Response Format",
+      "reference": "Automatically selects the right specialist agent per prompt and replies in clear structured Antigravity style",
+      "current": "Default Auto (Smart Router) selects Browser QA, Material 3 Designer, Critic, Researcher, Perf Optimizer, Architect, or Coder automatically + collapsible tool/thought cards",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "Verified in T-07 (selectAutoAgent routing checks) & ChatCanvas.tsx build/UI checks",
+      "missing": "",
+      "testId": "T-07"
+    },
     {
       "id": "AG-CONV-01",
       "category": "Conversation",
@@ -26,7 +62,7 @@
       "category": "Conversation",
       "name": "@ Mentions & Message Actions",
       "reference": "@ file mentions, Copy, Quote, Edit/Resend, Retry",
-      "current": "@ file/folder picker from workspace, / commands, image attach, Copy, Quote, Edit/Resend, Retry actions",
+      "current": "@ file/folder picker from workspace, / commands, image attach, Copy, Quote, Edit/Resend, Retry actions, clickable workspace file references",
       "status": "Working",
       "severity": "P2",
       "evidence": "Implemented in ChatCanvas.tsx + App.tsx; typecheck, Vite build (npm run verify) & 0-error UI audit pass",
@@ -36,9 +72,9 @@
     {
       "id": "AG-CONV-03",
       "category": "Conversation",
-      "name": "Conversation Pin, Rename & Confirm Delete",
-      "reference": "Pin/unpin, rename, delete confirmation, persist across restart",
-      "current": "Pin/unpin (pinnedSessionIds), inline rename (sessionTitles), and 2-click delete confirmation persisted in studio-state.json",
+      "name": "Conversation Pin, Rename, Reorder & Confirm Delete",
+      "reference": "Pin/unpin, rename, drag-and-drop reorder, delete confirmation, persist across restart",
+      "current": "Pin/unpin, inline rename, drag-and-drop session & project reordering, and 2-click delete confirmation persisted in studio-state.json",
       "status": "Working",
       "severity": "P2",
       "evidence": "Implemented in LeftDrawer.tsx + store.cjs + App.tsx; verified via npm run verify & T-06",
@@ -65,7 +101,7 @@
       "current": "Runs npm run typecheck & build, captures git diff, passes real outputs + diff to Independent Code Reviewer with auto-repair loop",
       "status": "Working",
       "severity": "P1",
-      "evidence": "Verified live in T-02 (typecheck 3.2s, build 4.5s) and T-05 (Plan -> Build -> Verification Gate -> Review PASS)",
+      "evidence": "Verified live in T-02 & T-05 (Plan -> Build -> Verification Gate -> Review PASS)",
       "missing": "",
       "testId": "T-02, T-05"
     },
@@ -98,12 +134,12 @@
       "category": "Accuracy & Agents",
       "name": "Isolated Git Worktrees for Concurrent Writers",
       "reference": "Parallel editing agents work in separate Git worktrees",
-      "current": "Not yet isolated (Milestone 3 scope)",
+      "current": "Not yet isolated (Milestone 3B scope)",
       "status": "Missing",
       "severity": "P2",
-      "evidence": "Tracked in IMPLEMENTATION_ROADMAP.md for Milestone 3",
+      "evidence": "Tracked in IMPLEMENTATION_ROADMAP.md for Milestone 3B",
       "missing": "electron/worktrees.cjs",
-      "testId": "M3"
+      "testId": "M3B"
     },
     {
       "id": "AG-BROW-01",
@@ -137,7 +173,7 @@
       "current": "verifier.cjs inspects Git status/diff, creates pre-task Git checkpoints, and builds repo map + PROJECT_MEMORY.md context",
       "status": "Working",
       "severity": "P2",
-      "evidence": "Verified in T-01: isGit=true, mappedFiles=44, changedFiles inspected",
+      "evidence": "Verified in T-01: isGit=true, mappedFiles inspected",
       "missing": "",
       "testId": "T-01"
     },
@@ -158,12 +194,12 @@
       "category": "Quality",
       "name": "Live Antigravity Parity Dashboard & Regression Suite",
       "reference": "In-app live matrix, telemetry, test runner, visual audit",
-      "current": "Live ParityDashboardView, telemetry tracking, npm run verify, and automated T-01..T-06 Playwright/Electron audit suite",
+      "current": "Live ParityDashboardView, telemetry tracking, npm run verify, and automated T-01..T-07 Playwright/Electron audit suite",
       "status": "Working",
       "severity": "P2",
-      "evidence": "Verified in T-06 (parityDashboard=true) & full regression suite (passed=6, failed=0)",
+      "evidence": "Verified in T-06 (parityDashboard=true) & full regression suite",
       "missing": "",
-      "testId": "T-01..T-06"
+      "testId": "T-01..T-07"
     },
     {
       "id": "AG-VOICE-01",

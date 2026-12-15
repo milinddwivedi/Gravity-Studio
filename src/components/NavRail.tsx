@@ -3,6 +3,7 @@ import {
   Bot,
   FolderGit2,
   MessageSquare,
+  Plug,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -26,6 +27,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; Icon: React.FC<{ size?: 
   { id: 'chats', label: 'Chats', Icon: MessageSquare },
   { id: 'agents', label: 'Agents', Icon: Bot },
   { id: 'skills', label: 'Skills', Icon: Wrench },
+  { id: 'plugins', label: 'Plugins', Icon: Plug },
   { id: 'files', label: 'Files', Icon: Sparkles },
   { id: 'parity', label: 'Parity', Icon: ShieldCheck },
   { id: 'settings', label: 'Accounts', Icon: Settings }

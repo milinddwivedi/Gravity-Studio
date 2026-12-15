@@ -4,6 +4,56 @@ const verifier = require('./verifier.cjs');
 const DESTRUCTIVE_PATTERN =
   /\b(rm\s+-rf|remove-item.*-recurse|rmdir\s+\/s|del\s+\/s|format\s+|git\s+push\s+--force|git\s+reset\s+--hard|drop\s+table|truncate\s+table)\b/i;
 
+const ANTIGRAVITY_STYLE_GUIDE = [
+  `[Antigravity Response Style — Follow Carefully]:`,
+  `- Be warm, supportive, transparent, and easy to understand for a non-technical creator.`,
+  `- Lead with a crisp 1-2 sentence summary of the outcome or answer, then concise bullet points with exact file names in backticks.`,
+  `- Clearly separate what is verified with real tool/command outputs vs. any remaining limits or next steps.`,
+  `- Never fabricate command results or claim completion unless verified.`
+].join('\n');
+
+function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
+  const list = Array.isArray(customAgents) && customAgents.length > 0 ? customAgents : [];
+  const findById = (id) => list.find((a) => a.id === id) || null;
+  const text = String(userPrompt || '').toLowerCase();
+
+  let targetId = 'everyday-coder';
+  let reason = 'General coding & implementation';
+
+  if (opts.hasScreenshot || /\b(browser|playwright|webpage|website|localhost|http:\/\/|https:\/\/|console error|click|tab)\b/i.test(text)) {
+    targetId = 'browser-ui-agent';
+    reason = 'Browser & visual UI task detected';
+  } else if (opts.isSelfEnhance || /\b(gravity studio|enhance this app|self-enhance)\b|\/enhance\b/i.test(text)) {
+    targetId = 'self-enhancer';
+    reason = 'Gravity Studio self-enhancement detected';
+  } else if (/\b(ui|ux|layout|curve|curved|border|font|typography|css|style|theme|material|dark mode|light mode|button|sidebar|design)\b/i.test(text)) {
+    targetId = 'material3-designer';
+    reason = 'UI/UX & visual design task detected';
+  } else if (/\b(review|audit|diff|critic|inspect|vulnerability|security|edge case)\b/i.test(text)) {
+    targetId = 'independent-critic';
+    reason = 'Code review & quality audit detected';
+  } else if (/\b(explain|research|how does|where is|architecture|understand|summarize|explore)\b/i.test(text)) {
+    targetId = 'codebase-researcher';
+    reason = 'Codebase investigation detected';
+  } else if (/\b(slow|performance|optimize|memory|lag|speed|fast|bundle)\b/i.test(text)) {
+    targetId = 'perf-optimizer';
+    reason = 'Performance optimization detected';
+  } else if (/\b(brainstorm|idea|ideas|notepad|options|suggest)\b/i.test(text)) {
+    targetId = 'brainstorm-coach';
+    reason = 'Brainstorming & ideation detected';
+  } else if (/\b(architect|multi-file|migration|pipeline|system|database|vercel|supabase|github|integration)\b/i.test(text)) {
+    targetId = 'system-architect';
+    reason = 'Multi-file engineering plan detected';
+  }
+
+  const picked = findById(targetId) || findById('everyday-coder') || list[0] || {
+    id: targetId,
+    name: 'Everyday Coder',
+    systemPrompt: 'Write clean code, verify changes, and explain clearly.'
+  };
+  return { agent: picked, reason };
+}
+
 function isDestructivePermission(perm) {
   const hay = [
     perm?.title || '',
@@ -193,7 +243,7 @@ class GravityOrchestrator {
         text: prompt,
         model,
         autoFailover,
-        timeoutMs: 180000
+        timeoutMs: 75000
       });
 
       const fullOutput = extractAssistantText(res.assistant) || '(No text output)';
@@ -344,9 +394,22 @@ class GravityOrchestrator {
     this.activeRuns.set(runId, runState);
     this.activePermissionPolicy = permissionPreset;
 
+    const allAgents = this.store.getState().customAgents || [];
+    const isAutoAgent = !agent || agent.id === 'auto';
+    const autoPick = isAutoAgent
+      ? selectAutoAgent(userPrompt, allAgents, {
+          hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
+          isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
+        })
+      : { agent, reason: '' };
+    const resolvedAgent = autoPick.agent;
+    const autoRoutedAgent = isAutoAgent
+      ? { id: resolvedAgent.id, name: resolvedAgent.name, reason: autoPick.reason }
+      : undefined;
+
     const models = {
       planner: orchestrationModels.planner || 'opencode/subq-savant-1.4-free',
-      builder: orchestrationModels.builder || model || 'opencode/deepseek-v4.1-flash-free',
+      builder: orchestrationModels.builder || model || resolvedAgent?.recommendedModel || 'opencode/deepseek-v4.1-flash-free',
       reviewer: orchestrationModels.reviewer || 'opencode/mimo-v2.6-flash-free',
       visual: orchestrationModels.visual || 'opencode/nemotron-3.5-super-vl-free',
       researcher: orchestrationModels.researcher || 'opencode/subq-savant-1.4-free'
@@ -378,7 +441,8 @@ class GravityOrchestrator {
           stage,
           focusText,
           steps,
-          activeSkills: activeSkillChips
+          activeSkills: activeSkillChips,
+          autoRoutedAgent
         }
       });
     };
@@ -396,6 +460,7 @@ class GravityOrchestrator {
           `DO NOT modify any files, DO NOT create files, and DO NOT run build/edit commands yet.`,
           `Write all questions directly as numbered Markdown text in your chat reply. DO NOT call the "question" tool or any interactive prompt tool.`,
           `Instead, ask the user 3 to 5 clear, non-technical multiple-choice questions (with a recommended default for each) to clarify exactly what they want before building.`,
+          ANTIGRAVITY_STYLE_GUIDE,
           skillContext,
           repoContext,
           `\nUser Request:\n${userPrompt}`
@@ -444,12 +509,13 @@ class GravityOrchestrator {
           { id: 'exec', title: 'Generate solution', status: 'in_progress', model: model || models.builder },
           { id: 'verify', title: 'Run verification check', status: 'pending', model: 'verifier' }
         ];
-        emitStatus('building', `Running ${agent?.name || 'Everyday Coder'}...`, steps);
+        emitStatus('building', `Running ${resolvedAgent?.name || 'Everyday Coder'}...`, steps);
 
         const fullText = [
-          `[Active Persona: ${agent?.name || 'Everyday Coder'}]`,
-          agent?.systemPrompt ? `Instructions: ${agent.systemPrompt}` : '',
+          `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
+          resolvedAgent?.systemPrompt ? `Instructions: ${resolvedAgent.systemPrompt}` : '',
           `[Permission Preset: ${permissionPreset}]`,
+          ANTIGRAVITY_STYLE_GUIDE,
           skillContext,
           repoContext,
           `\nUser Request:\n${userPrompt}`
@@ -465,8 +531,9 @@ class GravityOrchestrator {
           autoFailover,
           metadata: {
             displayPrompt: userPrompt,
-            agentId: agent?.id,
-            agentName: agent?.name,
+            agentId: resolvedAgent?.id,
+            agentName: resolvedAgent?.name,
+            autoRoutedReason: autoPick.reason || undefined,
             screenshotPreview,
             activeSkills: activeSkillChips
           }
@@ -679,10 +746,11 @@ class GravityOrchestrator {
       emitStatus('building', `Building with ${models.builder.split('/').pop()}...`, steps);
 
       const builderPrompt = [
-        `[Active Persona: ${agent?.name || 'Everyday Coder'}]`,
-        agent?.systemPrompt ? `Instructions: ${agent.systemPrompt}` : '',
+        `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
+        resolvedAgent?.systemPrompt ? `Instructions: ${resolvedAgent.systemPrompt}` : '',
         `[Permission Preset: ${permissionPreset}]`,
         `Do NOT call the "question" tool; write any questions or output directly in Markdown text.`,
+        ANTIGRAVITY_STYLE_GUIDE,
         skillContext,
         repoContext,
         `\n[Approved Plan to Execute]:\n${planMarkdown}`,
@@ -701,8 +769,9 @@ class GravityOrchestrator {
         autoFailover,
         metadata: {
           displayPrompt: userPrompt,
-          agentId: agent?.id,
-          agentName: agent?.name,
+          agentId: resolvedAgent?.id,
+          agentName: resolvedAgent?.name,
+          autoRoutedReason: autoPick.reason || undefined,
           screenshotPreview,
           activeSkills: activeSkillChips,
           planArtifactId: planArtifact?.id
@@ -890,5 +959,7 @@ class GravityOrchestrator {
 module.exports = {
   GravityOrchestrator,
   parseChecklistFromPlan,
-  isDestructivePermission
+  isDestructivePermission,
+  selectAutoAgent,
+  ANTIGRAVITY_STYLE_GUIDE
 };

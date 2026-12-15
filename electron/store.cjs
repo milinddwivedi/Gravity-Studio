@@ -215,6 +215,9 @@ const DEFAULT_STATE = {
     defaultRightTab: 'team',
     pinnedSessionIds: [],
     sessionTitles: {},
+    sessionOrderByProject: {},
+    projectSettingsById: {},
+    collapsedProjectIds: [],
     browserTabsByProject: {},
     voiceLanguage: 'en-US',
     voiceReadAloud: false,
@@ -800,9 +803,32 @@ class StudioStore {
     return true;
   }
 
+  readProjectDoc(projectDir, filename) {
+    const allowed = new Set(['AGENTS.md', 'PROJECT_MEMORY.md']);
+    if (!projectDir || !allowed.has(filename)) {
+      throw new Error('Only AGENTS.md and PROJECT_MEMORY.md can be accessed here.');
+    }
+    const target = path.join(projectDir, filename);
+    if (!fs.existsSync(target)) return '';
+    return fs.readFileSync(target, 'utf8');
+  }
+
+  writeProjectDoc(projectDir, filename, content) {
+    const allowed = new Set(['AGENTS.md', 'PROJECT_MEMORY.md']);
+    if (!projectDir || !allowed.has(filename)) {
+      throw new Error('Only AGENTS.md and PROJECT_MEMORY.md can be updated here.');
+    }
+    const target = path.join(projectDir, filename);
+    fs.writeFileSync(target, String(content || ''), 'utf8');
+    return true;
+  }
+
   rebuildApp() {
     return new Promise((resolve) => {
-      const child = spawn('npm.cmd', ['run', 'build'], {
+      const isWin = process.platform === 'win32';
+      const bin = isWin ? process.env.ComSpec || 'cmd.exe' : 'npm';
+      const args = isWin ? ['/d', '/s', '/c', 'npm.cmd', 'run', 'build'] : ['run', 'build'];
+      const child = spawn(bin, args, {
         cwd: APP_ROOT,
         windowsHide: true,
         shell: false

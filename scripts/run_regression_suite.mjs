@@ -6,9 +6,14 @@ import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
 const { StudioStore, DEFAULT_AGENTS } = require('../electron/store.cjs');
-const { GravityOrchestrator, isDestructivePermission } = require('../electron/orchestrator.cjs');
+const {
+  GravityOrchestrator,
+  isDestructivePermission,
+  selectAutoAgent
+} = require('../electron/orchestrator.cjs');
 const { OpencodeBridge } = require('../electron/opencodeBridge.cjs');
 const verifier = require('../electron/verifier.cjs');
+const integrations = require('../electron/integrations.cjs');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
@@ -148,6 +153,36 @@ async function main() {
     })
   );
 
+  tests.push(
+    await runCase('T-07', 'Auto Agent Router & Plugins/Integrations Discovery', async () => {
+      const uiPick = selectAutoAgent('fix CSS layout and curved borders in the composer', DEFAULT_AGENTS);
+      if (uiPick.agent.id !== 'material3-designer') {
+        throw new Error(`Expected material3-designer for UI task, got ${uiPick.agent.id}`);
+      }
+      const webPick = selectAutoAgent('open localhost in browser and check console errors', DEFAULT_AGENTS);
+      if (webPick.agent.id !== 'browser-ui-agent') {
+        throw new Error(`Expected browser-ui-agent for browser task, got ${webPick.agent.id}`);
+      }
+      const revPick = selectAutoAgent('review this diff and audit for security bugs', DEFAULT_AGENTS);
+      if (revPick.agent.id !== 'independent-critic') {
+        throw new Error(`Expected independent-critic for review task, got ${revPick.agent.id}`);
+      }
+
+      const plugRes = await integrations.listPlugins();
+      const ids = (plugRes.plugins || []).map((p) => p.id);
+      for (const reqId of ['github', 'vercel', 'supabase', 'context7', 'playwright']) {
+        if (!ids.includes(reqId)) {
+          throw new Error(`Missing integration plugin ${reqId}`);
+        }
+      }
+      const rawJson = JSON.stringify(plugRes);
+      if (/\b(gho_|ghp_|sbp_|sk-or-)\w+/i.test(rawJson)) {
+        throw new Error('Secret token pattern leaked in plugins payload!');
+      }
+      return `autoRouter=ok, plugins=[${ids.join(',')}], gh=${plugRes.githubCli?.summary || 'checked'}`;
+    })
+  );
+
   if (isQuick) {
     tests.push({
       id: 'T-05',
@@ -250,7 +285,7 @@ async function main() {
             orchestrationModels: {
               planner: 'opencode/deepseek-v4.1-flash-free',
               builder: 'opencode/deepseek-v4.1-flash-free',
-              reviewer: 'opencode/mimo-v2.6-flash-free'
+              reviewer: 'opencode/deepseek-v4.1-flash-free'
             }
           });
           if (orchRes.planArtifact?.id) createdArtifacts.push(orchRes.planArtifact.id);
@@ -308,13 +343,22 @@ async function main() {
         if (!e2e.multiTabBrowser?.pass) {
           throw new Error(`multiTabBrowser failed: ${JSON.stringify(e2e.multiTabBrowser)}`);
         }
+        if (!e2e.versionPopover?.pass) {
+          throw new Error(`versionPopover failed: ${JSON.stringify(e2e.versionPopover)}`);
+        }
         if (!e2e.darkTheme?.pass) {
           throw new Error(`darkTheme failed: ${JSON.stringify(e2e.darkTheme)}`);
         }
         if (!e2e.parityDashboard?.pass) {
           throw new Error(`parityDashboard failed: ${JSON.stringify(e2e.parityDashboard)}`);
         }
-        return `consoleErrors=0, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}, fileBlocked=${e2e.multiTabBrowser.fileBlockedWarning}`;
+        if (!e2e.projectSettings?.pass) {
+          throw new Error(`projectSettings failed: ${JSON.stringify(e2e.projectSettings)}`);
+        }
+        if (!e2e.pluginsView?.pass) {
+          throw new Error(`pluginsView failed: ${JSON.stringify(e2e.pluginsView)}`);
+        }
+        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
       })
     );
   }

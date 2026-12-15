@@ -18,6 +18,8 @@ import { NavRail } from './components/NavRail';
 import { NotepadPanel } from './components/NotepadPanel';
 import { ParityDashboardView } from './components/ParityDashboardView';
 import { PlanArtifactsPanel } from './components/PlanArtifactsPanel';
+import { PluginsView } from './components/PluginsView';
+import { ProjectSettingsModal } from './components/ProjectSettingsModal';
 import { ProjectsView } from './components/ProjectsView';
 import { SettingsModal } from './components/SettingsModal';
 import { SideAgentsPanel } from './components/SideAgentsPanel';
@@ -37,7 +39,9 @@ import type {
   PermissionRequest,
   PlanApprovalRequest,
   ProjectBrowserState,
+  ProjectItem,
   ProjectNotesState,
+  ProjectOverrideSettings,
   RightTab,
   SessionMessage,
   SideAgentRecord,
@@ -101,7 +105,9 @@ export default function App() {
   });
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState('opencode/deepseek-v4.1-flash-free');
-  const [activeAgentId, setActiveAgentId] = useState('everyday-coder');
+  const [activeAgentId, setActiveAgentId] = useState('auto');
+  const [appVersion, setAppVersion] = useState('1.1.0');
+  const [projectSettingsTarget, setProjectSettingsTarget] = useState<ProjectItem | null>(null);
   const [sessions, setSessions] = useState<any[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<SessionMessage[]>([]);
@@ -139,6 +145,15 @@ export default function App() {
   }, [studioState]);
 
   const activeAgent = useMemo<CustomAgent>(() => {
+    const autoAgent: CustomAgent = {
+      id: 'auto',
+      name: 'Auto (Smart Router)',
+      tagline: 'Automatically picks the best specialist for each prompt.',
+      icon: 'sparkles',
+      recommendedModel: 'opencode/deepseek-v4.1-flash-free',
+      systemPrompt: ''
+    };
+    if (activeAgentId === 'auto') return autoAgent;
     const fallback: CustomAgent = {
       id: 'everyday-coder',
       name: 'Everyday Coder',
@@ -147,7 +162,7 @@ export default function App() {
       recommendedModel: 'opencode/deepseek-v4.1-flash-free',
       systemPrompt: 'Be clear, helpful, and explain changes in plain English.'
     };
-    if (!studioState) return fallback;
+    if (!studioState) return autoAgent;
     return (
       studioState.customAgents.find((a) => a.id === activeAgentId) ||
       studioState.customAgents[0] ||
@@ -211,6 +226,9 @@ export default function App() {
   useEffect(() => {
     let cleanupEvent: (() => void) | undefined;
     (async () => {
+      window.gravityAPI.getAppInfo?.().then((info: any) => {
+        if (info?.version) setAppVersion(info.version);
+      }).catch(() => {});
       const st: StudioState = await window.gravityAPI.getState();
       setStudioState(st);
       setRightWidth(Math.max(430, st.settings.rightPanelWidth || 450));
@@ -395,11 +413,17 @@ export default function App() {
     return created.id as string;
   };
 
-  const handleNewChat = async () => {
-    if (!activeProject) return;
+  const handleNewChat = async (forProjectId?: string) => {
+    const targetProj =
+      (forProjectId && studioState?.projects.find((p) => p.id === forProjectId)) || activeProject;
+    if (!targetProj) return;
+    if (forProjectId && forProjectId !== activeProject?.id) {
+      await updateStudioState({ activeProjectId: forProjectId });
+      await refreshEngineData(targetProj.path);
+    }
     const created = await window.gravityAPI.createSession({
       title: `Chat · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
-      directory: activeProject.path,
+      directory: targetProj.path,
       model: selectedModelKey
     });
     setActiveSessionId(created.id);
@@ -408,7 +432,68 @@ export default function App() {
     setVerification(null);
     setPlanApproval(null);
     setActiveNav('chats');
-    await refreshSessions(activeProject.path);
+    await refreshSessions(targetProj.path);
+  };
+
+  const handleReorderProjects = async (draggedId: string, targetId: string) => {
+    if (!studioState || draggedId === targetId) return;
+    const list = [...studioState.projects];
+    const fromIdx = list.findIndex((p) => p.id === draggedId);
+    const toIdx = list.findIndex((p) => p.id === targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    await updateStudioState({ projects: list });
+  };
+
+  const handleReorderSessions = async (draggedId: string, targetId: string) => {
+    if (!studioState || !activeProject || draggedId === targetId) return;
+    const existingOrder = studioState.settings.sessionOrderByProject?.[activeProject.id] || [];
+    const curIds = sessions.map((s) => s.id);
+    const merged = [
+      ...existingOrder.filter((id) => curIds.includes(id)),
+      ...curIds.filter((id) => !existingOrder.includes(id))
+    ];
+    const fromIdx = merged.indexOf(draggedId);
+    const toIdx = merged.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const [moved] = merged.splice(fromIdx, 1);
+    merged.splice(toIdx, 0, moved);
+    await updateSettings({
+      sessionOrderByProject: {
+        ...(studioState.settings.sessionOrderByProject || {}),
+        [activeProject.id]: merged
+      }
+    });
+  };
+
+  const handleToggleProjectCollapse = async (projectId: string) => {
+    const cur = studioState?.settings.collapsedProjectIds || [];
+    const next = cur.includes(projectId)
+      ? cur.filter((id) => id !== projectId)
+      : [...cur, projectId];
+    await updateSettings({ collapsedProjectIds: next });
+  };
+
+  const handleSaveProjectSettings = async (
+    projectId: string,
+    nextName: string,
+    nextOverrides: ProjectOverrideSettings
+  ) => {
+    if (!studioState) return;
+    const nextProjects = studioState.projects.map((p) =>
+      p.id === projectId ? { ...p, name: nextName } : p
+    );
+    await updateStudioState({
+      projects: nextProjects,
+      settings: {
+        ...studioState.settings,
+        projectSettingsById: {
+          ...(studioState.settings.projectSettingsById || {}),
+          [projectId]: nextOverrides
+        }
+      }
+    });
   };
 
   const handleDeleteSession = async (sessionId: string) => {
@@ -475,7 +560,26 @@ export default function App() {
         }
       ]);
 
-      const mode = studioState?.settings.intelligenceMode || 'orchestrated';
+      const projOverrides = studioState?.settings.projectSettingsById?.[activeProject.id] || {};
+      const mode =
+        projOverrides.defaultMode && projOverrides.defaultMode !== 'inherit'
+          ? projOverrides.defaultMode
+          : studioState?.settings.intelligenceMode || 'orchestrated';
+      const effort =
+        projOverrides.defaultEffort && projOverrides.defaultEffort !== 'inherit'
+          ? projOverrides.defaultEffort
+          : studioState?.settings.effortLevel || 'standard';
+      const permissionPreset =
+        projOverrides.defaultPermissionPreset && projOverrides.defaultPermissionPreset !== 'inherit'
+          ? projOverrides.defaultPermissionPreset
+          : studioState?.settings.permissionPreset || 'auto';
+      const resolvedAgent =
+        activeAgentId === 'auto' &&
+        projOverrides.defaultAgentId &&
+        projOverrides.defaultAgentId !== 'auto'
+          ? studioState?.customAgents.find((a) => a.id === projOverrides.defaultAgentId) || activeAgent
+          : activeAgent;
+
       if (mode !== 'fast' && !isGrillTurn) {
         setRightTab('plan');
       }
@@ -484,11 +588,11 @@ export default function App() {
         sessionID: sessionId,
         projectDir: activeProject.path,
         userPrompt: effectivePrompt,
-        agent: activeAgent,
+        agent: resolvedAgent,
         model: selectedModelKey,
         mode,
-        effort: studioState?.settings.effortLevel || 'standard',
-        permissionPreset: studioState?.settings.permissionPreset || 'auto',
+        effort,
+        permissionPreset,
         requirePlanApproval: studioState?.settings.requirePlanApproval ?? false,
         grillOnly: isGrillTurn,
         autoSkills: studioState?.settings.autoSkills ?? true,
@@ -807,6 +911,10 @@ export default function App() {
         activeProject={activeProject}
         onSelectProject={handleSelectProject}
         onAddProject={handleAddProject}
+        onReorderProjects={handleReorderProjects}
+        onOpenProjectSettings={(proj) => setProjectSettingsTarget(proj)}
+        collapsedProjectIds={studioState?.settings.collapsedProjectIds || []}
+        onToggleProjectCollapse={handleToggleProjectCollapse}
         sessions={sessions}
         activeSessionId={activeSessionId}
         onSelectSession={(id) => {
@@ -819,7 +927,18 @@ export default function App() {
         onTogglePinSession={handleTogglePinSession}
         sessionTitles={studioState?.settings.sessionTitles || {}}
         onRenameSession={handleRenameSession}
+        sessionOrder={
+          (activeProject && studioState?.settings.sessionOrderByProject?.[activeProject.id]) || []
+        }
+        onReorderSessions={handleReorderSessions}
         onStartSelfEnhance={() => handleStartSelfEnhance()}
+        onNavigate={(nav) => {
+          if (nav === 'settings') setSettingsOpen(true);
+          else setActiveNav(nav);
+        }}
+        appVersion={appVersion}
+        engineVersion={status.engine.version}
+        ollamaReady={status.ollama.ok}
       />
 
       {activeNav === 'projects' ? (
@@ -856,10 +975,16 @@ export default function App() {
             updateSettings({ autoSkills: !(studioState?.settings.autoSkills ?? true) })
           }
         />
+      ) : activeNav === 'plugins' ? (
+        <PluginsView />
       ) : activeNav === 'parity' ? (
         <ParityDashboardView />
       ) : (
         <ChatCanvas
+          onOpenFileInRightPanel={() => {
+            setRightTab('files');
+            setActiveNav('chats');
+          }}
           project={activeProject}
           activeAgent={activeAgent}
           selectedModel={selectedModel}
@@ -1081,6 +1206,21 @@ export default function App() {
           studioState?.settings.orchestrationModels || DEFAULT_ORCHESTRATION_MODELS
         }
         onUpdateOrchestrationModels={(next) => updateSettings({ orchestrationModels: next })}
+      />
+
+      <ProjectSettingsModal
+        open={Boolean(projectSettingsTarget)}
+        project={projectSettingsTarget}
+        currentSettings={
+          (projectSettingsTarget &&
+            studioState?.settings.projectSettingsById?.[projectSettingsTarget.id]) ||
+          {}
+        }
+        agents={studioState?.customAgents || []}
+        onClose={() => setProjectSettingsTarget(null)}
+        onSaveProject={handleSaveProjectSettings}
+        onRemoveProject={handleRemoveProject}
+        canRemove={(studioState?.projects.length || 0) > 1}
       />
     </div>
   );

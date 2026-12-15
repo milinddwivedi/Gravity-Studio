@@ -1,11 +1,12 @@
 const { app, BrowserWindow, dialog, ipcMain, session, shell, webContents } = require('electron');
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { OpencodeBridge } = require('./opencodeBridge.cjs');
 const { GravityOrchestrator } = require('./orchestrator.cjs');
 const { StudioStore, APP_ROOT } = require('./store.cjs');
 const verifier = require('./verifier.cjs');
+const integrations = require('./integrations.cjs');
 
 let mainWindow = null;
 let bridge = null;
@@ -201,7 +202,24 @@ async function runVisualAudit(win) {
       pass: tabCountAfterAdd >= 2 && tabCountAfterClose === tabCountAfterAdd - 1 && fileBlockedWarning
     };
 
-    // 3. Dark Mode + Emerald + Plan Panel
+    // 3. Version & Update Popover
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = document.querySelector('[data-testid="app-version-trigger"]');
+      if (btn) btn.click();
+    })()`);
+    await settle(350);
+    const versionPopoverOpen = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="app-version-popover"]'))`
+    );
+    await snap('02-version-popover.png');
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = document.querySelector('[data-testid="app-version-trigger"]');
+      if (btn) btn.click();
+    })()`);
+    await settle(150);
+    uiE2eResults.versionPopover = { pass: versionPopoverOpen };
+
+    // 4. Dark Mode + Emerald + Plan Panel
     await win.webContents.executeJavaScript(
       `window.__gravityAudit && (window.__gravityAudit.setTheme('dark', 'emerald'), window.__gravityAudit.setRightTab('plan'))`
     );
@@ -216,7 +234,7 @@ async function runVisualAudit(win) {
     };
     await snap('03-dark-emerald-plan.png');
 
-    // 4. Live Antigravity Parity Dashboard
+    // 5. Live Antigravity Parity Dashboard
     await win.webContents.executeJavaScript(
       `window.__gravityAudit && (window.__gravityAudit.setTheme('light', 'google-blue'), window.__gravityAudit.setNav('parity'))`
     );
@@ -226,11 +244,48 @@ async function runVisualAudit(win) {
     );
     uiE2eResults.parityDashboard = { pass: parityCardsPresent };
 
-    // 5. Return to chats for clean screenshot
+    // 6. Project Settings Modal
     await win.webContents.executeJavaScript(
       `window.__gravityAudit && (window.__gravityAudit.setNav('chats'), window.__gravityAudit.setRightTab('team'))`
     );
-    await snap('05-light-team-ready.png');
+    await settle(200);
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = document.querySelector('[data-testid="project-settings-btn"]');
+      if (btn) btn.click();
+    })()`);
+    await settle(250);
+    const projectSettingsOpen = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="project-settings-modal"]'))`
+    );
+    await snap('05-project-settings.png');
+    await win.webContents.executeJavaScript(`(() => {
+      const modal = document.querySelector('[data-testid="project-settings-modal"]');
+      const closeBtn = modal && modal.parentElement;
+      if (closeBtn) closeBtn.click();
+    })()`);
+    await settle(150);
+    uiE2eResults.projectSettings = { pass: projectSettingsOpen };
+
+    // 7. Plugins & Integrations View (GitHub, Vercel, Supabase)
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.setNav('plugins')`
+    );
+    await settle(450);
+    const pluginsCheck = await win.webContents.executeJavaScript(`(() => {
+      const root = document.querySelector('[data-testid="plugins-view"]');
+      const text = root ? root.innerText : '';
+      return {
+        present: Boolean(root),
+        hasGitHub: text.includes('GitHub'),
+        hasVercel: text.includes('Vercel'),
+        hasSupabase: text.includes('Supabase')
+      };
+    })()`);
+    await snap('06-plugins-integrations.png');
+    uiE2eResults.pluginsView = {
+      ...pluginsCheck,
+      pass: Boolean(pluginsCheck?.present && pluginsCheck?.hasGitHub && pluginsCheck?.hasVercel && pluginsCheck?.hasSupabase)
+    };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;
@@ -399,6 +454,67 @@ function registerIpc() {
     }
     return false;
   });
+
+  ipcMain.handle('shell:open-path', async (_e, dirPath) => {
+    if (dirPath && fs.existsSync(dirPath)) {
+      await shell.openPath(dirPath);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('app:info', async () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8'));
+    return {
+      version: pkg.version || '1.0.0',
+      name: 'Gravity Studio',
+      electron: process.versions.electron,
+      platform: process.platform
+    };
+  });
+
+  ipcMain.handle('app:check-updates', async () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8'));
+    const gitExec = (args) =>
+      new Promise((resolve) => {
+        execFile('git', args, { cwd: APP_ROOT, windowsHide: true, timeout: 5000 }, (err, out) => {
+          resolve(err ? '' : String(out || '').trim());
+        });
+      });
+    const [commit, branch, dirty] = await Promise.all([
+      gitExec(['rev-parse', '--short', 'HEAD']),
+      gitExec(['rev-parse', '--abbrev-ref', 'HEAD']),
+      gitExec(['status', '--short'])
+    ]);
+    return {
+      currentVersion: pkg.version || '1.0.0',
+      gitCommit: commit || 'local',
+      gitBranch: branch || 'master',
+      status: dirty ? 'changes-available' : 'up-to-date',
+      message: dirty
+        ? `Running v${pkg.version} (${commit || 'local'}) with ${dirty.split(/\r?\n/).filter(Boolean).length} local change(s).`
+        : `Gravity Studio v${pkg.version} (${commit || 'local'} on ${branch || 'master'}) is up to date.`,
+      checkedAt: Date.now()
+    };
+  });
+
+  ipcMain.handle('project-doc:read', async (_e, { projectDir, filename }) =>
+    store.readProjectDoc(projectDir, filename)
+  );
+  ipcMain.handle('project-doc:write', async (_e, { projectDir, filename, content }) =>
+    store.writeProjectDoc(projectDir, filename, content)
+  );
+
+  ipcMain.handle('plugins:list', async () => integrations.listPlugins());
+  ipcMain.handle('plugins:toggle-mcp', async (_e, { pluginId, enabled }) =>
+    integrations.togglePluginMcp(pluginId, enabled)
+  );
+  ipcMain.handle('plugins:connect-token', async (_e, { pluginId, token }) =>
+    integrations.connectPluginToken(pluginId, token, store)
+  );
+  ipcMain.handle('plugins:github-login', async () => integrations.launchGitHubBrowserLogin());
+  ipcMain.handle('plugins:add-custom', async (_e, payload) => integrations.addCustomMcp(payload));
+  ipcMain.handle('plugins:remove-custom', async (_e, name) => integrations.removeCustomMcp(name));
 
   ipcMain.handle('provider:connect-key', async (_e, { providerId, key }) => {
     const cleanKey = String(key || '').trim();

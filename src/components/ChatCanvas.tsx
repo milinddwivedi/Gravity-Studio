@@ -109,6 +109,7 @@ interface ChatCanvasProps {
   onChangeVoiceLanguage: (lang: string) => void;
   voiceReadAloud: boolean;
   onToggleVoiceReadAloud: () => void;
+  onOpenFileInRightPanel?: (relPath: string) => void;
 }
 
 const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
@@ -203,7 +204,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   voiceLanguage,
   onChangeVoiceLanguage,
   voiceReadAloud,
-  onToggleVoiceReadAloud
+  onToggleVoiceReadAloud,
+  onOpenFileInRightPanel
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -216,6 +218,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const [mentionQuery, setMentionQuery] = useState('');
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [expandedReason, setExpandedReason] = useState<Record<string, boolean>>({});
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [hoveredMsgId, setHoveredMsgId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [planFeedback, setPlanFeedback] = useState('');
@@ -444,12 +447,12 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
   return (
     <main className="center-stage">
-      {/* Expressive M3 Header */}
+      {/* Antigravity Sleek Top Toolbar */}
       <header
         style={{
-          minHeight: 58,
+          minHeight: 54,
           flexShrink: 0,
-          padding: '8px 14px',
+          padding: '8px 16px',
           borderBottom: '1px solid var(--md-sys-color-outline-variant)',
           background: 'var(--md-sys-color-surface-container-lowest)',
           display: 'flex',
@@ -467,7 +470,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               alignItems: 'center',
               gap: 2,
               background: 'var(--md-sys-color-surface-container)',
-              padding: 3,
+              border: '1px solid var(--md-sys-color-outline-variant)',
+              padding: 2,
               borderRadius: 9999
             }}
           >
@@ -536,12 +540,22 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
           <button
             className="m3-chip"
-            style={{ height: 30 }}
+            style={{ height: 30, borderRadius: 9999 }}
             onClick={onOpenAgents}
-            title="Switch AI Persona / Agent"
+            title={
+              activeAgent.id === 'auto'
+                ? 'Auto Router automatically selects the best specialist for each prompt (Click to change)'
+                : `Active Agent: ${activeAgent.name} (Click to switch or enable Auto)`
+            }
           >
             <Bot size={13} color="var(--md-sys-color-primary)" />
-            <span>{activeAgent.name}</span>
+            <span>
+              {activeAgent.id === 'auto'
+                ? orchestration?.autoRoutedAgent && isBusy
+                  ? `Auto → ${orchestration.autoRoutedAgent.name}`
+                  : 'Auto (Smart)'
+                : activeAgent.name}
+            </span>
           </button>
 
           <button
@@ -667,18 +681,26 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         </div>
       )}
 
-      {/* Messages Area */}
+      {/* Messages Area (Editorial Antigravity Reading Column) */}
       <div
         ref={scrollRef}
         style={{
           flex: 1,
           overflowY: 'auto',
-          padding: '20px 24px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 14
+          padding: '22px 24px'
         }}
       >
+        <div
+          style={{
+            maxWidth: 820,
+            width: '100%',
+            minHeight: '100%',
+            margin: '0 auto',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 18
+          }}
+        >
         {visibleMessages.length === 0 ? (
           <div style={{ margin: 'auto', maxWidth: 650, textAlign: 'center', padding: '24px 16px' }}>
             <div
@@ -790,15 +812,16 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   key={msg.id}
                   onMouseEnter={() => setHoveredMsgId(msg.id)}
                   onMouseLeave={() => setHoveredMsgId(null)}
-                  style={{ alignSelf: 'flex-end', maxWidth: '78%', position: 'relative' }}
+                  style={{ alignSelf: 'flex-end', maxWidth: '76%', position: 'relative' }}
                 >
                   <div
                     style={{
                       background: 'var(--md-sys-color-primary-container)',
                       color: 'var(--md-sys-color-on-primary-container)',
-                      padding: '11px 16px',
-                      borderRadius: '20px 20px 6px 20px',
-                      fontSize: 14,
+                      border: '1px solid var(--md-sys-color-outline-variant)',
+                      padding: '10px 15px',
+                      borderRadius: '18px 18px 6px 18px',
+                      fontSize: 13.5,
                       lineHeight: 1.55,
                       boxShadow: 'var(--md-elevation-1)'
                     }}
@@ -875,123 +898,209 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 key={msg.id}
                 onMouseEnter={() => setHoveredMsgId(msg.id)}
                 onMouseLeave={() => setHoveredMsgId(null)}
-                style={{ alignSelf: 'flex-start', maxWidth: '88%' }}
+                className="ag-assistant-turn"
               >
                 <div
-                  className="m3-card"
                   style={{
-                    padding: '14px 18px',
-                    borderRadius: '20px 20px 20px 6px'
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginBottom: 8,
+                    fontSize: 11.5,
+                    color: 'var(--md-sys-color-on-surface-variant)',
+                    flexWrap: 'wrap'
                   }}
                 >
                   <div
                     style={{
-                      display: 'flex',
+                      width: 22,
+                      height: 22,
+                      borderRadius: 7,
+                      background: 'var(--md-sys-color-primary-container)',
+                      color: 'var(--md-sys-color-on-primary-container)',
+                      display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 8,
-                      marginBottom: 8,
-                      fontSize: 11.5,
-                      color: 'var(--md-sys-color-on-surface-variant)'
+                      justifyContent: 'center'
                     }}
                   >
-                    <Sparkles size={13} color="var(--md-sys-color-primary)" />
-                    <span style={{ fontWeight: 600 }}>
-                      {msg.model ? `${msg.model.providerID}/${msg.model.id}` : 'Gravity AI'}
-                    </span>
-                    {!msg.time?.completed && <span className="pulse-dot">· Working...</span>}
+                    <Sparkles size={12} />
                   </div>
-
-                  {reasonParts.length > 0 && (
-                    <div style={{ marginBottom: 10 }}>
-                      <button
-                        className="m3-chip"
-                        style={{ height: 26, fontSize: 11 }}
-                        onClick={() =>
-                          setExpandedReason((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
-                        }
-                      >
-                        {isThinkingExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        Thought Process
-                      </button>
-                      {isThinkingExpanded && (
-                        <div
-                          style={{
-                            marginTop: 6,
-                            padding: '8px 12px',
-                            borderRadius: 10,
-                            background: 'var(--md-sys-color-surface-container)',
-                            fontSize: 12,
-                            whiteSpace: 'pre-wrap',
-                            color: 'var(--md-sys-color-on-surface-variant)'
-                          }}
-                        >
-                          {reasonParts.map((r) => r.text).join('\n')}
-                        </div>
-                      )}
-                    </div>
+                  <span style={{ fontWeight: 600, color: 'var(--md-sys-color-on-surface)' }}>
+                    {msg.metadata?.agentName || 'Gravity AI'}
+                  </span>
+                  {msg.metadata?.autoRoutedReason && (
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        padding: '1px 7px',
+                        borderRadius: 9999,
+                        background: 'var(--md-sys-color-surface-container)',
+                        border: '1px solid var(--md-sys-color-outline-variant)'
+                      }}
+                    >
+                      Auto · {msg.metadata.autoRoutedReason}
+                    </span>
                   )}
-
-                  {toolParts.length > 0 && (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-                      {toolParts.map((t, idx) => (
-                        <span
-                          key={t.id || idx}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 5,
-                            padding: '3px 9px',
-                            borderRadius: 9999,
-                            fontSize: 11,
-                            background: 'var(--md-sys-color-surface-container)',
-                            color: 'var(--md-sys-color-on-surface-variant)',
-                            border: '1px solid var(--md-sys-color-outline-variant)'
-                          }}
-                        >
-                          <Wrench size={11} />
-                          {t.name || 'tool'} {t.state?.status ? `(${t.state.status})` : ''}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {combinedText ? (
-                    <div className="md-prose">
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          pre: ({ children }) => <CodeBlock>{children}</CodeBlock>
-                        }}
-                      >
-                        {combinedText}
-                      </ReactMarkdown>
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                      {msg.error ? `Error: ${JSON.stringify(msg.error)}` : 'Working on your request...'}
-                    </div>
-                  )}
+                  <span style={{ opacity: 0.8 }}>
+                    {msg.model ? `${msg.model.providerID}/${msg.model.id}` : ''}
+                  </span>
+                  {!msg.time?.completed && <span className="pulse-dot">· Working...</span>}
                 </div>
 
-                {isHovered && combinedText && (
-                  <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                {reasonParts.length > 0 && (
+                  <div style={{ marginBottom: 10 }}>
                     <button
                       className="m3-chip"
-                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      style={{ height: 25, fontSize: 11, borderRadius: 9999 }}
+                      onClick={() =>
+                        setExpandedReason((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                      }
+                    >
+                      {isThinkingExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      Thought process
+                    </button>
+                    {isThinkingExpanded && (
+                      <div
+                        style={{
+                          marginTop: 6,
+                          padding: '8px 12px',
+                          borderLeft: '2px solid var(--md-sys-color-outline-variant)',
+                          marginLeft: 6,
+                          fontSize: 12,
+                          whiteSpace: 'pre-wrap',
+                          color: 'var(--md-sys-color-on-surface-variant)'
+                        }}
+                      >
+                        {reasonParts.map((r) => r.text).join('\n')}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {toolParts.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 10 }}>
+                    {toolParts.map((t, idx) => {
+                      const toolKey = `${msg.id}-${t.id || idx}`;
+                      const isToolOpen = Boolean(expandedTools[toolKey]);
+                      const targetPath = t.state?.input?.path || t.state?.input?.filePath || t.state?.input?.pattern;
+                      const label = targetPath
+                        ? `${t.name || 'tool'}: ${String(targetPath).split(/[\\/]/).slice(-2).join('/')}`
+                        : t.name || 'tool';
+                      return (
+                        <div key={toolKey} className="ag-tool-card">
+                          <button
+                            onClick={() =>
+                              setExpandedTools((prev) => ({ ...prev, [toolKey]: !prev[toolKey] }))
+                            }
+                            style={{
+                              width: '100%',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              padding: '5px 10px',
+                              border: 'none',
+                              background: 'transparent',
+                              cursor: 'pointer',
+                              fontSize: 11.5,
+                              color: 'var(--md-sys-color-on-surface-variant)',
+                              textAlign: 'left'
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <Wrench size={11} color="var(--md-sys-color-primary)" />
+                              <span style={{ fontWeight: 500, color: 'var(--md-sys-color-on-surface)' }}>
+                                {label}
+                              </span>
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <span>{t.state?.status || 'done'}</span>
+                              {isToolOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                            </span>
+                          </button>
+                          {isToolOpen && (
+                            <div
+                              style={{
+                                padding: '6px 10px',
+                                borderTop: '1px solid var(--md-sys-color-outline-variant)',
+                                fontFamily: 'var(--md-font-mono)',
+                                fontSize: 11,
+                                whiteSpace: 'pre-wrap',
+                                maxHeight: 160,
+                                overflowY: 'auto',
+                                color: 'var(--md-sys-color-on-surface-variant)'
+                              }}
+                            >
+                              {JSON.stringify(t.state?.input || t.state || {}, null, 2)}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {combinedText ? (
+                  <div className="md-prose">
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      components={{
+                        pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+                        code: ({ children, className }) => {
+                          const raw = String(children || '').trim();
+                          const looksLikeFile =
+                            !className &&
+                            onOpenFileInRightPanel &&
+                            /\.(tsx?|jsx?|cjs|mjs|css|json|md)$/i.test(raw) &&
+                            !raw.includes(' ');
+                          if (looksLikeFile) {
+                            return (
+                              <code
+                                onClick={() => onOpenFileInRightPanel(raw)}
+                                style={{
+                                  cursor: 'pointer',
+                                  color: 'var(--md-sys-color-primary)',
+                                  textDecoration: 'underline',
+                                  textDecorationStyle: 'dotted'
+                                }}
+                                title={`Open ${raw} in Files panel`}
+                              >
+                                {children}
+                              </code>
+                            );
+                          }
+                          return <code className={className}>{children}</code>;
+                        }
+                      }}
+                    >
+                      {combinedText}
+                    </ReactMarkdown>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                    {msg.error ? `Error: ${JSON.stringify(msg.error)}` : 'Working on your request...'}
+                  </div>
+                )}
+
+                {isHovered && combinedText && (
+                  <div style={{ display: 'flex', gap: 4, marginTop: 8 }}>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
                       onClick={() => copyMessageText(msg.id, combinedText)}
                     >
                       <Copy size={11} /> {copiedMsgId === msg.id ? 'Copied' : 'Copy'}
                     </button>
                     <button
                       className="m3-chip"
-                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
                       onClick={() => quoteMessageText(combinedText)}
                     >
                       <Quote size={11} /> Quote
                     </button>
                     <button
                       className="m3-chip"
-                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      style={{ height: 24, fontSize: 11, padding: '0 8px', borderRadius: 9999 }}
                       onClick={() => {
                         const lastUser = [...visibleMessages].reverse().find((m) => m.type === 'user');
                         if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '');
@@ -1154,10 +1263,12 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             </div>
           </div>
         ))}
+        </div>
       </div>
 
-      {/* Expressive Material 3 Dynamic Composer */}
-      <div style={{ padding: '8px 20px 14px', flexShrink: 0, position: 'relative' }}>
+      {/* Exact Antigravity Curved Dynamic Composer */}
+      <div style={{ padding: '6px 20px 14px', flexShrink: 0, position: 'relative' }}>
+        <div style={{ maxWidth: 820, width: '100%', margin: '0 auto', position: 'relative' }}>
         {/* @ File Mention Menu */}
         {mentionMenuOpen && matchingFiles.length > 0 && (
           <div
@@ -1311,15 +1422,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </div>
         )}
 
-        <div
-          style={{
-            background: 'var(--md-sys-color-surface-container-high)',
-            borderRadius: 24,
-            padding: '10px 14px',
-            border: '1px solid var(--md-sys-color-outline-variant)',
-            boxShadow: 'var(--md-elevation-1)'
-          }}
-        >
+        <div className="ag-composer-box">
           {(pendingAttachment || attachedSkillIds.length > 0) && (
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               {pendingAttachment && (
@@ -1589,6 +1692,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               )}
             </div>
           </div>
+        </div>
         </div>
       </div>
     </main>
