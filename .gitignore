@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.audit/
+.spiral-backups/
+.gravity-artifacts/
+data/studio-state.json
+data/side-agents.json
+data/telemetry.json
+data/test-results.json

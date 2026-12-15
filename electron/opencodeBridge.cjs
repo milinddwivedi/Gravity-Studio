@@ -1,0 +1,635 @@
+const { execFile, spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+
+const DEFAULT_FAILOVER_CHAIN = [
+  { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
+  { providerID: 'opencode', id: 'mimo-v2.6-flash-free', label: 'MiMo V2.6 Flash Free' },
+  { providerID: 'opencode', id: 'subq-savant-1.4-free', label: 'SubQ Savant 1.4 Free' },
+  { providerID: 'opencode', id: 'nemotron-3.5-lightning-free', label: 'Nemotron 3.5 Lightning Free' },
+  { providerID: 'ollama', id: 'qwen2.5-coder:3b', label: 'Offline Coding - Qwen 2.5 Coder 3B' }
+];
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function resolveOpencodeCli() {
+  const desktopBundled = path.join(
+    process.env.LOCALAPPDATA || '',
+    'Programs',
+    'ai.opencode.desktop',
+    'resources',
+    'opencode-cli.exe'
+  );
+  if (fs.existsSync(desktopBundled)) return desktopBundled;
+
+  const npmBin = path.join(
+    process.env.APPDATA || '',
+    'npm',
+    'node_modules',
+    '@opencode',
+    'cli',
+    'bin',
+    'opencode.exe'
+  );
+  if (fs.existsSync(npmBin)) return npmBin;
+
+  return 'opencode';
+}
+
+function parseModelRef(modelStr) {
+  if (!modelStr) return { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' };
+  if (typeof modelStr === 'object' && modelStr.providerID && modelStr.id) {
+    return { providerID: modelStr.providerID, id: modelStr.id };
+  }
+  const idx = String(modelStr).indexOf('/');
+  if (idx === -1) return { providerID: 'opencode', id: String(modelStr) };
+  return {
+    providerID: String(modelStr).slice(0, idx),
+    id: String(modelStr).slice(idx + 1)
+  };
+}
+
+class OpencodeBridge {
+  constructor(options = {}) {
+    this.cwd = options.cwd || process.cwd();
+    this.onEvent = typeof options.onEvent === 'function' ? options.onEvent : () => {};
+    this.port = null;
+    this.password = null;
+    this.proc = null;
+    this.baseUrl = null;
+    this.authHeader = null;
+    this.sseAbort = null;
+    this.logs = [];
+    this.started = false;
+  }
+
+  async start() {
+    if (this.started && this.proc && !this.proc.killed) {
+      return this.getStatus();
+    }
+    this.port = await findFreePort();
+    this.password = crypto.randomBytes(16).toString('hex');
+    this.baseUrl = `http://127.0.0.1:${this.port}`;
+    this.authHeader = 'Basic ' + Buffer.from(`opencode:${this.password}`).toString('base64');
+
+    const cliPath = resolveOpencodeCli();
+    const env = {
+      ...process.env,
+      OPENCODE_PASSWORD: this.password,
+      OLLAMA_MODELS: process.env.OLLAMA_MODELS || 'M:\\OllamaModels',
+      OLLAMA_CONTEXT_LENGTH: process.env.OLLAMA_CONTEXT_LENGTH || '8192'
+    };
+
+    this.proc = spawn(cliPath, ['serve', '--port', String(this.port)], {
+      cwd: this.cwd,
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    const recordLog = (chunk) => {
+      const text = chunk.toString('utf8');
+      this.logs.push(text);
+      if (this.logs.length > 80) this.logs.shift();
+    };
+    this.proc.stdout.on('data', recordLog);
+    this.proc.stderr.on('data', recordLog);
+    this.proc.on('exit', (code) => {
+      this.started = false;
+      this.onEvent({ type: 'engine-exit', code });
+    });
+
+    // Wait up to 20s for /api/info to respond
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      try {
+        const info = await this.request('GET', '/api/info');
+        if (info && info.version) {
+          this.started = true;
+          this.startEventStream();
+          return { ok: true, version: info.version, port: this.port, cliPath };
+        }
+      } catch {
+        // retry
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+
+    throw new Error(`OpenCode server failed to start within 20s. Logs: ${this.logs.join('')}`);
+  }
+
+  stop() {
+    if (this.sseAbort) {
+      try {
+        this.sseAbort.abort();
+      } catch {}
+      this.sseAbort = null;
+    }
+    if (this.proc && !this.proc.killed) {
+      try {
+        this.proc.kill('SIGTERM');
+      } catch {}
+      if (process.platform === 'win32' && this.proc.pid) {
+        try {
+          spawn('taskkill', ['/PID', String(this.proc.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore'
+          });
+        } catch {}
+      }
+    }
+    this.proc = null;
+    this.started = false;
+  }
+
+  async request(method, apiPath, body = null, timeoutMs = 30000) {
+    if (!this.baseUrl) throw new Error('OpenCode server not initialized');
+    const url = `${this.baseUrl}${apiPath}`;
+    const headers = {
+      Authorization: this.authHeader,
+      Accept: 'application/json'
+    };
+    const init = {
+      method,
+      headers,
+      signal: AbortSignal.timeout(timeoutMs)
+    };
+    if (body !== null && body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    const res = await fetch(url, init);
+    const raw = await res.text();
+    let parsed = null;
+    if (raw) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = raw;
+      }
+    }
+    if (!res.ok) {
+      const detail = typeof parsed === 'object' && parsed ? JSON.stringify(parsed) : raw;
+      const err = new Error(`HTTP ${res.status} on ${method} ${apiPath}: ${detail}`);
+      err.status = res.status;
+      throw err;
+    }
+    return parsed;
+  }
+
+  startEventStream() {
+    if (!this.baseUrl) return;
+    if (this.sseAbort) {
+      try {
+        this.sseAbort.abort();
+      } catch {}
+    }
+    const controller = new AbortController();
+    this.sseAbort = controller;
+
+    (async () => {
+      while (!controller.signal.aborted && this.started) {
+        try {
+          const res = await fetch(`${this.baseUrl}/api/event`, {
+            headers: {
+              Authorization: this.authHeader,
+              Accept: 'text/event-stream'
+            },
+            signal: controller.signal
+          });
+          if (!res.ok || !res.body) {
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (!controller.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const chunks = buffer.split(/\r?\n\r?\n/);
+            buffer = chunks.pop() || '';
+            for (const chunk of chunks) {
+              const dataLines = chunk
+                .split(/\r?\n/)
+                .filter((l) => l.startsWith('data:'))
+                .map((l) => l.slice(5).trim());
+              if (dataLines.length === 0) continue;
+              const payload = dataLines.join('\n');
+              try {
+                const evt = JSON.parse(payload);
+                this.onEvent({ type: 'opencode-event', event: evt });
+              } catch {
+                // ignore keepalive comments
+              }
+            }
+          }
+        } catch (err) {
+          if (controller.signal.aborted) break;
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+    })();
+  }
+
+  async getStatus() {
+    let engine = { ok: false };
+    try {
+      const info = await this.request('GET', '/api/info', null, 3000);
+      engine = { ok: true, version: info.version, port: this.port };
+    } catch (e) {
+      engine = { ok: false, error: e.message };
+    }
+
+    let ollama = { ok: false, models: [] };
+    try {
+      const res = await fetch('http://127.0.0.1:11434/api/tags', {
+        signal: AbortSignal.timeout(2500)
+      });
+      if (res.ok) {
+        const json = await res.json();
+        ollama = {
+          ok: true,
+          models: (json.models || []).map((m) => m.name)
+        };
+      }
+    } catch (e) {
+      ollama = { ok: false, models: [], error: e.message };
+    }
+
+    let mcp = [];
+    try {
+      const m = await this.request('GET', '/api/mcp', null, 3000);
+      mcp = m?.data || m || [];
+    } catch {}
+
+    return { engine, ollama, mcp };
+  }
+
+  async listModels() {
+    const cliPath = resolveOpencodeCli();
+    const cliOutput = await new Promise((resolve) => {
+      execFile(cliPath, ['models'], { windowsHide: true, timeout: 10000 }, (err, stdout) => {
+        if (err || !stdout) resolve('');
+        else resolve(stdout);
+      });
+    });
+
+    const friendlyCatalog = {
+      'opencode/deepseek-v4.1-flash-free': {
+        name: 'DeepSeek V4.1 Flash Free',
+        badge: 'Free Cloud · Private',
+        bestFor: 'Everyday coding, bug fixes, and refactoring (Default)',
+        rank: 1
+      },
+      'opencode/subq-savant-1.4-free': {
+        name: 'SubQ Savant 1.4 Free',
+        badge: 'Free Cloud · Giant Memory',
+        bestFor: 'Huge projects & reading many files together',
+        rank: 2
+      },
+      'opencode/nemotron-3.5-super-vl-free': {
+        name: 'Nemotron 3.5 Super VL Free',
+        badge: 'Free Cloud · Sees Images',
+        bestFor: 'UI design, websites, and analyzing browser screenshots',
+        rank: 3
+      },
+      'opencode/nemotron-3.5-lightning-free': {
+        name: 'Nemotron 3.5 Lightning Free',
+        badge: 'Free Cloud · Ultra Fast',
+        bestFor: 'Quick small edits and instant answers',
+        rank: 4
+      },
+      'opencode/mimo-v2.6-flash-free': {
+        name: 'MiMo V2.6 Flash Free',
+        badge: 'Free Cloud · Creative',
+        bestFor: 'Building new app ideas & great backup when busy',
+        rank: 5
+      },
+      'ollama/qwen2.5-coder:3b': {
+        name: 'Offline Coding - Qwen 2.5 Coder 3B (Fast)',
+        badge: 'Offline GPU · Unlimited',
+        bestFor: '100% offline coding with zero limits on your GTX 1650',
+        rank: 1
+      },
+      'ollama/qwen3:1.7b': {
+        name: 'Offline Thinking & Tools - Qwen 3 1.7B',
+        badge: 'Offline GPU · Unlimited',
+        bestFor: 'Offline step-by-step thinking & planning without internet',
+        rank: 2
+      },
+      'openrouter/openrouter/free': {
+        name: 'OpenRouter Auto Free Router',
+        badge: 'Extra Cloud · Auto-Switch',
+        bestFor: 'Automatically picks the best working free model on OpenRouter',
+        rank: 1
+      }
+    };
+
+    const models = [];
+    const seen = new Set();
+
+    const addLine = (rawLine) => {
+      const key = rawLine.trim();
+      if (!key || !key.includes('/')) return;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const { providerID, id } = parseModelRef(key);
+      const meta = friendlyCatalog[key];
+      const isOffline = providerID === 'ollama';
+      models.push({
+        key,
+        providerID,
+        id,
+        name: meta?.name || id,
+        badge: meta?.badge || (isOffline ? 'Offline GPU · Unlimited' : 'Cloud Model'),
+        bestFor:
+          meta?.bestFor ||
+          (isOffline ? 'Runs locally on your computer' : `Cloud model via ${providerID}`),
+        isOffline,
+        isFree: key.endsWith('-free') || key.endsWith(':free') || key.endsWith('/free') || isOffline,
+        rank: meta?.rank || 50
+      });
+    };
+
+    for (const line of cliOutput.split(/\r?\n/)) {
+      addLine(line);
+    }
+
+    // Also include live Ollama tags so any newly pulled model appears right away
+    try {
+      const res = await fetch('http://127.0.0.1:11434/api/tags', {
+        signal: AbortSignal.timeout(2000)
+      });
+      if (res.ok) {
+        const json = await res.json();
+        for (const m of json.models || []) {
+          addLine(`ollama/${m.name}`);
+        }
+      }
+    } catch {}
+
+    models.sort((a, b) => (a.rank || 50) - (b.rank || 50) || a.name.localeCompare(b.name));
+    return { models };
+  }
+
+  async listSessions(directory) {
+    if (!this.started || !this.baseUrl) return [];
+    const params = new URLSearchParams();
+    params.set('limit', '50');
+    params.set('order', 'desc');
+    if (directory) params.set('directory', directory);
+    const res = await this.request('GET', `/api/session?${params.toString()}`);
+    if (Array.isArray(res)) return res;
+    if (Array.isArray(res?.data)) return res.data;
+    return [];
+  }
+
+  async createSession({ title, directory, model, parentID }) {
+    const body = {
+      title: title || 'New Coding Chat'
+    };
+    if (parentID) {
+      body.parentID = parentID;
+    } else if (directory) {
+      body.location = { directory };
+    }
+    if (model) body.model = parseModelRef(model);
+    const res = await this.request('POST', '/api/session', body);
+    return res?.data || res;
+  }
+
+  async deleteSession(sessionID) {
+    return this.request('DELETE', `/api/session/${encodeURIComponent(sessionID)}`);
+  }
+
+  async setSessionModel(sessionID, model) {
+    return this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/model`, {
+      model: parseModelRef(model)
+    });
+  }
+
+  async getMessages(sessionID) {
+    const res = await this.request(
+      'GET',
+      `/api/session/${encodeURIComponent(sessionID)}/message?limit=200&order=asc`
+    );
+    return res?.data || [];
+  }
+
+  async getDiffs(sessionID) {
+    const res = await this.request('GET', `/api/session/${encodeURIComponent(sessionID)}/diff`);
+    return res?.data || [];
+  }
+
+  async getPermissions(sessionID) {
+    const res = await this.request(
+      'GET',
+      `/api/session/${encodeURIComponent(sessionID)}/permission`
+    );
+    return res?.data || res || [];
+  }
+
+  async replyPermission(sessionID, requestID, decision, message = null) {
+    const body = { decision };
+    if (message) body.message = message;
+    return this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionID)}/permission/${encodeURIComponent(requestID)}/reply`,
+      body
+    );
+  }
+
+  async interruptSession(sessionID) {
+    return this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/interrupt`, {});
+  }
+
+  async listBuiltinSkills(directory) {
+    const q = directory
+      ? `?location=${encodeURIComponent(JSON.stringify({ directory }))}`
+      : '';
+    const res = await this.request('GET', `/api/skill${q}`).catch(() => ({ data: [] }));
+    return res?.data || [];
+  }
+
+  async listMcpServers(directory) {
+    const q = directory
+      ? `?location=${encodeURIComponent(JSON.stringify({ directory }))}`
+      : '';
+    const res = await this.request('GET', `/api/mcp${q}`).catch(() => ({ data: [] }));
+    return res?.data || res || [];
+  }
+
+  async connectProviderKey(integrationID, key) {
+    return this.request('POST', `/api/integration/${encodeURIComponent(integrationID)}/connect/key`, {
+      key
+    });
+  }
+
+  async sendPrompt({ sessionID, text, files, skills, metadata, model }) {
+    if (model) {
+      await this.setSessionModel(sessionID, model);
+    }
+    const body = { text };
+    if (Array.isArray(files) && files.length > 0) body.files = files;
+    if (Array.isArray(skills) && skills.length > 0) body.skills = skills;
+    if (metadata) body.metadata = metadata;
+    const res = await this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionID)}/prompt`,
+      body
+    );
+    return res?.data || res;
+  }
+
+  async waitForTurnCompletion(sessionID, existingIds, timeoutMs = 180000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const [messages, permissions] = await Promise.all([
+        this.getMessages(sessionID),
+        this.getPermissions(sessionID).catch(() => [])
+      ]);
+
+      this.onEvent({
+        type: 'session-messages-updated',
+        sessionID,
+        messages,
+        permissions
+      });
+
+      const newMessages = messages.filter((m) => !existingIds.has(m.id));
+      const newAssistants = newMessages.filter((m) => m.type === 'assistant');
+      const latest = newAssistants[newAssistants.length - 1];
+      const hasIdleAfter = newMessages.some((m) => m.type === 'idle');
+
+      if (latest && latest.time && typeof latest.time.completed === 'number') {
+        const hasTextOrTool =
+          Array.isArray(latest.content) &&
+          latest.content.some(
+            (part) =>
+              (part.type === 'text' && part.text && part.text.trim().length > 0) ||
+              part.type === 'tool'
+          );
+        const errInfo = latest.error || latest.metadata?.error || null;
+        return {
+          messages,
+          assistant: latest,
+          hasOutput: hasTextOrTool,
+          error: errInfo
+        };
+      }
+
+      if (hasIdleAfter && newAssistants.length === 0) {
+        return {
+          messages,
+          assistant: null,
+          hasOutput: false,
+          error: 'Model ended turn without a reply'
+        };
+      }
+
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    throw new Error('Timed out waiting for AI response');
+  }
+
+  async sendPromptAndWait({
+    sessionID,
+    text,
+    files,
+    skills,
+    metadata,
+    model,
+    autoFailover = true,
+    timeoutMs = 180000
+  }) {
+    const currentModel = parseModelRef(model);
+    const candidates = [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];
+
+    if (autoFailover) {
+      for (const item of DEFAULT_FAILOVER_CHAIN) {
+        if (item.providerID === currentModel.providerID && item.id === currentModel.id) continue;
+        candidates.push(item);
+      }
+    }
+
+    let lastError = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      try {
+        const before = await this.getMessages(sessionID);
+        const existingIds = new Set(before.map((m) => m.id));
+        if (i > 0) {
+          this.onEvent({
+            type: 'failover-notice',
+            sessionID,
+            from: `${candidates[i - 1].providerID}/${candidates[i - 1].id}`,
+            to: `${candidate.providerID}/${candidate.id}`,
+            toLabel: candidate.label
+          });
+        }
+        await this.sendPrompt({
+          sessionID,
+          text,
+          files,
+          skills,
+          metadata,
+          model: candidate
+        });
+        const result = await this.waitForTurnCompletion(sessionID, existingIds, timeoutMs);
+        if (result.error || !result.hasOutput) {
+          lastError = new Error(
+            result.error ? JSON.stringify(result.error) : 'Model returned an empty response'
+          );
+          if (!autoFailover || i === candidates.length - 1) {
+            return { ok: false, error: lastError.message, messages: result.messages, model: candidate };
+          }
+          continue;
+        }
+        return {
+          ok: true,
+          messages: result.messages,
+          assistant: result.assistant,
+          model: candidate,
+          failedOverFrom: i > 0 ? `${currentModel.providerID}/${currentModel.id}` : null
+        };
+      } catch (err) {
+        lastError = err;
+        if (!autoFailover || i === candidates.length - 1) {
+          throw err;
+        }
+      }
+    }
+    throw lastError || new Error('All models failed');
+  }
+}
+
+function extractAssistantText(assistantMsg) {
+  if (!assistantMsg || !Array.isArray(assistantMsg.content)) return '';
+  return assistantMsg.content
+    .filter((p) => p.type === 'text' && p.text)
+    .map((p) => p.text)
+    .join('\n\n')
+    .trim();
+}
+
+module.exports = {
+  OpencodeBridge,
+  resolveOpencodeCli,
+  parseModelRef,
+  extractAssistantText,
+  DEFAULT_FAILOVER_CHAIN
+};

@@ -1,0 +1,131 @@
+import React from 'react';
+import {
+  Bot,
+  FolderGit2,
+  MessageSquare,
+  Settings,
+  Sparkles,
+  Wrench,
+  Sun,
+  Moon
+} from 'lucide-react';
+import type { NavSection, ThemeMode } from '../types';
+
+interface NavRailProps {
+  activeNav: NavSection;
+  onSelectNav: (nav: NavSection) => void;
+  themeMode: ThemeMode;
+  onToggleTheme: () => void;
+  engineReady: boolean;
+  ollamaReady: boolean;
+}
+
+const NAV_ITEMS: Array<{ id: NavSection; label: string; Icon: React.FC<{ size?: number }> }> = [
+  { id: 'projects', label: 'Projects', Icon: FolderGit2 },
+  { id: 'chats', label: 'Chats', Icon: MessageSquare },
+  { id: 'agents', label: 'Agents', Icon: Bot },
+  { id: 'skills', label: 'Skills', Icon: Wrench },
+  { id: 'files', label: 'Files', Icon: Sparkles },
+  { id: 'settings', label: 'Accounts', Icon: Settings }
+];
+
+export const NavRail: React.FC<NavRailProps> = ({
+  activeNav,
+  onSelectNav,
+  themeMode,
+  onToggleTheme,
+  engineReady,
+  ollamaReady
+}) => {
+  return (
+    <aside className="nav-rail" aria-label="Primary Navigation">
+      {/* Brand Mark */}
+      <div
+        title="Gravity Studio"
+        style={{
+          width: 44,
+          height: 44,
+          borderRadius: 14,
+          background: 'var(--md-sys-color-primary-container)',
+          color: 'var(--md-sys-color-on-primary-container)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontFamily: 'var(--md-font-display)',
+          fontWeight: 700,
+          fontSize: 18,
+          marginBottom: 8,
+          boxShadow: 'var(--md-elevation-1)'
+        }}
+      >
+        G
+      </div>
+
+      {NAV_ITEMS.map(({ id, label, Icon }) => {
+        const isActive = activeNav === id;
+        return (
+          <button
+            key={id}
+            className={`nav-rail-item ${isActive ? 'active' : ''}`}
+            onClick={() => onSelectNav(id)}
+            title={label}
+          >
+            <div className="nav-rail-pill">
+              <Icon size={20} />
+            </div>
+            <span>{label}</span>
+          </button>
+        );
+      })}
+
+      <div style={{ flex: 1 }} />
+
+      {/* Live Engine Dots */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: 6,
+          padding: '8px 4px',
+          borderRadius: 12,
+          background: 'var(--md-sys-color-surface-container)',
+          width: 58,
+          marginBottom: 4
+        }}
+        title={`Cloud Engine: ${engineReady ? 'Online' : 'Starting'} | Offline GPU: ${ollamaReady ? 'Ready' : 'Offline'}`}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10 }}>
+          <span
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: '50%',
+              background: engineReady ? '#188038' : '#e37400'
+            }}
+          />
+          <span>Cloud</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10 }}>
+          <span
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: '50%',
+              background: ollamaReady ? '#188038' : '#b3261e'
+            }}
+          />
+          <span>Local</span>
+        </div>
+      </div>
+
+      <button
+        className="m3-icon-btn"
+        onClick={onToggleTheme}
+        title={themeMode === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+      >
+        {themeMode === 'light' ? <Moon size={19} /> : <Sun size={19} />}
+      </button>
+    </aside>
+  );
+};

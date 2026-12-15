@@ -1,0 +1,65 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('gravityAPI', {
+  // Engine & Models
+  getStatus: () => ipcRenderer.invoke('engine:status'),
+  listModels: (directory) => ipcRenderer.invoke('engine:models', directory),
+  listMcpServers: (directory) => ipcRenderer.invoke('engine:mcp', directory),
+
+  // Sessions & Chat
+  listSessions: (directory) => ipcRenderer.invoke('chat:list-sessions', directory),
+  createSession: (payload) => ipcRenderer.invoke('chat:create-session', payload),
+  deleteSession: (sessionID) => ipcRenderer.invoke('chat:delete-session', sessionID),
+  setSessionModel: (payload) => ipcRenderer.invoke('chat:set-model', payload),
+  getMessages: (sessionID) => ipcRenderer.invoke('chat:messages', sessionID),
+  getDiffs: (sessionID) => ipcRenderer.invoke('chat:diffs', sessionID),
+  replyPermission: (payload) => ipcRenderer.invoke('chat:reply-permission', payload),
+  interruptSession: (sessionID) => ipcRenderer.invoke('chat:interrupt', sessionID),
+  sendPrompt: (payload) => ipcRenderer.invoke('chat:send-prompt', payload),
+
+  // Multi-Model Orchestration, Side Agents & Artifacts
+  runOrchestratedTask: (payload) => ipcRenderer.invoke('orchestrator:run', payload),
+  approvePlan: (payload) => ipcRenderer.invoke('orchestrator:approve-plan', payload),
+  cancelOrchestration: (runId) => ipcRenderer.invoke('orchestrator:cancel', runId),
+  listSideAgents: (projectDir) => ipcRenderer.invoke('side-agents:list', projectDir),
+  spawnSideAgent: (payload) => ipcRenderer.invoke('side-agents:spawn', payload),
+  messageSideAgent: (payload) => ipcRenderer.invoke('side-agents:message', payload),
+  listArtifacts: (projectDir) => ipcRenderer.invoke('artifacts:list', projectDir),
+  saveArtifact: (payload) => ipcRenderer.invoke('artifacts:save', payload),
+  deleteArtifact: (payload) => ipcRenderer.invoke('artifacts:delete', payload),
+
+  // Events from main
+  onEngineEvent: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('engine:event', listener);
+    return () => ipcRenderer.removeListener('engine:event', listener);
+  },
+
+  // Projects, Notes, Agents, Settings
+  getState: () => ipcRenderer.invoke('store:get-state'),
+  updateState: (patch) => ipcRenderer.invoke('store:update-state', patch),
+  pickFolder: () => ipcRenderer.invoke('dialog:pick-folder'),
+
+  // Skills
+  listSkills: (projectDir) => ipcRenderer.invoke('skills:list', projectDir),
+  saveSkill: (payload) => ipcRenderer.invoke('skills:save', payload),
+  deleteSkill: (filePath) => ipcRenderer.invoke('skills:delete', filePath),
+
+  // Files
+  listFiles: (dirPath) => ipcRenderer.invoke('files:list', dirPath),
+  readFile: (filePath) => ipcRenderer.invoke('files:read', filePath),
+  writeFile: (payload) => ipcRenderer.invoke('files:write', payload),
+
+  // Embedded Browser Capture
+  captureWebview: (webContentsId) => ipcRenderer.invoke('browser:capture', webContentsId),
+  openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
+
+  // Cloud API Keys
+  connectProviderKey: (payload) => ipcRenderer.invoke('provider:connect-key', payload),
+
+  // Spiral Self-Enhancement Loop
+  createSpiralBackup: () => ipcRenderer.invoke('spiral:create-backup'),
+  listSpiralBackups: () => ipcRenderer.invoke('spiral:list-backups'),
+  restoreSpiralBackup: (backupName) => ipcRenderer.invoke('spiral:restore-backup', backupName),
+  rebuildAndReload: () => ipcRenderer.invoke('spiral:rebuild-and-reload')
+});
