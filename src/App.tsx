@@ -147,7 +147,9 @@ export default function App() {
   }>({ files: [], totalAdd: 0, totalDel: 0 });
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [commandPaletteCategory, setCommandPaletteCategory] = useState<PaletteGroup>('all');
+  const [leftWidth, setLeftWidth] = useState(268);
   const [rightWidth, setRightWidth] = useState(450);
+  const [draggingDivider, setDraggingDivider] = useState<'left' | 'right' | null>(null);
   const [status, setStatus] = useState<EngineStatus>({
     engine: { ok: false },
     ollama: { ok: false, models: [] },
@@ -199,7 +201,7 @@ export default function App() {
     dirtyCount: 0
   });
 
-  const resizingRef = useRef(false);
+  const resizingRef = useRef<'left' | 'right' | null>(null);
   const activeTerminalTaskIdRef = useRef<string | null>(null);
   const studioStateRef = useRef<StudioState | null>(null);
   studioStateRef.current = studioState;
@@ -214,6 +216,8 @@ export default function App() {
   const activeSessionIdRef = useRef<string | null>(null);
   const activeProjectRef = useRef<ProjectItem | null>(null);
   const shortcutCtxRef = useRef<any>({});
+  const leftWidthRef = useRef(leftWidth);
+  leftWidthRef.current = leftWidth;
   const rightWidthRef = useRef(rightWidth);
   rightWidthRef.current = rightWidth;
   activeSessionIdRef.current = activeSessionId;
@@ -419,7 +423,8 @@ export default function App() {
       }).catch(() => {});
       const st: StudioState = await window.gravityAPI.getState();
       setStudioState(st);
-      setRightWidth(Math.max(430, st.settings.rightPanelWidth || 450));
+      setLeftWidth(Math.min(380, Math.max(210, st.settings.leftSidebarWidth || 268)));
+      setRightWidth(Math.min(720, Math.max(340, st.settings.rightPanelWidth || 450)));
 
       const proj =
         st.projects.find((p) => p.id === st.activeProjectId) || st.projects[0];
@@ -609,24 +614,73 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Resizer drag
+  // Clamped Left & Right Panel Resizers (protects MIN_CHAT_WIDTH = 520px)
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!resizingRef.current) return;
-      const next = Math.min(720, Math.max(360, window.innerWidth - e.clientX));
-      setRightWidth(next);
-    };
-    const onUp = () => {
-      if (resizingRef.current) {
-        resizingRef.current = false;
-        shortcutCtxRef.current.updateSettings?.({ rightPanelWidth: rightWidthRef.current });
+    const NAV_RAIL_WIDTH = 76;
+    const MIN_CHAT_WIDTH = 520;
+
+    const clampWidthsOnResize = () => {
+      const settings = studioStateRef.current?.settings;
+      const activeLeft = settings?.leftSidebarCollapsed ? 0 : leftWidthRef.current;
+      const activeRight = settings?.rightPanelCollapsed ? 0 : rightWidthRef.current;
+      const avail = window.innerWidth - NAV_RAIL_WIDTH - MIN_CHAT_WIDTH;
+      if (activeLeft + activeRight > avail) {
+        const overflow = activeLeft + activeRight - avail;
+        if (activeRight > 0) {
+          const nextR = Math.max(340, activeRight - overflow);
+          setRightWidth(nextR);
+        }
+        if (activeLeft > 0 && activeLeft + Math.max(340, activeRight - overflow) > avail) {
+          const nextL = Math.max(210, avail - Math.max(340, activeRight - overflow));
+          setLeftWidth(nextL);
+        }
       }
     };
+
+    const onMove = (e: MouseEvent) => {
+      const side = resizingRef.current;
+      if (!side) return;
+      const settings = studioStateRef.current?.settings;
+      if (side === 'left') {
+        const activeRight = settings?.rightPanelCollapsed ? 0 : rightWidthRef.current;
+        const maxLeft = Math.max(
+          210,
+          Math.min(380, window.innerWidth - NAV_RAIL_WIDTH - activeRight - MIN_CHAT_WIDTH)
+        );
+        const nextLeft = Math.min(maxLeft, Math.max(210, e.clientX - NAV_RAIL_WIDTH));
+        setLeftWidth(nextLeft);
+      } else if (side === 'right') {
+        const activeLeft = settings?.leftSidebarCollapsed ? 0 : leftWidthRef.current;
+        const maxRight = Math.max(
+          340,
+          Math.min(720, window.innerWidth - NAV_RAIL_WIDTH - activeLeft - MIN_CHAT_WIDTH)
+        );
+        const nextRight = Math.min(maxRight, Math.max(340, window.innerWidth - e.clientX));
+        setRightWidth(nextRight);
+      }
+    };
+
+    const onUp = () => {
+      const side = resizingRef.current;
+      if (side) {
+        resizingRef.current = null;
+        setDraggingDivider(null);
+        document.body.style.userSelect = '';
+        if (side === 'left') {
+          shortcutCtxRef.current.updateSettings?.({ leftSidebarWidth: leftWidthRef.current });
+        } else {
+          shortcutCtxRef.current.updateSettings?.({ rightPanelWidth: rightWidthRef.current });
+        }
+      }
+    };
+
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('resize', clampWidthsOnResize);
     return () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('resize', clampWidthsOnResize);
     };
   }, []);
 
@@ -1821,8 +1875,10 @@ export default function App() {
       />
 
       {!leftCollapsed && (
-        <LeftDrawer
-          activeNav={activeNav}
+        <>
+          <LeftDrawer
+            width={leftWidth}
+            activeNav={activeNav}
           projects={studioState?.projects || []}
           activeProject={activeProject}
           onSelectProject={handleSelectProject}
@@ -1865,7 +1921,18 @@ export default function App() {
           ollamaReady={status.ollama.ok}
           isBusy={isBusy}
           gitInfo={gitInfo}
-        />
+          />
+          <div
+            data-testid="left-resizer"
+            className={`resizer-handle ${draggingDivider === 'left' ? 'ag-resizer-active' : ''}`}
+            onMouseDown={() => {
+              resizingRef.current = 'left';
+              setDraggingDivider('left');
+              document.body.style.userSelect = 'none';
+            }}
+            title="Drag to resize Projects sidebar (protects chat width)"
+          />
+        </>
       )}
 
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
@@ -2060,14 +2127,30 @@ export default function App() {
       {!rightCollapsed && (
         <>
           <div
-            className="resizer-handle"
+            data-testid="right-resizer"
+            className={`resizer-handle ${draggingDivider === 'right' ? 'ag-resizer-active' : ''}`}
             onMouseDown={() => {
-              resizingRef.current = true;
+              resizingRef.current = 'right';
+              setDraggingDivider('right');
+              document.body.style.userSelect = 'none';
             }}
-            title="Drag to resize side panel"
+            title="Drag to resize side workbench (protects chat width)"
           />
 
-          <aside className="right-studio" style={{ width: workbenchMaximized ? Math.min(720, Math.max(580, rightWidth)) : rightWidth }}>
+          <aside
+            className="right-studio"
+            style={{
+              width: workbenchMaximized
+                ? Math.min(
+                    Math.max(
+                      340,
+                      window.innerWidth - 76 - (!leftCollapsed ? leftWidth : 0) - 520
+                    ),
+                    Math.max(580, rightWidth)
+                  )
+                : rightWidth
+            }}
+          >
             {studioState && (
               <RightWorkbenchPanel
                 projectPath={activeProject?.path || ''}

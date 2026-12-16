@@ -874,3 +874,28 @@ button.m3-card:hover {
   background: color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent);
   border-left: 2px solid var(--md-sys-color-primary);
 }
+
+/* Hover-swap timestamp -> action buttons (0px layout shift) */
+.ag-row-swap-target {
+  position: relative;
+}
+.ag-row-swap-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease;
+}
+.ag-row-swap-target:hover .ag-row-swap-actions,
+.ag-row-swap-target:focus-within .ag-row-swap-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ag-row-swap-meta {
+  transition: opacity 110ms ease;
+}
+.ag-row-swap-target:hover .ag-row-swap-meta,
+.ag-row-swap-target:focus-within .ag-row-swap-meta {
+  opacity: 0;
+}
+.ag-resizer-active {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 55%, transparent) !important;
+}

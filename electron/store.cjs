@@ -226,6 +226,7 @@ const DEFAULT_STATE = {
     fontSizeScale: 'default',
     composerCurve: 'antigravity',
     leftSidebarCollapsed: false,
+    leftSidebarWidth: 268,
     rightPanelCollapsed: false,
     enterToSend: true,
     voiceLanguage: 'en-US',

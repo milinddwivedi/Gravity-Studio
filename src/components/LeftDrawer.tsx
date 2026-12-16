@@ -4,15 +4,17 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Folder,
   FolderOpen,
   FolderPlus,
   GitBranch,
-  GripVertical,
   MessageCircle,
   MessageSquarePlus,
+  MoreVertical,
   Pencil,
   Pin,
   Plug,
+  Plus,
   RefreshCw,
   Search,
   Settings,
@@ -24,7 +26,23 @@ import {
 } from 'lucide-react';
 import type { AppUpdateInfo, NavSection, ProjectItem } from '../types';
 
+function formatRelativeTime(rawTs?: number): string {
+  if (!rawTs || typeof rawTs !== 'number') return '';
+  const ts = rawTs < 1e12 ? rawTs * 1000 : rawTs;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days}d`;
+  const months = Math.floor(days / 30);
+  return `${months}mo`;
+}
+
 interface LeftDrawerProps {
+  width?: number;
   activeNav: NavSection;
   projects: ProjectItem[];
   activeProject: ProjectItem | null;
@@ -60,6 +78,7 @@ interface LeftDrawerProps {
 }
 
 export const LeftDrawer: React.FC<LeftDrawerProps> = ({
+  width,
   activeNav,
   projects,
   activeProject,
@@ -94,6 +113,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   gitInfo
 }) => {
   const [search, setSearch] = useState('');
+  const [projectsSectionCollapsed, setProjectsSectionCollapsed] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
@@ -107,7 +127,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
   const lastClickedIdxRef = useRef<number | null>(null);
 
-  // Right-click context menu
+  // Right-click / overflow context menu
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -201,10 +221,11 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
     const isMultiSel = selectedSessionIds.includes(s.id);
     const isPinned = pinnedSessionIds.includes(s.id);
     const title = getTitle(s);
+    const relTime = formatRelativeTime(s.time?.updated || s.time?.created);
 
     if (renamingId === s.id) {
       return (
-        <div key={s.id} style={{ display: 'flex', gap: 4, padding: '2px 4px' }}>
+        <div key={s.id} style={{ display: 'flex', gap: 4, padding: '2px 6px 2px 24px' }}>
           <input
             className="m3-input"
             style={{ height: 26, fontSize: 12, padding: '2px 8px' }}
@@ -270,28 +291,25 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           e.stopPropagation();
           setContextMenu({ x: e.clientX, y: e.clientY, kind: 'session', target: s });
         }}
-        className={`ag-row-hover ${dropSessId === s.id ? 'ag-drop-target' : ''}`}
+        className={`ag-row-hover ag-row-swap-target ${dropSessId === s.id ? 'ag-drop-target' : ''}`}
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 2,
-          borderRadius: 9,
+          gap: 4,
+          height: 30,
+          borderRadius: 8,
           border: isMultiSel ? '1px solid var(--md-sys-color-primary)' : '1px solid transparent',
           background: isMultiSel
             ? 'var(--md-sys-color-primary-container)'
             : isChatSel
               ? 'var(--md-sys-color-surface-container-highest)'
               : 'transparent',
-          paddingLeft: 3,
-          paddingRight: 3,
-          opacity: isArchivedRow ? 0.78 : 1
+          paddingLeft: 26,
+          paddingRight: 6,
+          opacity: isArchivedRow ? 0.72 : 1,
+          transition: 'background-color 110ms ease'
         }}
       >
-        {!isArchivedRow && (
-          <span style={{ opacity: 0.38, cursor: 'grab', display: 'inline-flex' }} title="Drag to reorder chat">
-            <GripVertical size={11} />
-          </span>
-        )}
         <button
           onClick={(e) => handleSessionClick(e, s, idx, list)}
           onDoubleClick={() => {
@@ -304,26 +322,28 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             display: 'flex',
             alignItems: 'center',
             gap: 6,
-            padding: '6px 4px',
+            padding: '3px 0',
             border: 'none',
             background: 'transparent',
             color: 'var(--md-sys-color-on-surface)',
             cursor: 'pointer',
             textAlign: 'left'
           }}
-          title={`${title} (Ctrl/Shift+Click multi-select · Right-click options · Double-click rename)`}
+          title={`${title} (Drag to reorder · Double-click to rename · Right-click options)`}
         >
           {isChatSel && isBusy ? (
-            <span
-              className="pulse-dot"
-              style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--md-sys-color-primary)', flexShrink: 0 }}
-            />
-          ) : (
-            <MessageCircle size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
-          )}
+            <span className="ag-dot-matrix">
+              <span />
+              <span />
+              <span />
+              <span />
+            </span>
+          ) : isPinned ? (
+            <Pin size={11} style={{ flexShrink: 0, color: 'var(--md-sys-color-primary)' }} />
+          ) : null}
           <span
             style={{
-              fontSize: 12,
+              fontSize: 12.5,
               fontWeight: isChatSel ? 600 : 400,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -334,8 +354,9 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           </span>
         </button>
 
+        {/* Right slot: relative timestamp swaps smoothly to Archive + ⋮ on hover */}
         {confirmDeleteId === s.id ? (
-          <div style={{ display: 'flex', gap: 1 }}>
+          <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
             <button
               className="m3-icon-btn"
               style={{ width: 22, height: 22, color: 'var(--md-sys-color-error)' }}
@@ -357,37 +378,59 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             </button>
           </div>
         ) : (
-          <div style={{ display: 'flex', gap: 0, flexShrink: 0 }}>
-            <button
-              className="m3-icon-btn"
+          <div style={{ position: 'relative', width: 42, height: 24, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
+            {relTime && (
+              <span
+                className="ag-row-swap-meta"
+                style={{
+                  fontSize: 11,
+                  color: 'var(--md-sys-color-on-surface-variant)',
+                  opacity: 0.72,
+                  paddingRight: 2,
+                  pointerEvents: 'none'
+                }}
+              >
+                {relTime}
+              </span>
+            )}
+            <div
+              className="ag-row-swap-actions"
               style={{
-                width: 21,
-                height: 21,
-                color: isPinned ? 'var(--md-sys-color-primary)' : undefined
+                position: 'absolute',
+                right: 0,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1
               }}
-              title={isPinned ? 'Unpin chat' : 'Pin chat'}
-              onClick={() => onTogglePinSession(s.id)}
             >
-              <Pin size={11} />
-            </button>
-            {onToggleArchiveSession && (
+              {onToggleArchiveSession && (
+                <button
+                  className="m3-icon-btn"
+                  style={{ width: 21, height: 21 }}
+                  title={isArchivedRow ? 'Restore from archive' : 'Archive chat'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleArchiveSession(s.id);
+                  }}
+                >
+                  <Archive size={11} />
+                </button>
+              )}
               <button
                 className="m3-icon-btn"
                 style={{ width: 21, height: 21 }}
-                title={isArchivedRow ? 'Restore from archive' : 'Archive chat'}
-                onClick={() => onToggleArchiveSession(s.id)}
+                title="Conversation actions"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setContextMenu({ x: r.right - 10, y: r.bottom + 4, kind: 'session', target: s });
+                }}
               >
-                <Archive size={11} />
+                <MoreVertical size={12} />
               </button>
-            )}
-            <button
-              className="m3-icon-btn"
-              style={{ width: 21, height: 21 }}
-              title="Delete chat"
-              onClick={() => setConfirmDeleteId(s.id)}
-            >
-              <Trash2 size={11} />
-            </button>
+            </div>
           </div>
         )}
       </div>
@@ -395,7 +438,10 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   };
 
   return (
-    <aside className="left-drawer">
+    <aside
+      className="left-drawer"
+      style={{ width: width ? `${width}px` : undefined }}
+    >
       {/* Antigravity Top-Left Header with Hover & Click Version/Update Menu */}
       <div
         ref={popoverRef}
@@ -694,9 +740,10 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
         </div>
       )}
 
-      {/* Scrollable Nested Projects & Conversations Tree */}
+      {/* Antigravity Clean Projects & Nested Chats List */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '6px 8px 12px' }}>
         <div
+          className="ag-hover-reveal-target"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -705,17 +752,28 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             marginBottom: 2
           }}
         >
-          <span
+          <button
+            onClick={() => setProjectsSectionCollapsed((v) => !v)}
             style={{
-              fontSize: 10.5,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              border: 'none',
+              background: 'transparent',
+              padding: 0,
+              cursor: 'pointer',
+              fontSize: 11.5,
               fontWeight: 600,
-              textTransform: 'uppercase',
-              letterSpacing: '0.07em',
               color: 'var(--md-sys-color-on-surface-variant)'
             }}
+            title={projectsSectionCollapsed ? 'Expand Projects list' : 'Collapse Projects list'}
           >
-            Projects ({projects.length})
-          </span>
+            <span>Projects</span>
+            <span className="ag-hover-reveal-actions" style={{ display: 'inline-flex', alignItems: 'center' }}>
+              {projectsSectionCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            </span>
+          </button>
+
           <button
             className="m3-icon-btn"
             style={{ width: 24, height: 24 }}
@@ -726,214 +784,238 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           </button>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {projects
-            .filter(
-              (p) =>
-                !search.trim() ||
-                p.name.toLowerCase().includes(search.toLowerCase()) ||
-                p.id === activeProject?.id
-            )
-            .map((p) => {
-              const isSel = activeProject?.id === p.id;
-              const isCollapsed = collapsedProjectIds.includes(p.id);
-              const showChatsHere = isSel && !isCollapsed;
+        {!projectsSectionCollapsed && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+            {projects
+              .filter(
+                (p) =>
+                  !search.trim() ||
+                  p.name.toLowerCase().includes(search.toLowerCase()) ||
+                  p.id === activeProject?.id
+              )
+              .map((p) => {
+                const isSel = activeProject?.id === p.id;
+                const isCollapsed = collapsedProjectIds.includes(p.id);
+                const showChatsHere = isSel && !isCollapsed;
 
-              return (
-                <div
-                  key={p.id}
-                  draggable
-                  onDragStart={(e) => {
-                    setDragProjId(p.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
-                  onDragOver={(e) => {
-                    if (!dragProjId || dragProjId === p.id) return;
-                    e.preventDefault();
-                    setDropProjId(p.id);
-                  }}
-                  onDragLeave={() => {
-                    if (dropProjId === p.id) setDropProjId(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    if (dragProjId && dragProjId !== p.id) {
-                      onReorderProjects(dragProjId, p.id);
-                    }
-                    setDragProjId(null);
-                    setDropProjId(null);
-                  }}
-                  onDragEnd={() => {
-                    setDragProjId(null);
-                    setDropProjId(null);
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setContextMenu({ x: e.clientX, y: e.clientY, kind: 'project', target: p });
-                  }}
-                  className={dropProjId === p.id ? 'ag-drop-target' : ''}
-                  style={{ borderRadius: 10 }}
-                >
+                return (
                   <div
-                    className="ag-row-hover"
+                    key={p.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setDragProjId(p.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onDragOver={(e) => {
+                      if (!dragProjId || dragProjId === p.id) return;
+                      e.preventDefault();
+                      setDropProjId(p.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dropProjId === p.id) setDropProjId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragProjId && dragProjId !== p.id) {
+                        onReorderProjects(dragProjId, p.id);
+                      }
+                      setDragProjId(null);
+                      setDropProjId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragProjId(null);
+                      setDropProjId(null);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setContextMenu({ x: e.clientX, y: e.clientY, kind: 'project', target: p });
+                    }}
+                    className={dropProjId === p.id ? 'ag-drop-target' : ''}
                     style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 3,
-                      padding: '5px 4px',
-                      borderRadius: 10,
-                      background: isSel ? 'var(--md-sys-color-secondary-container)' : 'transparent',
-                      color: isSel
-                        ? 'var(--md-sys-color-on-secondary-container)'
-                        : 'var(--md-sys-color-on-surface)',
-                      transition: 'background-color 120ms ease'
+                      borderRadius: 9,
+                      opacity: dragProjId === p.id ? 0.55 : 1,
+                      transition: 'opacity 120ms ease'
                     }}
                   >
-                    <span
-                      style={{ opacity: 0.45, cursor: 'grab', display: 'inline-flex', alignItems: 'center' }}
-                      title="Drag to reorder project"
-                    >
-                      <GripVertical size={12} />
-                    </span>
-
-                    <button
-                      className="m3-icon-btn"
-                      style={{ width: 20, height: 20 }}
-                      onClick={() => {
-                        if (!isSel) onSelectProject(p.id);
-                        else onToggleProjectCollapse(p.id);
-                      }}
-                      title={showChatsHere ? 'Collapse conversations' : 'Expand conversations'}
-                    >
-                      {showChatsHere ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    </button>
-
-                    <button
-                      onClick={() => onSelectProject(p.id)}
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        border: 'none',
-                        background: 'transparent',
-                        cursor: 'pointer',
-                        padding: '2px 0',
-                        textAlign: 'left',
-                        color: 'inherit'
-                      }}
-                      title={`${p.path} (Right-click for project actions)`}
-                    >
-                      <FolderOpen size={14} style={{ flexShrink: 0, opacity: 0.85 }} />
-                      <span
-                        style={{
-                          fontSize: 12.5,
-                          fontWeight: isSel ? 600 : 500,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap'
-                        }}
-                      >
-                        {p.name}
-                      </span>
-                    </button>
-
-                    <button
-                      className="m3-icon-btn"
-                      style={{ width: 22, height: 22 }}
-                      onClick={() => onNewChat(p.id)}
-                      title="New chat in this project"
-                    >
-                      <MessageSquarePlus size={12} />
-                    </button>
-                    <button
-                      data-testid={isSel ? 'project-settings-btn' : undefined}
-                      className="m3-icon-btn"
-                      style={{ width: 22, height: 22 }}
-                      onClick={() => onOpenProjectSettings(p)}
-                      title="Project Settings & Rules"
-                    >
-                      <Settings size={12} />
-                    </button>
-                  </div>
-
-                  {/* Live Git Branch Strip on Active Expanded Project */}
-                  {showChatsHere && gitInfo?.isGit && (
                     <div
+                      className="ag-row-hover ag-hover-reveal-target"
                       style={{
                         display: 'flex',
                         alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '3px 10px 2px 24px',
-                        fontSize: 10.5,
-                        color: 'var(--md-sys-color-on-surface-variant)'
+                        gap: 4,
+                        height: 32,
+                        padding: '0 6px 0 8px',
+                        borderRadius: 9,
+                        background: isSel ? 'var(--md-sys-color-secondary-container)' : 'transparent',
+                        color: isSel
+                          ? 'var(--md-sys-color-on-secondary-container)'
+                          : 'var(--md-sys-color-on-surface)',
+                        transition: 'background-color 110ms ease'
                       }}
                     >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <GitBranch size={10} color="var(--md-sys-color-primary)" />
-                        <span>{gitInfo.branch}</span>
-                        {gitInfo.dirtyCount > 0 && <span>· {gitInfo.dirtyCount} edited</span>}
-                      </span>
-                      <span>{activeSessionsList.length} chats</span>
-                    </div>
-                  )}
-
-                  {/* Nested Aligned Conversations inside Active Project */}
-                  {showChatsHere && (
-                    <div className="ag-tree-branch">
-                      {activeSessionsList.length === 0 ? (
-                        <div
+                      <button
+                        onClick={() => {
+                          if (!isSel) {
+                            onSelectProject(p.id);
+                          } else {
+                            onToggleProjectCollapse(p.id);
+                          }
+                        }}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          border: 'none',
+                          background: 'transparent',
+                          cursor: 'pointer',
+                          padding: '3px 0',
+                          textAlign: 'left',
+                          color: 'inherit'
+                        }}
+                        title={`${p.path} (Click to open/collapse · Drag to reorder · Right-click options)`}
+                      >
+                        {showChatsHere ? (
+                          <FolderOpen size={14} style={{ flexShrink: 0, opacity: 0.9 }} />
+                        ) : (
+                          <Folder size={14} style={{ flexShrink: 0, opacity: 0.78 }} />
+                        )}
+                        <span
                           style={{
-                            padding: '8px 10px',
-                            fontSize: 11.5,
-                            color: 'var(--md-sys-color-on-surface-variant)',
-                            borderRadius: 8,
-                            background: 'var(--md-sys-color-surface-container)'
+                            fontSize: 12.5,
+                            fontWeight: isSel ? 600 : 500,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap'
                           }}
                         >
-                          No chats yet — type on the right or click New!
-                        </div>
-                      ) : (
-                        activeSessionsList.map((s, idx) => renderSessionRow(s, idx, activeSessionsList, false))
-                      )}
+                          {p.name}
+                        </span>
+                      </button>
 
-                      {archivedSessionsList.length > 0 && (
-                        <div style={{ marginTop: 4 }}>
-                          <button
-                            onClick={() => setShowArchived((v) => !v)}
+                      {/* Hover-revealed Project Controls: Settings, ⋮ Menu, + New Chat */}
+                      <div
+                        className="ag-hover-reveal-actions"
+                        style={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}
+                      >
+                        <button
+                          data-testid={isSel ? 'project-settings-btn' : undefined}
+                          className="m3-icon-btn"
+                          style={{ width: 22, height: 22 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenProjectSettings(p);
+                          }}
+                          title="Project Settings"
+                        >
+                          <Settings size={12} />
+                        </button>
+                        <button
+                          className="m3-icon-btn"
+                          style={{ width: 22, height: 22 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const r = e.currentTarget.getBoundingClientRect();
+                            setContextMenu({ x: r.right - 10, y: r.bottom + 4, kind: 'project', target: p });
+                          }}
+                          title="Project options"
+                        >
+                          <MoreVertical size={12} />
+                        </button>
+                        <button
+                          className="m3-icon-btn"
+                          style={{ width: 22, height: 22 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNewChat(p.id);
+                          }}
+                          title="New chat in this project"
+                        >
+                          <Plus size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Subtle Git Branch indicator only when expanded & dirty */}
+                    {showChatsHere && gitInfo?.isGit && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '2px 8px 2px 26px',
+                          fontSize: 10.5,
+                          color: 'var(--md-sys-color-on-surface-variant)',
+                          opacity: 0.78
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <GitBranch size={10} color="var(--md-sys-color-primary)" />
+                          <span>{gitInfo.branch}</span>
+                          {gitInfo.dirtyCount > 0 && <span>· {gitInfo.dirtyCount} edited</span>}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Clean Indented Conversations inside Active Expanded Project */}
+                    {showChatsHere && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 1, marginBottom: 4 }}>
+                        {activeSessionsList.length === 0 ? (
+                          <div
                             style={{
-                              width: '100%',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 5,
-                              padding: '4px 6px',
-                              border: 'none',
-                              background: 'transparent',
+                              marginLeft: 26,
+                              marginRight: 6,
+                              padding: '6px 8px',
+                              fontSize: 11.5,
                               color: 'var(--md-sys-color-on-surface-variant)',
-                              cursor: 'pointer',
-                              fontSize: 11
+                              borderRadius: 8,
+                              opacity: 0.8
                             }}
                           >
-                            {showArchived ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                            <Archive size={11} />
-                            <span>Archived ({archivedSessionsList.length})</span>
-                          </button>
-                          {showArchived &&
-                            archivedSessionsList.map((s, idx) =>
-                              renderSessionRow(s, idx, archivedSessionsList, true)
-                            )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-        </div>
+                            No chats yet — click + to start
+                          </div>
+                        ) : (
+                          activeSessionsList.map((s, idx) => renderSessionRow(s, idx, activeSessionsList, false))
+                        )}
+
+                        {archivedSessionsList.length > 0 && (
+                          <div style={{ marginTop: 3 }}>
+                            <button
+                              onClick={() => setShowArchived((v) => !v)}
+                              style={{
+                                width: '100%',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                padding: '4px 8px 4px 26px',
+                                border: 'none',
+                                background: 'transparent',
+                                color: 'var(--md-sys-color-on-surface-variant)',
+                                cursor: 'pointer',
+                                fontSize: 11
+                              }}
+                            >
+                              {showArchived ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                              <Archive size={11} />
+                              <span>Archived ({archivedSessionsList.length})</span>
+                            </button>
+                            {showArchived &&
+                              archivedSessionsList.map((s, idx) =>
+                                renderSessionRow(s, idx, archivedSessionsList, true)
+                              )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        )}
       </div>
 
-      {/* Right-Click Context Menu */}
+      {/* Context Menu (Project & Conversation) */}
       {contextMenu && (
         <div
           className="ag-context-menu"
@@ -1050,7 +1132,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                 className="ag-row-hover"
                 style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left', color: 'var(--md-sys-color-error)' }}
                 onClick={() => {
-                  onDeleteSession(contextMenu.target.id);
+                  setConfirmDeleteId(contextMenu.target.id);
                   setContextMenu(null);
                 }}
               >

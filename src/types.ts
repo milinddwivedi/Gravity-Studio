@@ -166,6 +166,7 @@ export interface StudioSettings {
   fontSizeScale?: 'small' | 'default' | 'large';
   composerCurve?: 'crisp' | 'antigravity' | 'expressive';
   leftSidebarCollapsed?: boolean;
+  leftSidebarWidth?: number;
   rightPanelCollapsed?: boolean;
   enterToSend?: boolean;
   windowBounds?: { width: number; height: number };

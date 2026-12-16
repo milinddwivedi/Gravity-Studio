@@ -25,7 +25,10 @@ const AUTONOMOUS_EXECUTION_MANDATE = [
 
 function classifyUserIntent(userPrompt, opts = {}) {
   const raw = String(userPrompt || '').trim();
-  const text = raw.toLowerCase();
+  const stripped = raw
+    .replace(/\b(?:do\s+not|don't|never)\s+(?:modify|edit|write|change|touch|alter|create|delete|run)[^.!?\n]*/gi, '')
+    .trim();
+  const text = stripped.toLowerCase();
   const taskVerbRx =
     /\b(fix|build|create|add|edit|update|change|modify|implement|remove|delete|refactor|debug|make|wire|upgrade|enhance|install|run|test|write|design|replicate|solve|resolve|apply|replace|rename|move|setup|configure|connect|deploy|polish|open|click|navigate|check\s+and\s+fix|optimize)\b/i;
 
@@ -39,6 +42,12 @@ function classifyUserIntent(userPrompt, opts = {}) {
     return 'question';
   }
   return 'task';
+}
+
+function isExplicitReadOnlyPrompt(userPrompt) {
+  return /\b(?:do\s+not|don't|never)\s+(?:modify|edit|write|change|touch|alter|create|delete)(?:\s+or\s+(?:modify|edit|write|change|touch|alter|create|delete))*\s+(?:any\s+)?files?\b/i.test(
+    String(userPrompt || '')
+  );
 }
 
 function looksLikeManualDelegation(text) {
@@ -615,6 +624,7 @@ class GravityOrchestrator {
       });
     };
 
+    const explicitReadOnly = isExplicitReadOnlyPrompt(userPrompt);
     const intent = classifyUserIntent(userPrompt, {
       hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
       isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
@@ -671,7 +681,7 @@ class GravityOrchestrator {
       }
 
       // QUESTION / EXPLANATION ROUTE (like Antigravity: answer & inspect cleanly without editing files)
-      if (!grillOnly && intent === 'question' && mode !== 'council') {
+      if (!grillOnly && intent === 'question' && !explicitReadOnly && mode !== 'council') {
         const steps = [
           { id: 'answer', title: 'Investigate & answer', status: 'in_progress', model: model || models.planner }
         ];
@@ -754,11 +764,15 @@ class GravityOrchestrator {
         ];
         emitStatus('building', `Working on your request (${resolvedAgent?.name || 'Everyday Coder'})...`, steps);
 
+        const executionDirective = explicitReadOnly
+          ? `[STRICT READ-ONLY CONSTRAINT]: Inspect and read workspace files ONLY. Do NOT edit, write, save, or modify any file.`
+          : AUTONOMOUS_EXECUTION_MANDATE;
+
         const fullText = [
           `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
           resolvedAgent?.systemPrompt ? `Instructions: ${resolvedAgent.systemPrompt}` : '',
           `[Permission Preset: ${permissionPreset}]`,
-          AUTONOMOUS_EXECUTION_MANDATE,
+          executionDirective,
           ANTIGRAVITY_STYLE_GUIDE,
           skillContext,
           repoContext,
@@ -792,7 +806,13 @@ class GravityOrchestrator {
 
         // Zero-tool execution guard: if model handed back manual DIY instructions instead of using tools, force execution retry
         const firstText = extractAssistantText(res.assistant);
-        if (res.ok && !runState.cancelled && !hasToolParts(res.assistant) && looksLikeManualDelegation(firstText)) {
+        if (
+          !explicitReadOnly &&
+          res.ok &&
+          !runState.cancelled &&
+          !hasToolParts(res.assistant) &&
+          looksLikeManualDelegation(firstText)
+        ) {
           emitStatus('building', 'Executing task directly with workspace tools...', steps);
           const enforceRes = await this.bridge.sendPromptAndWait({
             sessionID,
@@ -1054,12 +1074,16 @@ class GravityOrchestrator {
       steps[buildIdx].status = 'in_progress';
       emitStatus('building', 'Editing code & running tools...', steps);
 
+      const executionDirective = explicitReadOnly
+        ? `[STRICT READ-ONLY CONSTRAINT]: Inspect and read workspace files ONLY. Do NOT edit, write, save, or modify any file.`
+        : AUTONOMOUS_EXECUTION_MANDATE;
+
       const builderPrompt = [
         `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
         resolvedAgent?.systemPrompt ? `Instructions: ${resolvedAgent.systemPrompt}` : '',
         `[Permission Preset: ${permissionPreset}]`,
         `Do NOT call the "question" tool; write any questions or output directly in Markdown text.`,
-        AUTONOMOUS_EXECUTION_MANDATE,
+        executionDirective,
         ANTIGRAVITY_STYLE_GUIDE,
         skillContext,
         repoContext,
@@ -1098,6 +1122,7 @@ class GravityOrchestrator {
       // Zero-tool execution guard for orchestrated/council builder stage
       const initialBuilderText = extractAssistantText(buildRes.assistant);
       if (
+        !explicitReadOnly &&
         buildRes.ok &&
         !runState.cancelled &&
         !hasToolParts(buildRes.assistant) &&
