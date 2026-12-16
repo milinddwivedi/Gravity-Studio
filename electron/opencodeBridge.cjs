@@ -440,8 +440,14 @@ class OpencodeBridge {
       },
       'ollama/qwen3-coder:30b': {
         name: 'Offline Pro Agent - Qwen 3 Coder 30B (MoE)',
-        badge: 'Offline 32 GB RAM · Unlimited',
-        bestFor: 'Pro 30B MoE coding agent (3.3B active) with full local tool calling',
+        badge: 'Offline 32 GB RAM · #1 Local',
+        bestFor: 'Fastest Pro 30B MoE coding agent (3.3B active) with full local tool calling',
+        rank: 54
+      },
+      'ollama/devstral:24b': {
+        name: 'Offline SWE Agent - Devstral 24B',
+        badge: 'Offline 32 GB RAM · SWE',
+        bestFor: 'Mistral 24B software engineering agent for multi-file tool calling',
         rank: 55
       },
       'ollama/qwen3:14b': {
@@ -820,6 +826,7 @@ class OpencodeBridge {
           const json = await res.json();
           const prefOrder = [
             'qwen3-coder:30b',
+            'devstral:24b',
             'qwen3:14b',
             'qwen2.5-coder:14b',
             'qwen3:8b',

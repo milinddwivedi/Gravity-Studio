@@ -42,9 +42,17 @@ const RECOMMENDED_LOCAL_MODELS = [
     tag: 'qwen3-coder:30b',
     name: 'Qwen 3 Coder 30B (MoE Pro)',
     sizeLabel: '18.6 GB',
-    tier: 'Pro Agent · 30B MoE',
+    tier: 'Pro Agent · 30B MoE (#1 Pick)',
     recommended: false,
-    description: '30B total coding knowledge with fast 3.3B active parameters — fits in 32 GB RAM.'
+    description: 'Fastest high-IQ local coding agent: 30B knowledge with only 3.3B active per token — ideal for 32 GB RAM + GTX 1650.'
+  },
+  {
+    tag: 'devstral:24b',
+    name: 'Devstral 24B (SWE Coding Agent)',
+    sizeLabel: '14.3 GB',
+    tier: 'SWE-Agent · 24B',
+    recommended: false,
+    description: 'Mistral dedicated 24B software engineering agent built for multi-file tool calling across 32 GB RAM.'
   }
 ];
 

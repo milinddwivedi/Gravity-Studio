@@ -878,13 +878,15 @@ export default function App() {
         updateSettings({ rightPanelCollapsed: false });
       }
       setWorkbenchTabs((prev) => {
-        const idx = prev.findIndex((t) => t.id === tab.id);
+        const cleaned =
+          tab.id !== 'tab-launcher' ? prev.filter((t) => t.id !== 'tab-launcher') : prev;
+        const idx = cleaned.findIndex((t) => t.id === tab.id);
         if (idx !== -1) {
-          const copy = [...prev];
+          const copy = [...cleaned];
           copy[idx] = { ...copy[idx], ...tab };
           return copy;
         }
-        return [...prev, tab];
+        return [...cleaned, tab];
       });
       setActiveWorkbenchTabId(tab.id);
       setActiveNav('chats');
@@ -1684,8 +1686,9 @@ export default function App() {
     await updateSettings({ customBookmarks: cur.filter((b) => b.url !== url) });
   };
 
-  const handleRunTerminalCommand = async (command: string) => {
+  const handleRunTerminalCommand = async (command: string, opts?: { openDrawer?: boolean }) => {
     if (!activeProject?.path || terminalRunning) return;
+    const shouldOpenDrawer = opts?.openDrawer !== false;
     const taskId = `term-${Date.now()}`;
     activeTerminalTaskIdRef.current = taskId;
     setBackgroundTasks((prev) => [
@@ -1700,7 +1703,7 @@ export default function App() {
       },
       ...prev.slice(0, 24)
     ]);
-    setTerminalOpen(true);
+    if (shouldOpenDrawer) setTerminalOpen(true);
     setTerminalRunning(true);
     setTerminalLastExit(null);
     setTerminalOutput((prev) => (prev ? prev + '\n' : '') + `$ ${command}\n`);
@@ -2208,8 +2211,13 @@ export default function App() {
                 onNotify={notify}
                 terminalOutput={terminalOutput}
                 terminalRunning={terminalRunning}
-                onRunTerminalCommand={handleRunTerminalCommand}
+                terminalLastExit={terminalLastExit}
+                onRunTerminalCommand={(cmd) => handleRunTerminalCommand(cmd, { openDrawer: false })}
                 onKillTerminalCommand={handleKillTerminalCommand}
+                onClearTerminalOutput={() => {
+                  setTerminalOutput('');
+                  setTerminalLastExit(null);
+                }}
                 sideAgents={sideAgents}
                 customAgents={studioState.customAgents || []}
                 onSpawnSideQuestionAgent={async (question, initialQuote) => {

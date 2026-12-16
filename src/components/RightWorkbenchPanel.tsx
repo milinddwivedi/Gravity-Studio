@@ -141,8 +141,10 @@ interface RightWorkbenchPanelProps {
   // Terminal live stream & control
   terminalOutput: string;
   terminalRunning: boolean;
+  terminalLastExit?: { exitCode: number; durationMs: number } | null;
   onRunTerminalCommand: (cmd: string) => void;
   onKillTerminalCommand: () => void;
+  onClearTerminalOutput?: () => void;
   // Side question session integration
   sideAgents: SideAgentRecord[];
   customAgents: CustomAgent[];
@@ -205,8 +207,10 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     onNotify,
     terminalOutput,
     terminalRunning,
+    terminalLastExit,
     onRunTerminalCommand,
     onKillTerminalCommand,
+    onClearTerminalOutput,
     sideAgents,
     customAgents,
     onSpawnSideQuestionAgent,
@@ -274,13 +278,32 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
   const [imgComment, setImgComment] = useState('');
   const imgContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Terminal quick-input state
+  // Terminal quick-input + command history state
   const [termInput, setTermInput] = useState('');
+  const [termHistory, setTermHistory] = useState<string[]>([]);
+  const [termHistIdx, setTermHistIdx] = useState(-1);
+  const termPreRef = useRef<HTMLPreElement | null>(null);
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Side Question state
   const [sqInput, setSqInput] = useState('');
   const [sqSending, setSqSending] = useState(false);
+  const [sqError, setSqError] = useState<string | null>(null);
+  const [sqCopied, setSqCopied] = useState(false);
   const [sqLinkedAgentId, setSqLinkedAgentId] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const activeEl = tabsScrollRef.current?.querySelector('[aria-selected="true"]') as HTMLElement | null;
+    if (activeEl) {
+      activeEl.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+    }
+  }, [activeTabId, tabs.length]);
+
+  useEffect(() => {
+    if (activeTab.kind === 'terminal' && termPreRef.current) {
+      termPreRef.current.scrollTop = termPreRef.current.scrollHeight;
+    }
+  }, [terminalOutput, activeTab.kind]);
 
   // Load Review Diff when activeTab.kind === 'review'
   const loadReviewDiff = async () => {
@@ -441,7 +464,11 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden' }}>
       {/* Dynamic Workbench Tab Strip */}
       <div className="ag-workbench-tabbar" data-testid="workbench-tab-strip">
-        <div className="ag-workbench-tabs-scroll">
+        <div
+          ref={tabsScrollRef}
+          className="ag-workbench-tabs-scroll"
+          style={{ paddingRight: 8 }}
+        >
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab.id;
             return (
@@ -1394,19 +1421,45 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             data-testid="workbench-side-question-tab"
             style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 12, gap: 10 }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                Side Question {activeSideAgent?.status === 'running' ? '· Thinking...' : ''}
+                Side Question {activeSideAgent?.status === 'running' || sqSending ? '· Thinking...' : ''}
               </span>
-              {activeSideAgent?.fullOutput && (
-                <button
-                  className="m3-chip"
-                  style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                  onClick={() => onInsertTextToChat(activeSideAgent.fullOutput.slice(0, 3000))}
-                >
-                  Insert into Chat
-                </button>
-              )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                {activeSideAgent?.fullOutput && (
+                  <>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => {
+                        navigator.clipboard.writeText(activeSideAgent.fullOutput).catch(() => {});
+                        setSqCopied(true);
+                        setTimeout(() => setSqCopied(false), 1400);
+                      }}
+                    >
+                      {sqCopied ? <Check size={11} /> : <Copy size={11} />}
+                      {sqCopied ? 'Copied' : 'Copy'}
+                    </button>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => onInsertTextToChat(activeSideAgent.fullOutput.slice(0, 3000))}
+                    >
+                      Insert into Chat
+                    </button>
+                  </>
+                )}
+                {activeSideAgent && (
+                  <button
+                    className="m3-chip"
+                    style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                    onClick={() => onOpenSideQuestionTab()}
+                    title="Start another side question"
+                  >
+                    <Plus size={11} /> New
+                  </button>
+                )}
+              </div>
             </div>
 
             {activeTab.initialQuote && (
@@ -1421,6 +1474,27 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 }}
               >
                 “{activeTab.initialQuote.slice(0, 260)}”
+              </div>
+            )}
+
+            {sqError && (
+              <div
+                style={{
+                  padding: '7px 10px',
+                  borderRadius: 8,
+                  background: 'var(--md-sys-color-error-container)',
+                  color: 'var(--md-sys-color-on-error-container)',
+                  fontSize: 11.5,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6
+                }}
+              >
+                <span>{sqError}</span>
+                <button className="m3-icon-btn" style={{ width: 20, height: 20 }} onClick={() => setSqError(null)}>
+                  <X size={11} />
+                </button>
               </div>
             )}
 
@@ -1470,6 +1544,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   if (e.key === 'Enter' && sqInput.trim() && !sqSending) {
                     const q = sqInput.trim();
                     setSqInput('');
+                    setSqError(null);
                     setSqSending(true);
                     try {
                       if (activeSideAgent) {
@@ -1478,8 +1553,12 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                         const created = await onSpawnSideQuestionAgent(q, activeTab.initialQuote);
                         if (created?.id) {
                           setSqLinkedAgentId((prev) => ({ ...prev, [activeTab.id]: created.id }));
+                        } else {
+                          setSqError('Open a project folder first to run a Side Question.');
                         }
                       }
+                    } catch (err: any) {
+                      setSqError(err?.message || 'Could not answer side question right now.');
                     } finally {
                       setSqSending(false);
                     }
@@ -1494,6 +1573,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   const q = sqInput.trim();
                   if (!q) return;
                   setSqInput('');
+                  setSqError(null);
                   setSqSending(true);
                   try {
                     if (activeSideAgent) {
@@ -1502,8 +1582,12 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                       const created = await onSpawnSideQuestionAgent(q, activeTab.initialQuote);
                       if (created?.id) {
                         setSqLinkedAgentId((prev) => ({ ...prev, [activeTab.id]: created.id }));
+                      } else {
+                        setSqError('Open a project folder first to run a Side Question.');
                       }
                     }
+                  } catch (err: any) {
+                    setSqError(err?.message || 'Could not answer side question right now.');
                   } finally {
                     setSqSending(false);
                   }
@@ -1515,18 +1599,105 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
           </div>
         )}
 
-        {/* 7. EMBEDDED TERMINAL TAB */}
+        {/* 7. EMBEDDED TERMINAL TAB (FULL END-TO-END PARITY) */}
         {activeTab.kind === 'terminal' && (
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 10, gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 12, fontWeight: 600 }}>Project Terminal ({projectName})</span>
-              {terminalRunning && (
-                <button className="m3-chip" style={{ height: 24, fontSize: 11, color: 'var(--md-sys-color-error)' }} onClick={onKillTerminalCommand}>
-                  <Square size={10} /> Stop
-                </button>
-              )}
+          <div
+            data-testid="workbench-terminal-tab"
+            style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 10, gap: 8 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>Project Terminal</span>
+                {terminalRunning && (
+                  <span style={{ fontSize: 11, color: 'var(--md-sys-color-primary)' }}>Running...</span>
+                )}
+                {!terminalRunning && terminalLastExit && (
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      padding: '1px 7px',
+                      borderRadius: 9999,
+                      background: terminalLastExit.exitCode === 0
+                        ? 'var(--md-sys-color-tertiary-container)'
+                        : 'var(--md-sys-color-error-container)',
+                      color: terminalLastExit.exitCode === 0
+                        ? 'var(--md-sys-color-on-tertiary-container)'
+                        : 'var(--md-sys-color-on-error-container)',
+                      fontWeight: 600
+                    }}
+                  >
+                    exit {terminalLastExit.exitCode} · {(terminalLastExit.durationMs / 1000).toFixed(1)}s
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                {terminalRunning && (
+                  <button
+                    className="m3-chip"
+                    style={{ height: 24, fontSize: 11, color: 'var(--md-sys-color-error)' }}
+                    onClick={onKillTerminalCommand}
+                  >
+                    <Square size={10} /> Stop
+                  </button>
+                )}
+                {terminalOutput && (
+                  <>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 7px' }}
+                      onClick={() => {
+                        navigator.clipboard.writeText(terminalOutput).catch(() => {});
+                        onNotify('Copied terminal output', 'success');
+                      }}
+                    >
+                      <Copy size={11} /> Copy
+                    </button>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 7px' }}
+                      onClick={() =>
+                        onInsertTextToChat(
+                          `Analyze this terminal output and fix any errors:\n\`\`\`\n${terminalOutput.slice(-3000)}\n\`\`\``
+                        )
+                      }
+                    >
+                      Send to Chat
+                    </button>
+                    {onClearTerminalOutput && (
+                      <button
+                        className="m3-chip"
+                        style={{ height: 24, fontSize: 11, padding: '0 7px' }}
+                        onClick={onClearTerminalOutput}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+              {['npm run verify', 'git status', 'git log -n 5 --oneline', 'npm test'].map((preset) => (
+                <button
+                  key={preset}
+                  className="m3-chip"
+                  disabled={terminalRunning}
+                  style={{ height: 23, fontSize: 10.5, padding: '0 8px', fontFamily: 'var(--md-font-mono)' }}
+                  onClick={() => {
+                    setTermHistory((h) => [preset, ...h.slice(0, 29)]);
+                    setTermHistIdx(-1);
+                    onRunTerminalCommand(preset);
+                  }}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
             <pre
+              ref={termPreRef}
               style={{
                 flex: 1,
                 margin: 0,
@@ -1537,23 +1708,43 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 overflowY: 'auto',
                 fontFamily: 'var(--md-font-mono)',
                 fontSize: 11.5,
-                whiteSpace: 'pre-wrap'
+                lineHeight: 1.48,
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word'
               }}
             >
-              {terminalOutput || `Ready in ${projectPath}\nType a command below...`}
+              {terminalOutput || `Ready in ${projectPath}\nType a PowerShell/cmd command below or click a quick preset above...`}
             </pre>
+
             <div style={{ display: 'flex', gap: 6 }}>
               <input
                 className="m3-input"
                 style={{ flex: 1, height: 32, fontSize: 12, fontFamily: 'var(--md-font-mono)' }}
-                placeholder="e.g. npm run typecheck"
+                placeholder="Run command (Up/Down for history)..."
                 value={termInput}
                 onChange={(e) => setTermInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && termInput.trim() && !terminalRunning) {
                     const cmd = termInput.trim();
+                    setTermHistory((h) => [cmd, ...h.slice(0, 29)]);
+                    setTermHistIdx(-1);
                     setTermInput('');
                     onRunTerminalCommand(cmd);
+                  } else if (e.key === 'ArrowUp' && termHistory.length > 0) {
+                    e.preventDefault();
+                    const nextIdx = Math.min(termHistIdx + 1, termHistory.length - 1);
+                    setTermHistIdx(nextIdx);
+                    setTermInput(termHistory[nextIdx] || '');
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    if (termHistIdx <= 0) {
+                      setTermHistIdx(-1);
+                      setTermInput('');
+                    } else {
+                      const nextIdx = termHistIdx - 1;
+                      setTermHistIdx(nextIdx);
+                      setTermInput(termHistory[nextIdx] || '');
+                    }
                   }
                 }}
               />
@@ -1564,6 +1755,8 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 onClick={() => {
                   const cmd = termInput.trim();
                   if (!cmd) return;
+                  setTermHistory((h) => [cmd, ...h.slice(0, 29)]);
+                  setTermHistIdx(-1);
                   setTermInput('');
                   onRunTerminalCommand(cmd);
                 }}
