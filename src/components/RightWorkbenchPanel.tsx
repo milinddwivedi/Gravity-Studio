@@ -27,13 +27,18 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   Save,
   Search,
   Send,
   Square,
   Terminal as TerminalIcon,
+  Trash2,
   Users,
-  X
+  X,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react';
 import { BrowserPanel } from './BrowserPanel';
 import { CustomizePanel } from './CustomizePanel';
@@ -63,34 +68,110 @@ export interface ParsedDiffFile {
   additions: number;
   deletions: number;
   lines: string[];
+  isDeleted?: boolean;
+}
+
+export function stripLineSuffix(rawPath: string): string {
+  return String(rawPath || '')
+    .trim()
+    .replace(/^@/, '')
+    .replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/i, '');
+}
+
+export function cleanGitStatusPath(rawLine: string): string {
+  let s = String(rawLine || '').trim();
+  // Strip git status --short 2-char status code + space (e.g. "M  src/App.tsx", "?? foo.ts", " R a -> b")
+  const m = rawLine.match(/^[ MADRCU?!]{2}\s+(.+)$/);
+  if (m && m[1]) {
+    s = m[1].trim();
+  }
+  if (s.includes(' -> ')) {
+    s = s.split(' -> ').pop()?.trim() || s;
+  }
+  if (s.startsWith('"') && s.endsWith('"')) {
+    s = s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  }
+  return s.replace(/\\/g, '/').replace(/^@/, '');
 }
 
 export function parseUnifiedGitDiff(rawDiff: string): ParsedDiffFile[] {
-  const raw = String(rawDiff || '');
-  if (!raw.trim()) return [];
-  const chunks = raw.split(/^diff --git /m).filter(Boolean);
-  const parsed: ParsedDiffFile[] = [];
+  const cleanedRaw = String(rawDiff || '')
+    .replace(/^===\s*(?:STAGED|UNSTAGED)\s+DIFF\s*===\s*$/gm, '')
+    .trim();
+  if (!cleanedRaw) return [];
+
+  const chunks = cleanedRaw.split(/^diff --git /m).filter((c) => c.trim().length > 0);
+  const byPath = new Map<string, ParsedDiffFile>();
+
   for (const chunk of chunks) {
     const lines = chunk.split(/\r?\n/);
     const header = lines[0] || '';
     const bMatch = header.match(/\sb\/(.+)$/);
     const aMatch = header.match(/^a\/(\S+)/);
-    const filePath = (bMatch?.[1] || aMatch?.[1] || 'unknown-file').trim();
+    if (!bMatch && !aMatch) continue;
+
+    const filePath = (bMatch?.[1] || aMatch?.[1] || '').trim().replace(/\\/g, '/');
+    if (!filePath) continue;
+
     let additions = 0;
     let deletions = 0;
+    let isDeleted = false;
     const bodyLines: string[] = [];
     for (let i = 1; i < lines.length; i++) {
       const l = lines[i];
-      if (l.startsWith('+++') || l.startsWith('---') || l.startsWith('index ') || l.startsWith('new file') || l.startsWith('deleted file')) {
+      if (l.startsWith('deleted file')) {
+        isDeleted = true;
+        continue;
+      }
+      if (
+        l.startsWith('+++') ||
+        l.startsWith('---') ||
+        l.startsWith('index ') ||
+        l.startsWith('new file') ||
+        /^===\s*(?:STAGED|UNSTAGED)\s+DIFF\s*===$/.test(l.trim())
+      ) {
         continue;
       }
       if (l.startsWith('+')) additions++;
       else if (l.startsWith('-')) deletions++;
       bodyLines.push(l);
     }
-    parsed.push({ path: filePath, additions, deletions, lines: bodyLines });
+
+    const existing = byPath.get(filePath);
+    if (existing) {
+      existing.additions += additions;
+      existing.deletions += deletions;
+      if (isDeleted) existing.isDeleted = true;
+      existing.lines = [...existing.lines, '@@ unstaged / additional chunk @@', ...bodyLines];
+    } else {
+      byPath.set(filePath, { path: filePath, additions, deletions, lines: bodyLines, isDeleted });
+    }
   }
-  return parsed;
+  return Array.from(byPath.values());
+}
+
+const COMMON_FILE_EXTENSIONS = new Set([
+  'ts', 'tsx', 'js', 'jsx', 'cjs', 'mjs', 'json', 'css', 'scss', 'html', 'htm',
+  'md', 'txt', 'py', 'yml', 'yaml', 'toml', 'lock', 'env', 'svg', 'png', 'jpg',
+  'jpeg', 'webp', 'gif', 'sh', 'ps1', 'bat', 'cmd', 'sql', 'rs', 'go', 'java'
+]);
+
+function looksLikeBrowserUrl(raw: string): boolean {
+  const q = raw.trim();
+  if (!q || /\s/.test(q)) return false;
+  if (/^https?:\/\//i.test(q)) return true;
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/i.test(q)) return true;
+  const domainMatch = q.match(/^[\w-]+\.([a-z]{2,})(\/.*)?$/i);
+  if (!domainMatch) return false;
+  return !COMMON_FILE_EXTENSIONS.has(domainMatch[1].toLowerCase());
+}
+
+function attachInlineChildren(nodes: FileNode[], targetPath: string, children: FileNode[]): FileNode[] {
+  return nodes.map((n) => {
+    if (n.path === targetPath) return { ...n, children };
+    if (n.children) return { ...n, children: attachInlineChildren(n.children, targetPath, children) };
+    return n;
+  });
 }
 
 function getFileTint(filename: string): string {
@@ -104,7 +185,7 @@ function getFileTint(filename: string): string {
 }
 
 function resolveAbsPath(projectPath: string, relOrAbs: string): string {
-  const clean = relOrAbs.trim().replace(/^@/, '');
+  const clean = stripLineSuffix(relOrAbs);
   if (/^[A-Za-z]:[\\/]/.test(clean) || clean.startsWith('/')) return clean;
   if (!projectPath) return clean;
   const sep = projectPath.includes('\\') ? '\\' : '/';
@@ -121,6 +202,10 @@ interface RightWorkbenchPanelProps {
   maximized: boolean;
   onSelectTab: (id: string) => void;
   onCloseTab: (id: string) => void;
+  onReorderTabs?: (fromId: string, toId: string) => void;
+  onRenameTab?: (id: string, title: string) => void;
+  onCloseOtherTabs?: (keepId: string) => void;
+  onCloseTabsToRight?: (tabId: string) => void;
   onOpenNewTabLauncher: () => void;
   onToggleMaximize: () => void;
   onClosePanel: () => void;
@@ -134,9 +219,12 @@ interface RightWorkbenchPanelProps {
   workspaceFiles: string[];
   changedFilesCount: number;
   backgroundTasks: BackgroundTaskEntry[];
+  onRemoveBackgroundTask?: (taskId: string) => void;
   onInsertMention: (relPath: string) => void;
   onInsertImageRegionComment: (label: string, dataUrl: string, regionText: string, comment: string) => void;
   onInsertTextToChat: (text: string) => void;
+  onFileSaved?: () => void;
+  onWorkspaceFilesChanged?: () => void;
   onNotify: (msg: string, kind?: 'success' | 'info' | 'error') => void;
   // Terminal live stream & control
   terminalOutput: string;
@@ -150,9 +238,11 @@ interface RightWorkbenchPanelProps {
   customAgents: CustomAgent[];
   onSpawnSideQuestionAgent: (question: string, initialQuote?: string) => Promise<SideAgentRecord | null>;
   onMessageSideAgent: (sideAgentId: string, text: string) => Promise<void>;
+  onStopSideAgent?: (sideAgentId: string) => void;
   onSpawnSideAgent: (agent: CustomAgent, taskText: string, useWorktree?: boolean) => void;
   onClearSideAgents: () => void;
   onSendReportToChat: (sa: SideAgentRecord) => void;
+  onWorktreeApplied?: () => void;
   // Embedded standard panel props
   orchestration: OrchestrationStatus | null;
   isBusy: boolean;
@@ -162,6 +252,7 @@ interface RightWorkbenchPanelProps {
   verifyingNow: boolean;
   artifacts: ArtifactItem[];
   onDeleteArtifact: (id: string) => void;
+  onRefreshArtifacts?: () => void;
   onSendArtifactToChat: (art: ArtifactItem) => void;
   notesState: ProjectNotesState;
   onUpdateNotes: (next: ProjectNotesState) => void;
@@ -176,6 +267,7 @@ interface RightWorkbenchPanelProps {
   settings: StudioSettings;
   onUpdateSettings: (patch: Partial<StudioSettings>) => void;
   onStartSelfEnhance: (promptText?: string) => void;
+  onRunQuickPrompt?: (promptText: string) => void;
   activeMessages?: SessionMessage[];
 }
 
@@ -189,6 +281,10 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     maximized,
     onSelectTab,
     onCloseTab,
+    onReorderTabs,
+    onRenameTab,
+    onCloseOtherTabs,
+    onCloseTabsToRight,
     onOpenNewTabLauncher,
     onToggleMaximize,
     onClosePanel,
@@ -201,9 +297,12 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     workspaceFiles,
     changedFilesCount,
     backgroundTasks,
+    onRemoveBackgroundTask,
     onInsertMention,
     onInsertImageRegionComment,
     onInsertTextToChat,
+    onFileSaved,
+    onWorkspaceFilesChanged,
     onNotify,
     terminalOutput,
     terminalRunning,
@@ -215,9 +314,11 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     customAgents,
     onSpawnSideQuestionAgent,
     onMessageSideAgent,
+    onStopSideAgent,
     onSpawnSideAgent,
     onClearSideAgents,
     onSendReportToChat,
+    onWorktreeApplied,
     orchestration,
     isBusy,
     onClearOrchestration,
@@ -226,6 +327,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     verifyingNow,
     artifacts,
     onDeleteArtifact,
+    onRefreshArtifacts,
     onSendArtifactToChat,
     notesState,
     onUpdateNotes,
@@ -239,7 +341,8 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     onRemoveCustomBookmark,
     settings,
     onUpdateSettings,
-    onStartSelfEnhance
+    onStartSelfEnhance,
+    onRunQuickPrompt
   } = props;
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0] || {
@@ -248,15 +351,23 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     title: 'Team'
   };
 
+  // Workbench tab strip drag & context menu state
+  const [dragWbTabId, setDragWbTabId] = useState<string | null>(null);
+  const [dropWbTabId, setDropWbTabId] = useState<string | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
+
   // Launcher state
   const [launcherQuery, setLauncherQuery] = useState('');
+  const [launcherSelectedIdx, setLauncherSelectedIdx] = useState(0);
 
   // Review tab state
   const [reviewDiffFiles, setReviewDiffFiles] = useState<ParsedDiffFile[]>([]);
+  const [reviewRawDiff, setReviewRawDiff] = useState('');
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewFilter, setReviewFilter] = useState('');
   const [collapsedDiffFiles, setCollapsedDiffFiles] = useState<Record<string, boolean>>({});
-  const [allDiffsCollapsed, setAllDiffsCollapsed] = useState(false);
+  const [checkpointBusy, setCheckpointBusy] = useState(false);
+  const reviewLoadSeqRef = useRef(0);
 
   // File tab state
   const [fileContent, setFileContent] = useState('');
@@ -264,33 +375,156 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileEditMode, setFileEditMode] = useState(false);
   const [fileDirty, setFileDirty] = useState(false);
+  const [pendingFileAction, setPendingFileAction] = useState<{
+    type: 'open' | 'readview' | 'reload' | 'switch-tab' | 'close-tab';
+    relPath?: string;
+    tabId?: string;
+  } | null>(null);
   const [fileViewMode, setFileViewMode] = useState<'code' | 'diff'>('code');
   const [showInlineTree, setShowInlineTree] = useState(false);
   const [inlineTree, setInlineTree] = useState<FileNode[]>([]);
+  const [inlineTreeProject, setInlineTreeProject] = useState<string>('');
+  const [inlineExpanded, setInlineExpanded] = useState<Record<string, boolean>>({});
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const fileMenuRef = useRef<HTMLDivElement | null>(null);
   const [perFileDiff, setPerFileDiff] = useState<ParsedDiffFile | null>(null);
   const codeLinesRef = useRef<HTMLDivElement | null>(null);
+  const fileLoadSeqRef = useRef(0);
+  const [fileFindOpen, setFileFindOpen] = useState(false);
+  const [fileFindQuery, setFileFindQuery] = useState('');
+  const [fileFindIdx, setFileFindIdx] = useState(0);
+  const fileFindInputRef = useRef<HTMLInputElement | null>(null);
 
   // Image tab state
   const [resolvedImgUrl, setResolvedImgUrl] = useState<string>('');
+  const [imgLoadError, setImgLoadError] = useState(false);
+  const [imgZoom, setImgZoom] = useState(1);
   const [imgDragStart, setImgDragStart] = useState<{ x: number; y: number } | null>(null);
   const [imgRegion, setImgRegion] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [imgComment, setImgComment] = useState('');
   const imgContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Terminal quick-input + command history state
+  // Terminal quick-input + persistent command history state
   const [termInput, setTermInput] = useState('');
   const [termHistory, setTermHistory] = useState<string[]>([]);
   const [termHistIdx, setTermHistIdx] = useState(-1);
   const termPreRef = useRef<HTMLPreElement | null>(null);
+  const taskOutputRef = useRef<HTMLDivElement | null>(null);
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Side Question state
-  const [sqInput, setSqInput] = useState('');
-  const [sqSending, setSqSending] = useState(false);
-  const [sqError, setSqError] = useState<string | null>(null);
+  // Side Question state (per-tab input & error)
+  const [sqInputs, setSqInputs] = useState<Record<string, string>>({});
+  const [sqSendingMap, setSqSendingMap] = useState<Record<string, boolean>>({});
+  const [sqErrors, setSqErrors] = useState<Record<string, string | null>>({});
   const [sqCopied, setSqCopied] = useState(false);
   const [sqLinkedAgentId, setSqLinkedAgentId] = useState<Record<string, string>>({});
+  const sqScrollRef = useRef<HTMLDivElement | null>(null);
+  const sqCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Dismiss popovers cleanly on outside click / Escape / blur
+  useEffect(() => {
+    if (!tabContextMenu && !fileMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (fileMenuOpen && fileMenuRef.current && !fileMenuRef.current.contains(e.target as Node)) {
+        setFileMenuOpen(false);
+      }
+      if (tabContextMenu) {
+        setTabContextMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFileMenuOpen(false);
+        setTabContextMenu(null);
+      }
+    };
+    const onBlur = () => {
+      setFileMenuOpen(false);
+      setTabContextMenu(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [tabContextMenu, fileMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (sqCopyTimerRef.current) clearTimeout(sqCopyTimerRef.current);
+    };
+  }, []);
+
+  // Purge per-tab side-question state when tabs are closed (prevents memory leaks / stale state)
+  useEffect(() => {
+    const live = new Set(tabs.map((t) => t.id));
+    const prune = <T,>(prev: Record<string, T>) => {
+      let changed = false;
+      const next: Record<string, T> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (live.has(k)) next[k] = v;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    };
+    setSqInputs(prune);
+    setSqErrors(prune);
+    setSqSendingMap(prune);
+    setSqLinkedAgentId(prune);
+  }, [tabs]);
+
+  useEffect(() => {
+    if (!projectPath) {
+      setTermHistory([]);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`gravity_term_hist_${projectPath}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setTermHistory(Array.isArray(parsed) ? parsed.slice(0, 30) : []);
+    } catch (err: any) {
+      setTermHistory([]);
+      onNotify('Could not load terminal history for this project.', 'error');
+    }
+    setTermHistIdx(-1);
+  }, [projectPath]);
+
+  const recordTermHistory = (cmd: string) => {
+    setTermHistory((prev) => {
+      const next = [cmd, ...prev.filter((x) => x !== cmd).slice(0, 29)];
+      if (projectPath) {
+        try {
+          localStorage.setItem(`gravity_term_hist_${projectPath}`, JSON.stringify(next));
+        } catch (err: any) {
+          onNotify('Could not save terminal history.', 'error');
+        }
+      }
+      return next;
+    });
+    setTermHistIdx(-1);
+  };
+
+  // Clear stuck image drag state even if mouseup fires outside the image container
+  useEffect(() => {
+    if (!imgDragStart) return;
+    const onWinUp = () => {
+      setImgDragStart(null);
+      setImgRegion((cur) => (cur && (cur.w < 12 || cur.h < 12) ? null : cur));
+    };
+    window.addEventListener('mouseup', onWinUp);
+    return () => window.removeEventListener('mouseup', onWinUp);
+  }, [imgDragStart]);
+
+  // Reset inline tree when switching projects
+  useEffect(() => {
+    setInlineTree([]);
+    setInlineTreeProject('');
+    setInlineExpanded({});
+    setCollapsedDiffFiles({});
+  }, [projectPath]);
 
   useEffect(() => {
     const activeEl = tabsScrollRef.current?.querySelector('[aria-selected="true"]') as HTMLElement | null;
@@ -307,27 +541,49 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
 
   // Load Review Diff when activeTab.kind === 'review'
   const loadReviewDiff = async () => {
-    if (!projectPath) return;
+    const seq = ++reviewLoadSeqRef.current;
+    if (!projectPath) {
+      setReviewDiffFiles([]);
+      setReviewRawDiff('');
+      setReviewLoading(false);
+      return;
+    }
     setReviewLoading(true);
     try {
       const res = await window.gravityAPI.getFullGitDiff(projectPath);
-      const parsed = parseUnifiedGitDiff(res?.fullDiff || '');
-      if (parsed.length === 0 && Array.isArray(res?.changedFiles) && res.changedFiles.length > 0) {
-        setReviewDiffFiles(
-          res.changedFiles.map((f: string) => ({
-            path: f,
-            additions: 0,
-            deletions: 0,
-            lines: ['(Modified or untracked workspace file — click Open File to inspect)']
-          }))
-        );
-      } else {
-        setReviewDiffFiles(parsed);
+      if (seq !== reviewLoadSeqRef.current) return;
+      const raw = res?.fullDiff || '';
+      setReviewRawDiff(raw);
+      const parsed = parseUnifiedGitDiff(raw);
+      const seenPaths = new Set(parsed.map((p) => p.path.toLowerCase()));
+      const extraChanged: ParsedDiffFile[] = [];
+      if (Array.isArray(res?.changedFiles)) {
+        for (const rawLine of res.changedFiles) {
+          const clean = cleanGitStatusPath(rawLine);
+          if (clean && !seenPaths.has(clean.toLowerCase())) {
+            seenPaths.add(clean.toLowerCase());
+            const isDel = /^\s*D/i.test(rawLine);
+            extraChanged.push({
+              path: clean,
+              additions: 0,
+              deletions: 0,
+              isDeleted: isDel,
+              lines: [
+                isDel
+                  ? '(Deleted file — inspect diff or restore from Git checkpoint)'
+                  : '(Untracked or binary workspace file — click Open to inspect)'
+              ]
+            });
+          }
+        }
       }
+      setReviewDiffFiles([...parsed, ...extraChanged]);
     } catch {
+      if (seq !== reviewLoadSeqRef.current) return;
       setReviewDiffFiles([]);
+      setReviewRawDiff('');
     } finally {
-      setReviewLoading(false);
+      if (seq === reviewLoadSeqRef.current) setReviewLoading(false);
     }
   };
 
@@ -337,30 +593,46 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     }
   }, [activeTab.kind, activeTab.id, projectPath, isBusy]);
 
+  const refreshPerFileDiff = async (filePath?: string) => {
+    if (!filePath || !projectPath) {
+      setPerFileDiff(null);
+      return;
+    }
+    try {
+      const diffRes = await window.gravityAPI.getFullGitDiff(projectPath).catch(() => null);
+      const parsed = parseUnifiedGitDiff(diffRes?.fullDiff || '');
+      const normRel = cleanGitStatusPath(filePath).toLowerCase();
+      const match =
+        parsed.find((d) => d.path.toLowerCase() === normRel) ||
+        parsed.find((d) => normRel.endsWith('/' + d.path.toLowerCase()) || d.path.toLowerCase().endsWith('/' + normRel));
+      setPerFileDiff(match || null);
+    } catch {
+      setPerFileDiff(null);
+    }
+  };
+
   // Load File Viewer content when activeTab.kind === 'file'
   const loadFileTabContent = async (filePath?: string) => {
     if (!filePath) return;
+    const seq = ++fileLoadSeqRef.current;
     const abs = resolveAbsPath(projectPath, filePath);
     setFileLoading(true);
     setFileError(null);
     setFileEditMode(false);
     setFileDirty(false);
+    setPendingFileAction(null);
     try {
       const content = await window.gravityAPI.readFile(abs);
+      if (seq !== fileLoadSeqRef.current) return;
       setFileContent(typeof content === 'string' ? content : '');
-      // Check if git diff exists for this file
-      if (projectPath) {
-        const diffRes = await window.gravityAPI.getFullGitDiff(projectPath).catch(() => null);
-        const parsed = parseUnifiedGitDiff(diffRes?.fullDiff || '');
-        const normRel = filePath.replace(/\\/g, '/').replace(/^@/, '');
-        const match = parsed.find((d) => normRel.endsWith(d.path) || d.path.endsWith(normRel));
-        setPerFileDiff(match || null);
-      }
+      await refreshPerFileDiff(filePath);
     } catch (err: any) {
+      if (seq !== fileLoadSeqRef.current) return;
       setFileError(err?.message || 'File not found or binary');
       setFileContent('');
+      setPerFileDiff(null);
     } finally {
-      setFileLoading(false);
+      if (seq === fileLoadSeqRef.current) setFileLoading(false);
     }
   };
 
@@ -369,8 +641,34 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
       loadFileTabContent(activeTab.filePath);
       setFileViewMode('code');
       setFileMenuOpen(false);
+      setFileFindOpen(false);
+      setFileFindQuery('');
+      setFileFindIdx(0);
     }
   }, [activeTab.kind, activeTab.id, activeTab.filePath, projectPath]);
+
+  const fileFindMatchLines = useMemo(() => {
+    const q = fileFindQuery.trim().toLowerCase();
+    if (!q || !fileContent) return [] as number[];
+    const lines = fileContent.split(/\r?\n/);
+    const hits: number[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].toLowerCase().includes(q)) hits.push(i + 1);
+    }
+    return hits;
+  }, [fileContent, fileFindQuery]);
+
+  useEffect(() => {
+    setFileFindIdx(0);
+  }, [fileFindQuery]);
+
+  useEffect(() => {
+    if (activeTab.kind === 'file' && fileFindOpen && fileFindMatchLines.length > 0 && codeLinesRef.current) {
+      const lineNum = fileFindMatchLines[Math.min(fileFindIdx, fileFindMatchLines.length - 1)];
+      const el = codeLinesRef.current.querySelector(`[data-line="${lineNum}"]`);
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [activeTab.kind, fileFindOpen, fileFindIdx, fileFindMatchLines]);
 
   useEffect(() => {
     if (activeTab.kind === 'file' && activeTab.startLine && codeLinesRef.current) {
@@ -382,16 +680,27 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
   }, [activeTab.kind, activeTab.startLine, fileContent, fileViewMode]);
 
   useEffect(() => {
-    if (showInlineTree && projectPath && inlineTree.length === 0) {
-      window.gravityAPI.listFiles(projectPath).then((nodes: FileNode[]) => setInlineTree(nodes || [])).catch(() => {});
+    if (showInlineTree && projectPath && inlineTreeProject !== projectPath) {
+      window.gravityAPI
+        .listFiles(projectPath)
+        .then((nodes: FileNode[]) => {
+          setInlineTree(Array.isArray(nodes) ? nodes : []);
+          setInlineTreeProject(projectPath);
+        })
+        .catch((err: any) => {
+          onNotify(err?.message || 'Could not load workspace tree.', 'error');
+        });
     }
-  }, [showInlineTree, projectPath]);
+  }, [showInlineTree, projectPath, inlineTreeProject]);
 
   // Load Image Preview
   useEffect(() => {
     if (activeTab.kind !== 'image') return;
+    let cancelled = false;
     setImgRegion(null);
     setImgComment('');
+    setImgLoadError(false);
+    setImgZoom(1);
     if (activeTab.imageDataUrl) {
       setResolvedImgUrl(activeTab.imageDataUrl);
       return;
@@ -401,24 +710,103 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
       window.gravityAPI
         .readImageDataUrl?.(abs)
         .then((res: any) => {
+          if (cancelled) return;
           if (res?.dataUrl) setResolvedImgUrl(res.dataUrl);
-          else setResolvedImgUrl('');
+          else {
+            setResolvedImgUrl('');
+            setImgLoadError(true);
+          }
         })
-        .catch(() => setResolvedImgUrl(''));
+        .catch(() => {
+          if (!cancelled) {
+            setResolvedImgUrl('');
+            setImgLoadError(true);
+          }
+        });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [activeTab.kind, activeTab.id, activeTab.imageDataUrl, activeTab.filePath, projectPath]);
 
   const handleSaveFile = async () => {
-    if (!activeTab.filePath) return;
+    if (!activeTab.filePath) return false;
     const abs = resolveAbsPath(projectPath, activeTab.filePath);
     try {
       await window.gravityAPI.writeFile({ filePath: abs, content: fileContent });
       setFileDirty(false);
+      setPendingFileAction(null);
+      await refreshPerFileDiff(activeTab.filePath);
+      onFileSaved?.();
       onNotify(`Saved ${activeTab.title}`, 'success');
+      return true;
     } catch (err: any) {
+      // Clear pending action even on failure so the stale-changes bar doesn't get stuck
+      setPendingFileAction(null);
+      setFileDirty(false);
       onNotify(err?.message || 'Could not save file', 'error');
+      return false;
     }
   };
+
+  const requestOpenInlineFile = (relPath: string) => {
+    if (fileEditMode && fileDirty && cleanGitStatusPath(activeTab.filePath || '') !== cleanGitStatusPath(relPath)) {
+      setPendingFileAction({ type: 'open', relPath });
+      return;
+    }
+    onOpenFileTab(relPath);
+  };
+
+  const renderInlineTreeNodes = (nodes: FileNode[], depth = 0): React.ReactNode =>
+    nodes.map((n) => {
+      if (n.isDirectory) {
+        const isOpen = Boolean(inlineExpanded[n.path]);
+        return (
+          <div key={n.path}>
+            <button
+              data-testid="inline-tree-folder"
+              className="ag-timeline-row"
+              style={{ height: 24, fontSize: 11.5, paddingLeft: 6 + depth * 10 }}
+              onClick={async () => {
+                const nextOpen = !isOpen;
+                setInlineExpanded((prev) => ({ ...prev, [n.path]: nextOpen }));
+                if (nextOpen && !n.children) {
+                  try {
+                    const kids = await window.gravityAPI.listFiles(n.path);
+                    setInlineTree((prev) => attachInlineChildren(prev, n.path, Array.isArray(kids) ? kids : []));
+                  } catch (err: any) {
+                    onNotify(err?.message || 'Could not load folder contents.', 'error');
+                  }
+                }
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                {isOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                <FolderOpen size={12} color="var(--md-sys-color-primary)" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.name}</span>
+              </span>
+            </button>
+            {isOpen && n.children && renderInlineTreeNodes(n.children, depth + 1)}
+          </div>
+        );
+      }
+      const rel = projectPath && n.path.startsWith(projectPath)
+        ? n.path.slice(projectPath.length).replace(/^[\\/]+/, '')
+        : n.path;
+      return (
+        <button
+          key={n.path}
+          className="ag-timeline-row"
+          style={{ height: 24, fontSize: 11.5, paddingLeft: 18 + depth * 10 }}
+          onClick={() => requestOpenInlineFile(rel.replace(/\\/g, '/'))}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+            <FileCode2 size={12} style={{ color: getFileTint(n.name), flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.name}</span>
+          </span>
+        </button>
+      );
+    });
 
   const tabIcon = (tab: WorkbenchTab) => {
     switch (tab.kind) {
@@ -453,12 +841,85 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
   const activeSideAgent = sideAgents.find((sa) => sa.id === activeSideQuestionId) || null;
 
   const activeTask = backgroundTasks.find((t) => t.id === activeTab.taskId) || null;
+  const sqInput = sqInputs[activeTab.id] || '';
+  const sqSending = Boolean(sqSendingMap[activeTab.id]);
+  const sqError = sqErrors[activeTab.id] || null;
+
+  useEffect(() => {
+    if (activeTab.kind === 'task' && taskOutputRef.current) {
+      taskOutputRef.current.scrollTop = taskOutputRef.current.scrollHeight;
+    }
+  }, [activeTask?.output, activeTab.kind]);
+
+  useEffect(() => {
+    if (activeTab.kind === 'side-question' && sqScrollRef.current) {
+      sqScrollRef.current.scrollTop = sqScrollRef.current.scrollHeight;
+    }
+  }, [activeTab.kind, activeSideAgent?.turns?.length, activeSideAgent?.fullOutput, activeSideAgent?.status, sqSending]);
+
+  const requestTabSwitch = (nextTabId: string) => {
+    setTabContextMenu(null);
+    if (nextTabId !== activeTab.id && activeTab.kind === 'file' && fileEditMode && fileDirty) {
+      setPendingFileAction({ type: 'switch-tab', tabId: nextTabId });
+      return;
+    }
+    onSelectTab(nextTabId);
+  };
+
+  const requestTabClose = (targetTabId: string) => {
+    if (targetTabId === activeTab.id && activeTab.kind === 'file' && fileEditMode && fileDirty) {
+      setPendingFileAction({ type: 'close-tab', tabId: targetTabId });
+      return;
+    }
+    onCloseTab(targetTabId);
+  };
+
+  const submitSideQuestion = async (overrideQuestion?: string) => {
+    const tabId = activeTab.id;
+    const q = (overrideQuestion ?? (sqInputs[tabId] || '')).trim();
+    if (!q || sqSendingMap[tabId] || activeSideAgent?.status === 'running') return;
+    if (!overrideQuestion) setSqInputs((prev) => ({ ...prev, [tabId]: '' }));
+    setSqErrors((prev) => ({ ...prev, [tabId]: null }));
+    setSqSendingMap((prev) => ({ ...prev, [tabId]: true }));
+    try {
+      if (activeSideAgent) {
+        await onMessageSideAgent(activeSideAgent.id, q);
+      } else {
+        onRenameTab?.(tabId, q.slice(0, 26));
+        const created = await onSpawnSideQuestionAgent(q, activeTab.initialQuote);
+        if (created?.id) {
+          setSqLinkedAgentId((prev) => ({ ...prev, [tabId]: created.id }));
+          props.onOpenTab({
+            ...activeTab,
+            title: q.slice(0, 26),
+            sideAgentId: created.id
+          });
+        } else {
+          setSqErrors((prev) => ({
+            ...prev,
+            [tabId]: 'Open a project folder first to run a Side Question.'
+          }));
+        }
+      }
+    } catch (err: any) {
+      setSqErrors((prev) => ({
+        ...prev,
+        [tabId]: err?.message || 'Could not answer side question right now.'
+      }));
+    } finally {
+      setSqSendingMap((prev) => ({ ...prev, [tabId]: false }));
+    }
+  };
 
   const filteredLauncherFiles = useMemo(() => {
     const q = launcherQuery.trim().toLowerCase();
-    if (!q || q.startsWith('http') || q.includes('localhost')) return [];
-    return workspaceFiles.filter((f) => f.toLowerCase().includes(q)).slice(0, 8);
+    if (!q || /^https?:\/\//i.test(q) || q.startsWith('localhost')) return [];
+    return workspaceFiles.filter((f) => f.toLowerCase().includes(q)).slice(0, 12);
   }, [launcherQuery, workspaceFiles]);
+
+  useEffect(() => {
+    setLauncherSelectedIdx(0);
+  }, [launcherQuery]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden' }}>
@@ -468,6 +929,11 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
           ref={tabsScrollRef}
           className="ag-workbench-tabs-scroll"
           style={{ paddingRight: 8 }}
+          onWheel={(e) => {
+            if (tabsScrollRef.current && Math.abs(e.deltaY) > 0) {
+              tabsScrollRef.current.scrollLeft += e.deltaY;
+            }
+          }}
         >
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab.id;
@@ -476,15 +942,41 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 key={tab.id}
                 role="tab"
                 aria-selected={isActive}
-                onClick={() => onSelectTab(tab.id)}
+                draggable={Boolean(onReorderTabs)}
+                onDragStart={() => setDragWbTabId(tab.id)}
+                onDragOver={(e) => {
+                  if (!dragWbTabId || dragWbTabId === tab.id) return;
+                  e.preventDefault();
+                  setDropWbTabId(tab.id);
+                }}
+                onDrop={() => {
+                  if (dragWbTabId && dragWbTabId !== tab.id) {
+                    onReorderTabs?.(dragWbTabId, tab.id);
+                  }
+                  setDragWbTabId(null);
+                  setDropWbTabId(null);
+                }}
+                onDragEnd={() => {
+                  setDragWbTabId(null);
+                  setDropWbTabId(null);
+                }}
+                onClick={() => requestTabSwitch(tab.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTabContextMenu({
+                    tabId: tab.id,
+                    x: Math.max(8, Math.min(e.clientX, window.innerWidth - 200)),
+                    y: Math.max(8, Math.min(e.clientY, window.innerHeight - 150))
+                  });
+                }}
                 onMouseDown={(e) => {
-                  if (e.button === 1 && tab.closable !== false) {
+                  if (e.button === 1 && tab.closable !== false && tabs.length > 1) {
                     e.preventDefault();
-                    onCloseTab(tab.id);
+                    requestTabClose(tab.id);
                   }
                 }}
                 title={tab.filePath || tab.title}
-                className={`ag-workbench-tab ${isActive ? 'active' : ''}`}
+                className={`ag-workbench-tab ${isActive ? 'active' : ''} ${dropWbTabId === tab.id ? 'ag-drop-target' : ''}`}
               >
                 <span style={{ flexShrink: 0, display: 'inline-flex' }}>{tabIcon(tab)}</span>
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
@@ -496,7 +988,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                     title="Close tab"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onCloseTab(tab.id);
+                      requestTabClose(tab.id);
                     }}
                   >
                     <X size={11} />
@@ -506,6 +998,49 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             );
           })}
         </div>
+
+        {tabContextMenu && (
+          <div
+            className="ag-context-menu"
+            style={{ left: tabContextMenu.x, top: tabContextMenu.y }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {tabs.length > 1 && (
+              <button
+                className="ag-timeline-row"
+                onClick={() => {
+                  const tid = tabContextMenu.tabId;
+                  setTabContextMenu(null);
+                  requestTabClose(tid);
+                }}
+              >
+                <span>Close Tab</span>
+              </button>
+            )}
+            {tabs.length > 1 && onCloseOtherTabs && (
+              <button
+                className="ag-timeline-row"
+                onClick={() => {
+                  onCloseOtherTabs(tabContextMenu.tabId);
+                  setTabContextMenu(null);
+                }}
+              >
+                <span>Close Other Tabs</span>
+              </button>
+            )}
+            {onCloseTabsToRight && tabs.findIndex((t) => t.id === tabContextMenu.tabId) < tabs.length - 1 && (
+              <button
+                className="ag-timeline-row"
+                onClick={() => {
+                  onCloseTabsToRight(tabContextMenu.tabId);
+                  setTabContextMenu(null);
+                }}
+              >
+                <span>Close Tabs to the Right</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <button
           data-testid="workbench-new-tab-btn"
@@ -554,36 +1089,99 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 }}
               />
               <input
+                data-testid="launcher-search-input"
                 className="m3-input"
                 autoFocus
-                style={{ height: 34, paddingLeft: 32, fontSize: 12.5, borderRadius: 10 }}
+                style={{ height: 34, paddingLeft: 32, paddingRight: launcherQuery ? 30 : 12, fontSize: 12.5, borderRadius: 10 }}
                 placeholder="Search files or enter a URL..."
                 value={launcherQuery}
                 onChange={(e) => setLauncherQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && launcherQuery.trim()) {
+                  if (e.key === 'ArrowDown' && filteredLauncherFiles.length > 0) {
+                    e.preventDefault();
+                    setLauncherSelectedIdx((i) => (i + 1) % filteredLauncherFiles.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp' && filteredLauncherFiles.length > 0) {
+                    e.preventDefault();
+                    setLauncherSelectedIdx((i) => (i - 1 + filteredLauncherFiles.length) % filteredLauncherFiles.length);
+                    return;
+                  }
+                  if (e.key === 'Escape' && launcherQuery) {
+                    e.preventDefault();
+                    setLauncherQuery('');
+                    return;
+                  }
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && launcherQuery.trim()) {
                     const q = launcherQuery.trim();
-                    if (/^https?:\/\//i.test(q) || q.includes('localhost') || /^[\w-]+\.[a-z]{2,}/i.test(q)) {
+                    const isExplicitUrl = /^https?:\/\//i.test(q) || /^localhost\b/i.test(q);
+                    if (isExplicitUrl) {
                       const target = /^https?:\/\//i.test(q) ? q : `http://${q}`;
+                      setLauncherQuery('');
                       onOpenBrowserUrl(target);
-                    } else if (filteredLauncherFiles[0]) {
-                      onOpenFileTab(filteredLauncherFiles[0]);
+                    } else if (filteredLauncherFiles.length > 0) {
+                      const picked = filteredLauncherFiles[Math.min(launcherSelectedIdx, filteredLauncherFiles.length - 1)];
+                      setLauncherQuery('');
+                      onOpenFileTab(picked);
+                    } else if (looksLikeBrowserUrl(q)) {
+                      const target = /^https?:\/\//i.test(q) ? q : `https://${q}`;
+                      setLauncherQuery('');
+                      onOpenBrowserUrl(target);
                     }
                   }
                 }}
               />
+              {launcherQuery && (
+                <button
+                  className="m3-icon-btn"
+                  style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', width: 22, height: 22, fontSize: 13 }}
+                  onClick={() => setLauncherQuery('')}
+                  title="Clear search"
+                >
+                  ×
+                </button>
+              )}
             </div>
 
-            {filteredLauncherFiles.length > 0 && (
+            {looksLikeBrowserUrl(launcherQuery) && (
+              <button
+                className="ag-timeline-row"
+                onClick={() => {
+                  const q = launcherQuery.trim();
+                  const target = /^https?:\/\//i.test(q)
+                    ? q
+                    : q.startsWith('localhost') || q.startsWith('127.')
+                      ? `http://${q}`
+                      : `https://${q}`;
+                  setLauncherQuery('');
+                  onOpenBrowserUrl(target);
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <Globe size={13} color="var(--md-sys-color-primary)" />
+                  <span>Open URL in Browser: <strong>{launcherQuery.trim()}</strong></span>
+                </span>
+              </button>
+            )}
+
+            {filteredLauncherFiles.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', padding: '2px 6px' }}>
-                  Matching Workspace Files
+                  Matching Workspace Files ({filteredLauncherFiles.length})
                 </div>
-                {filteredLauncherFiles.map((f) => (
+                {filteredLauncherFiles.map((f, idx) => (
                   <button
                     key={f}
                     className="ag-timeline-row"
-                    onClick={() => onOpenFileTab(f)}
+                    style={{
+                      background: idx === launcherSelectedIdx ? 'var(--md-sys-color-secondary-container)' : undefined,
+                      color: idx === launcherSelectedIdx ? 'var(--md-sys-color-on-secondary-container)' : undefined
+                    }}
+                    onMouseEnter={() => setLauncherSelectedIdx(idx)}
+                    onClick={() => {
+                      setLauncherQuery('');
+                      onOpenFileTab(f);
+                    }}
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                       <FileCode2 size={13} style={{ color: getFileTint(f), flexShrink: 0 }} />
@@ -592,7 +1190,11 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   </button>
                 ))}
               </div>
-            )}
+            ) : launcherQuery.trim() && !looksLikeBrowserUrl(launcherQuery) ? (
+              <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)', padding: '4px 6px' }}>
+                No workspace files match &ldquo;{launcherQuery.trim()}&rdquo;.
+              </div>
+            ) : null}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               {[
@@ -695,15 +1297,24 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   <button
                     key={sq.id}
                     className="ag-timeline-row"
-                    onClick={() =>
+                    onClick={() => {
+                      const existing = tabs.find(
+                        (t) =>
+                          t.kind === 'side-question' &&
+                          (t.sideAgentId === sq.id || sqLinkedAgentId[t.id] === sq.id)
+                      );
+                      if (existing) {
+                        requestTabSwitch(existing.id);
+                        return;
+                      }
                       props.onOpenTab({
                         id: `sq-existing-${sq.id}`,
                         kind: 'side-question',
                         title: sq.prompt.slice(0, 24) || 'Side Question',
                         closable: true,
                         sideAgentId: sq.id
-                      })
-                    }
+                      });
+                    }}
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                       <MessageSquarePlus size={13} color="var(--md-sys-color-primary)" style={{ flexShrink: 0 }} />
@@ -783,19 +1394,28 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <button
-                  className="m3-chip"
-                  style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                  onClick={() => {
-                    const next = !allDiffsCollapsed;
-                    setAllDiffsCollapsed(next);
-                    const map: Record<string, boolean> = {};
-                    reviewDiffFiles.forEach((f) => { map[f.path] = next; });
-                    setCollapsedDiffFiles(map);
-                  }}
-                >
-                  {allDiffsCollapsed ? 'Expand all' : 'Collapse all'}
-                </button>
+                {(() => {
+                  const visibleDiffs = reviewDiffFiles.filter(
+                    (f) => !reviewFilter.trim() || f.path.toLowerCase().includes(reviewFilter.toLowerCase())
+                  );
+                  const allCollapsedNow =
+                    visibleDiffs.length > 0 && visibleDiffs.every((f) => Boolean(collapsedDiffFiles[f.path]));
+                  return (
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      disabled={visibleDiffs.length === 0}
+                      onClick={() => {
+                        const next = !allCollapsedNow;
+                        const map: Record<string, boolean> = { ...collapsedDiffFiles };
+                        visibleDiffs.forEach((f) => { map[f.path] = next; });
+                        setCollapsedDiffFiles(map);
+                      }}
+                    >
+                      {allCollapsedNow ? 'Expand all' : 'Collapse all'}
+                    </button>
+                  );
+                })()}
                 <button
                   className="m3-icon-btn"
                   style={{ width: 25, height: 25 }}
@@ -804,19 +1424,47 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 >
                   <RefreshCw size={12} />
                 </button>
+                {reviewRawDiff && (
+                  <button
+                    className="m3-icon-btn"
+                    style={{ width: 25, height: 25 }}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(reviewRawDiff);
+                        onNotify('Copied full Git diff', 'success');
+                      } catch (err: any) {
+                        onNotify(err?.message || 'Could not copy diff.', 'error');
+                      }
+                    }}
+                    title="Copy full Git diff"
+                  >
+                    <Copy size={12} />
+                  </button>
+                )}
                 <button
                   className="m3-chip"
                   style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                  disabled={!projectPath || checkpointBusy}
                   onClick={async () => {
-                    if (!projectPath) return;
-                    const res = await window.gravityAPI.createGitCheckpoint({
-                      projectDir: projectPath,
-                      label: 'review'
-                    });
-                    onNotify(res?.message || 'Git checkpoint saved', 'success');
+                    if (!projectPath || checkpointBusy) return;
+                    setCheckpointBusy(true);
+                    try {
+                      const res = await window.gravityAPI.createGitCheckpoint({
+                        projectDir: projectPath,
+                        label: 'review'
+                      });
+                      onNotify(
+                        res?.message || 'Git checkpoint checked',
+                        res?.ok ? 'success' : 'error'
+                      );
+                    } catch (err: any) {
+                      onNotify(err?.message || 'Could not create Git checkpoint', 'error');
+                    } finally {
+                      setCheckpointBusy(false);
+                    }
                   }}
                 >
-                  <GitBranch size={11} /> Checkpoint
+                  <GitBranch size={11} /> {checkpointBusy ? 'Saving...' : 'Checkpoint'}
                 </button>
               </div>
             </div>
@@ -840,10 +1488,25 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 <div style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
                   Working tree is clean — no uncommitted changes yet.
                 </div>
-              ) : (
-                reviewDiffFiles
-                  .filter((f) => !reviewFilter.trim() || f.path.toLowerCase().includes(reviewFilter.toLowerCase()))
-                  .map((file) => {
+              ) : (() => {
+                const visibleDiffs = reviewDiffFiles.filter(
+                  (f) => !reviewFilter.trim() || f.path.toLowerCase().includes(reviewFilter.toLowerCase())
+                );
+                if (visibleDiffs.length === 0) {
+                  return (
+                    <div style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: 'var(--md-sys-color-on-surface-variant)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                      <div>No changed files match &ldquo;{reviewFilter}&rdquo;.</div>
+                      <button
+                        className="m3-btn m3-btn-tonal"
+                        style={{ height: 26, fontSize: 11, padding: '0 10px' }}
+                        onClick={() => setReviewFilter('')}
+                      >
+                        Clear Filter
+                      </button>
+                    </div>
+                  );
+                }
+                return visibleDiffs.map((file) => {
                     const collapsed = Boolean(collapsedDiffFiles[file.path]);
                     const base = file.path.split('/').pop() || file.path;
                     const dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '';
@@ -889,11 +1552,27 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                             )}
                           </button>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                            {file.isDeleted && (
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  padding: '1px 6px',
+                                  borderRadius: 9999,
+                                  background: 'var(--md-sys-color-error-container)',
+                                  color: 'var(--md-sys-color-on-error-container)'
+                                }}
+                              >
+                                Deleted
+                              </span>
+                            )}
                             <span style={{ fontSize: 11, color: '#16a34a', fontWeight: 600 }}>+{file.additions}</span>
                             <span style={{ fontSize: 11, color: '#dc2626', fontWeight: 600 }}>-{file.deletions}</span>
                             <button
                               className="m3-chip"
                               style={{ height: 22, fontSize: 10.5, padding: '0 7px' }}
+                              disabled={Boolean(file.isDeleted)}
+                              title={file.isDeleted ? 'File was deleted in working tree' : 'Open file in editor tab'}
                               onClick={() => onOpenFileTab(file.path)}
                             >
                               Open
@@ -935,9 +1614,10 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                                   <span>{line || ' '}</span>
                                   {(line.startsWith('+') || line.startsWith('-')) && (
                                     <button
-                                      onClick={() =>
-                                        onInsertTextToChat(`Regarding \`${file.path}\` diff (\`${line.slice(0, 60).trim()}\`): `)
-                                      }
+                                      onClick={() => {
+                                        onInsertTextToChat(`Regarding \`${file.path}\` diff (\`${line.slice(0, 60).trim()}\`): `);
+                                        onNotify('Added diff comment reference to Chat', 'info');
+                                      }}
                                       title="Comment on this diff line in chat"
                                       style={{
                                         border: 'none',
@@ -968,8 +1648,8 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                         )}
                       </div>
                     );
-                  })
-              )}
+                  });
+              })()}
             </div>
           </div>
         )}
@@ -978,7 +1658,17 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
         {activeTab.kind === 'file' && (
           <div
             data-testid="workbench-file-tab"
-            style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}
+            tabIndex={-1}
+            onKeyDown={(e) => {
+              if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+                e.preventDefault();
+                e.stopPropagation();
+                setFileViewMode('code');
+                setFileFindOpen((v) => !v);
+                setTimeout(() => fileFindInputRef.current?.focus(), 40);
+              }
+            }}
+            style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative', outline: 'none' }}
           >
             <div
               style={{
@@ -993,6 +1683,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
                 <button
+                  data-testid="file-inline-tree-toggle"
                   className={`m3-icon-btn ${showInlineTree ? 'active' : ''}`}
                   style={{ width: 25, height: 25 }}
                   onClick={() => setShowInlineTree((v) => !v)}
@@ -1013,6 +1704,8 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 >
                   {activeTab.filePath}
                   {activeTab.startLine ? ` #L${activeTab.startLine}${activeTab.endLine ? `-${activeTab.endLine}` : ''}` : ''}
+                  {fileContent ? ` · ${fileContent.split(/\r?\n/).length}L` : ''}
+                  {fileDirty ? ' •' : ''}
                 </span>
               </div>
 
@@ -1021,15 +1714,65 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   <button
                     className={`m3-chip ${fileViewMode === 'diff' ? 'active' : ''}`}
                     style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                    onClick={() => setFileViewMode((m) => (m === 'code' ? 'diff' : 'code'))}
+                    onClick={() => {
+                      const nextMode = fileViewMode === 'code' ? 'diff' : 'code';
+                      setFileViewMode(nextMode);
+                      if (nextMode === 'diff') setFileEditMode(false);
+                    }}
                   >
                     {fileViewMode === 'diff' ? 'Code' : `Diff (+${perFileDiff.additions} -${perFileDiff.deletions})`}
                   </button>
                 )}
                 <button
+                  data-testid="file-find-toggle"
+                  className={`m3-icon-btn ${fileFindOpen ? 'active' : ''}`}
+                  style={{ width: 25, height: 25 }}
+                  disabled={fileLoading || Boolean(fileError)}
+                  onClick={() => {
+                    setFileViewMode('code');
+                    setFileFindOpen((v) => {
+                      const next = !v;
+                      if (next) setTimeout(() => fileFindInputRef.current?.focus(), 40);
+                      return next;
+                    });
+                  }}
+                  title="Find inside file (Ctrl+F)"
+                >
+                  <Search size={12} />
+                </button>
+                <button
+                  data-testid="file-reload-btn"
+                  className="m3-icon-btn"
+                  style={{ width: 25, height: 25 }}
+                  disabled={fileLoading}
+                  onClick={() => {
+                    if (fileEditMode && fileDirty) {
+                      setPendingFileAction({ type: 'reload' });
+                      return;
+                    }
+                    loadFileTabContent(activeTab.filePath);
+                  }}
+                  title="Reload file from disk"
+                >
+                  <RefreshCw size={12} />
+                </button>
+                <button
+                  data-testid="file-edit-toggle"
                   className={`m3-chip ${fileEditMode ? 'active' : ''}`}
                   style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                  onClick={() => setFileEditMode((v) => !v)}
+                  disabled={fileLoading || Boolean(fileError)}
+                  onClick={() => {
+                    if (fileEditMode && fileDirty) {
+                      setPendingFileAction({ type: 'readview' });
+                      return;
+                    }
+                    const nextEdit = !fileEditMode;
+                    setFileEditMode(nextEdit);
+                    if (nextEdit) {
+                      setFileViewMode('code');
+                      setFileFindOpen(false);
+                    }
+                  }}
                 >
                   <Pencil size={11} /> {fileEditMode ? 'Read View' : 'Edit'}
                 </button>
@@ -1042,60 +1785,231 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                     <Save size={11} /> Save
                   </button>
                 )}
-                <button
-                  className="m3-icon-btn"
-                  style={{ width: 25, height: 25 }}
-                  onClick={() => setFileMenuOpen((v) => !v)}
-                  title="File actions"
-                >
-                  <MoreVertical size={13} />
-                </button>
+                <div ref={fileMenuRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                  <button
+                    data-testid="file-more-menu-btn"
+                    className="m3-icon-btn"
+                    style={{ width: 25, height: 25 }}
+                    onClick={() => setFileMenuOpen((v) => !v)}
+                    title="File actions"
+                  >
+                    <MoreVertical size={13} />
+                  </button>
+
+                  {fileMenuOpen && activeTab.filePath && (
+                    <div
+                      data-testid="file-more-menu"
+                      className="ag-context-menu"
+                      style={{ position: 'absolute', top: 30, right: 0 }}
+                    >
+                      <button
+                        className="ag-timeline-row"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(fileContent);
+                            onNotify('Copied file content', 'success');
+                          } catch (err: any) {
+                            onNotify(err?.message || 'Could not copy file content.', 'error');
+                          }
+                          setFileMenuOpen(false);
+                        }}
+                      >
+                        <span>Copy Content</span>
+                      </button>
+                      <button
+                        className="ag-timeline-row"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(`@${activeTab.filePath}`);
+                            onNotify(`Copied @${activeTab.filePath}`, 'success');
+                          } catch (err: any) {
+                            onNotify(err?.message || 'Could not copy path.', 'error');
+                          }
+                          setFileMenuOpen(false);
+                        }}
+                      >
+                        <span>Copy @Path</span>
+                      </button>
+                      <button
+                        className="ag-timeline-row"
+                        onClick={() => {
+                          onInsertMention(activeTab.filePath!);
+                          setFileMenuOpen(false);
+                        }}
+                      >
+                        <span>Mention in Chat</span>
+                      </button>
+                      <button
+                        data-testid="file-menu-download"
+                        className="ag-timeline-row"
+                        onClick={() => {
+                          const blob = new Blob([fileContent], { type: 'text/plain;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = activeTab.filePath!.split(/[\\/]/).pop() || 'file.txt';
+                          a.click();
+                          URL.revokeObjectURL(url);
+                          setFileMenuOpen(false);
+                        }}
+                      >
+                        <span>Download File</span>
+                      </button>
+                      <button
+                        className="ag-timeline-row"
+                        onClick={() => {
+                          window.gravityAPI.revealFile(resolveAbsPath(projectPath, activeTab.filePath!));
+                          setFileMenuOpen(false);
+                        }}
+                      >
+                        <span>Show in File Explorer</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
-            {fileMenuOpen && activeTab.filePath && (
+            {pendingFileAction && (
               <div
-                className="ag-context-menu"
-                style={{ position: 'absolute', top: 38, right: 10 }}
-                onMouseLeave={() => setFileMenuOpen(false)}
+                style={{
+                  padding: '6px 10px',
+                  borderBottom: '1px solid var(--md-sys-color-outline-variant)',
+                  background: 'var(--md-sys-color-secondary-container)',
+                  color: 'var(--md-sys-color-on-secondary-container)',
+                  fontSize: 11.5,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  flexWrap: 'wrap'
+                }}
               >
-                <button
-                  className="ag-timeline-row"
-                  onClick={() => {
-                    navigator.clipboard.writeText(fileContent).catch(() => {});
-                    onNotify('Copied file content', 'success');
-                    setFileMenuOpen(false);
+                <span>You have unsaved edits in {activeTab.title}.</span>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    className="m3-btn m3-btn-filled"
+                    style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                    onClick={async () => {
+                      const action = pendingFileAction;
+                      const ok = await handleSaveFile();
+                      if (!ok) return;
+                      if (action.type === 'open' && action.relPath) onOpenFileTab(action.relPath);
+                      else if (action.type === 'readview') setFileEditMode(false);
+                      else if (action.type === 'reload') loadFileTabContent(activeTab.filePath);
+                      else if (action.type === 'switch-tab' && action.tabId) onSelectTab(action.tabId);
+                      else if (action.type === 'close-tab' && action.tabId) onCloseTab(action.tabId);
+                    }}
+                  >
+                    Save
+                  </button>
+                  <button
+                    className="m3-chip"
+                    style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                    onClick={() => {
+                      const action = pendingFileAction;
+                      setPendingFileAction(null);
+                      setFileDirty(false);
+                      if (action.type === 'open' && action.relPath) {
+                        onOpenFileTab(action.relPath);
+                      } else if (action.type === 'switch-tab' && action.tabId) {
+                        setFileEditMode(false);
+                        onSelectTab(action.tabId);
+                      } else if (action.type === 'close-tab' && action.tabId) {
+                        setFileEditMode(false);
+                        onCloseTab(action.tabId);
+                      } else {
+                        loadFileTabContent(activeTab.filePath);
+                      }
+                    }}
+                  >
+                    Discard
+                  </button>
+                  <button
+                    className="m3-btn m3-btn-text"
+                    style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                    onClick={() => setPendingFileAction(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {fileFindOpen && !fileEditMode && fileViewMode === 'code' && (
+              <div
+                data-testid="file-find-bar"
+                style={{
+                  padding: '5px 10px',
+                  borderBottom: '1px solid var(--md-sys-color-outline-variant)',
+                  background: 'var(--md-sys-color-surface-container)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6
+                }}
+              >
+                <Search size={12} color="var(--md-sys-color-primary)" />
+                <input
+                  ref={fileFindInputRef}
+                  data-testid="file-find-input"
+                  className="m3-input"
+                  style={{ height: 24, fontSize: 11.5, padding: '0 8px', flex: 1 }}
+                  placeholder="Find in file..."
+                  value={fileFindQuery}
+                  onChange={(e) => setFileFindQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && fileFindMatchLines.length > 0) {
+                      e.preventDefault();
+                      setFileFindIdx((i) =>
+                        e.shiftKey
+                          ? (i - 1 + fileFindMatchLines.length) % fileFindMatchLines.length
+                          : (i + 1) % fileFindMatchLines.length
+                      );
+                    } else if (e.key === 'Escape') {
+                      setFileFindOpen(false);
+                      setFileFindQuery('');
+                    }
                   }}
-                >
-                  <span>Copy Content</span>
-                </button>
+                />
+                {fileFindQuery.trim() && (
+                  <span style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', whiteSpace: 'nowrap' }}>
+                    {fileFindMatchLines.length > 0
+                      ? `${fileFindIdx + 1}/${fileFindMatchLines.length}`
+                      : '0 matches'}
+                  </span>
+                )}
+                {fileFindMatchLines.length > 1 && (
+                  <>
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 22, height: 22 }}
+                      onClick={() =>
+                        setFileFindIdx((i) => (i - 1 + fileFindMatchLines.length) % fileFindMatchLines.length)
+                      }
+                      title="Previous match"
+                    >
+                      ▲
+                    </button>
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 22, height: 22 }}
+                      onClick={() => setFileFindIdx((i) => (i + 1) % fileFindMatchLines.length)}
+                      title="Next match"
+                    >
+                      ▼
+                    </button>
+                  </>
+                )}
                 <button
-                  className="ag-timeline-row"
+                  className="m3-icon-btn"
+                  style={{ width: 22, height: 22 }}
                   onClick={() => {
-                    navigator.clipboard.writeText(`@${activeTab.filePath}`).catch(() => {});
-                    onNotify(`Copied @${activeTab.filePath}`, 'success');
-                    setFileMenuOpen(false);
+                    setFileFindOpen(false);
+                    setFileFindQuery('');
                   }}
+                  title="Close search"
                 >
-                  <span>Copy @Path</span>
-                </button>
-                <button
-                  className="ag-timeline-row"
-                  onClick={() => {
-                    onInsertMention(activeTab.filePath!);
-                    setFileMenuOpen(false);
-                  }}
-                >
-                  <span>Mention in Chat</span>
-                </button>
-                <button
-                  className="ag-timeline-row"
-                  onClick={() => {
-                    window.gravityAPI.revealFile(resolveAbsPath(projectPath, activeTab.filePath!));
-                    setFileMenuOpen(false);
-                  }}
-                >
-                  <span>Show in File Explorer</span>
+                  <X size={12} />
                 </button>
               </div>
             )}
@@ -1103,6 +2017,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
               {showInlineTree && (
                 <div
+                  data-testid="file-inline-tree-panel"
                   style={{
                     width: 190,
                     flexShrink: 0,
@@ -1112,27 +2027,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                     background: 'var(--md-sys-color-surface-container-low)'
                   }}
                 >
-                  {inlineTree.map((n) => (
-                    <button
-                      key={n.path}
-                      className="ag-timeline-row"
-                      style={{ height: 24, fontSize: 11.5 }}
-                      onClick={() => {
-                        const rel = projectPath && n.path.startsWith(projectPath)
-                          ? n.path.slice(projectPath.length).replace(/^[\\/]+/, '')
-                          : n.path;
-                        if (!n.isDirectory) onOpenFileTab(rel);
-                        else {
-                          props.onOpenTab({ id: 'tab-files', kind: 'files', title: 'Files', closable: true });
-                        }
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                        {n.isDirectory ? <FolderOpen size={12} color="var(--md-sys-color-primary)" /> : <FileCode2 size={12} style={{ color: getFileTint(n.name) }} />}
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.name}</span>
-                      </span>
-                    </button>
-                  ))}
+                  {renderInlineTreeNodes(inlineTree)}
                 </div>
               )}
 
@@ -1167,6 +2062,17 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                       if (e.ctrlKey && e.key.toLowerCase() === 's') {
                         e.preventDefault();
                         handleSaveFile();
+                      } else if (e.key === 'Tab' && !e.shiftKey) {
+                        e.preventDefault();
+                        const el = e.currentTarget;
+                        const s = el.selectionStart;
+                        const end = el.selectionEnd;
+                        const next = fileContent.slice(0, s) + '  ' + fileContent.slice(end);
+                        setFileContent(next);
+                        setFileDirty(true);
+                        requestAnimationFrame(() => {
+                          el.selectionStart = el.selectionEnd = s + 2;
+                        });
                       }
                     }}
                     style={{
@@ -1191,11 +2097,22 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                         typeof activeTab.startLine === 'number' &&
                         ln >= activeTab.startLine &&
                         ln <= (activeTab.endLine ?? activeTab.startLine);
+                      const isFindActive =
+                        fileFindOpen &&
+                        fileFindMatchLines.length > 0 &&
+                        fileFindMatchLines[Math.min(fileFindIdx, fileFindMatchLines.length - 1)] === ln;
+                      const isFindMatch = fileFindOpen && fileFindMatchLines.includes(ln);
                       return (
                         <div
                           key={ln}
                           data-line={ln}
-                          className={inRange ? 'ag-line-highlight' : undefined}
+                          className={
+                            isFindActive
+                              ? 'ag-line-highlight ag-search-hit-active'
+                              : inRange || isFindMatch
+                                ? 'ag-line-highlight'
+                                : undefined
+                          }
                           style={{ display: 'flex', gap: 12, padding: '0 10px' }}
                         >
                           <span style={{ width: 38, textAlign: 'right', userSelect: 'none', opacity: 0.45, flexShrink: 0 }}>
@@ -1218,10 +2135,63 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             data-testid="workbench-image-tab"
             style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}
           >
-            <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)' }}>
-              Drag across the image to select a region to comment
+            <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                Drag across the image to select a region to comment
+              </div>
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                {resolvedImgUrl && !imgLoadError && (
+                  <>
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 22, height: 22 }}
+                      onClick={() => setImgZoom((z) => Math.max(0.5, Number((z - 0.2).toFixed(2))))}
+                      title="Zoom out image"
+                    >
+                      <ZoomOut size={11} />
+                    </button>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 22, fontSize: 10.5, padding: '0 6px' }}
+                      onClick={() => setImgZoom(1)}
+                      title="Reset image zoom to 100%"
+                    >
+                      {Math.round(imgZoom * 100)}%
+                    </button>
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 22, height: 22 }}
+                      onClick={() => setImgZoom((z) => Math.min(2, Number((z + 0.2).toFixed(2))))}
+                      title="Zoom in image"
+                    >
+                      <ZoomIn size={11} />
+                    </button>
+                    {imgRegion && (
+                      <button
+                        className="m3-chip"
+                        style={{ height: 23, fontSize: 11, padding: '0 8px' }}
+                        onClick={() => setImgRegion(null)}
+                      >
+                        Reset Region
+                      </button>
+                    )}
+                    <button
+                      className="m3-chip"
+                      style={{ height: 23, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => {
+                        const a = document.createElement('a');
+                        a.href = resolvedImgUrl;
+                        a.download = activeTab.imageLabel || 'image-preview.png';
+                        a.click();
+                      }}
+                    >
+                      <Download size={11} /> Download
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
-            {resolvedImgUrl ? (
+            {resolvedImgUrl && !imgLoadError ? (
               <div
                 ref={imgContainerRef}
                 style={{
@@ -1254,16 +2224,20 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 }}
                 onMouseUp={() => {
                   setImgDragStart(null);
-                  if (imgRegion && (imgRegion.w < 12 || imgRegion.h < 12)) {
-                    setImgRegion(null);
-                  }
+                  setImgRegion((cur) => (cur && (cur.w < 12 || cur.h < 12) ? null : cur));
                 }}
               >
                 <img
                   src={resolvedImgUrl}
                   alt={activeTab.imageLabel || activeTab.title}
                   draggable={false}
-                  style={{ maxWidth: '100%', maxHeight: 420, display: 'block' }}
+                  onError={() => setImgLoadError(true)}
+                  style={{
+                    maxWidth: imgZoom === 1 ? '100%' : undefined,
+                    width: imgZoom === 1 ? undefined : `${Math.round(imgZoom * 100)}%`,
+                    maxHeight: imgZoom === 1 ? 420 : undefined,
+                    display: 'block'
+                  }}
                 />
                 {imgRegion && imgRegion.w >= 8 && imgRegion.h >= 8 && (
                   <div
@@ -1292,9 +2266,25 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   className="m3-input"
                   autoFocus
                   style={{ height: 32, fontSize: 12 }}
-                  placeholder="Leave a comment about this region..."
+                  placeholder="Leave a comment about this region (Enter to attach)..."
                   value={imgComment}
                   onChange={(e) => setImgComment(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && imgComment.trim()) {
+                      const regionStr = `${imgRegion.w}x${imgRegion.h} at (${imgRegion.x},${imgRegion.y})`;
+                      onInsertImageRegionComment(
+                        activeTab.imageLabel || activeTab.title,
+                        resolvedImgUrl,
+                        regionStr,
+                        imgComment.trim()
+                      );
+                      onNotify('Attached image region comment to Chat', 'success');
+                      setImgRegion(null);
+                      setImgComment('');
+                    } else if (e.key === 'Escape') {
+                      setImgRegion(null);
+                    }
+                  }}
                 />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                   <button className="m3-btn m3-btn-text" style={{ height: 28, fontSize: 11.5 }} onClick={() => setImgRegion(null)}>
@@ -1312,6 +2302,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                         regionStr,
                         imgComment.trim()
                       );
+                      onNotify('Attached image region comment to Chat', 'success');
                       setImgRegion(null);
                       setImgComment('');
                     }}
@@ -1354,12 +2345,32 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                       <Square size={10} /> Stop
                     </button>
                   )}
+                  {activeTask.status !== 'running' && activeTask.source === 'terminal' && activeTask.command && (
+                    <button
+                      className="m3-chip"
+                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                      disabled={terminalRunning}
+                      onClick={() => {
+                        recordTermHistory(activeTask.command!);
+                        onRunTerminalCommand(activeTask.command!);
+                        props.onOpenTab({ id: 'tab-terminal', kind: 'terminal', title: 'Terminal', closable: true });
+                      }}
+                      title="Re-run this command in Terminal"
+                    >
+                      <RotateCw size={11} /> Re-run
+                    </button>
+                  )}
                   <button
                     className="m3-icon-btn"
                     style={{ width: 24, height: 24 }}
-                    onClick={() => {
-                      navigator.clipboard.writeText(activeTask.output).catch(() => {});
-                      onNotify('Copied task output', 'success');
+                    disabled={!activeTask.output?.trim()}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(activeTask.output);
+                        onNotify('Copied task output', 'success');
+                      } catch (err: any) {
+                        onNotify(err?.message || 'Could not copy task output.', 'error');
+                      }
                     }}
                     title="Copy output"
                   >
@@ -1368,6 +2379,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   <button
                     className="m3-chip"
                     style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                    disabled={!activeTask.output?.trim()}
                     onClick={() =>
                       onInsertTextToChat(
                         `Analyze this output from "${activeTask.title}":\n\`\`\`\n${activeTask.output.slice(-3000)}\n\`\`\``
@@ -1376,6 +2388,19 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   >
                     Send to Chat
                   </button>
+                  {onRemoveBackgroundTask && activeTask.status !== 'running' && (
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 24, height: 24 }}
+                      title="Remove from history"
+                      onClick={() => {
+                        onRemoveBackgroundTask(activeTask.id);
+                        onCloseTab(activeTab.id);
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1396,7 +2421,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                     {activeTask.command}
                   </div>
                 )}
-                <div style={{ flex: 1, overflowY: 'auto', padding: '8px 0', fontFamily: 'var(--md-font-mono)', fontSize: 11.5, lineHeight: 1.5 }}>
+                <div ref={taskOutputRef} style={{ flex: 1, overflowY: 'auto', padding: '8px 0', fontFamily: 'var(--md-font-mono)', fontSize: 11.5, lineHeight: 1.5 }}>
                   {(activeTask.output || '(Waiting for output...)').split(/\r?\n/).map((line, i) => (
                     <div key={i} style={{ display: 'flex', gap: 10, padding: '0 10px' }}>
                       <span style={{ width: 28, textAlign: 'right', opacity: 0.4, userSelect: 'none', flexShrink: 0 }}>
@@ -1416,7 +2441,36 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
         )}
 
         {/* 6. INTERCONNECTED SIDE QUESTION PARALLEL CHAT */}
-        {activeTab.kind === 'side-question' && (
+        {activeTab.kind === 'side-question' && (() => {
+          const sqTurns =
+            activeSideAgent && Array.isArray(activeSideAgent.turns) && activeSideAgent.turns.length > 0
+              ? activeSideAgent.turns
+              : activeSideAgent
+                ? [
+                    { role: 'user' as const, text: activeSideAgent.prompt, createdAt: activeSideAgent.createdAt },
+                    ...(activeSideAgent.fullOutput || activeSideAgent.summary
+                      ? [
+                          {
+                            role: 'assistant' as const,
+                            text: activeSideAgent.fullOutput || activeSideAgent.summary,
+                            createdAt: activeSideAgent.completedAt || activeSideAgent.createdAt
+                          }
+                        ]
+                      : [])
+                  ]
+                : [];
+          const latestAssistantTurn = [...sqTurns].reverse().find((t) => t.role === 'assistant');
+          const sqLatestAnswer =
+            latestAssistantTurn?.text || activeSideAgent?.fullOutput || activeSideAgent?.summary || '';
+          const sqFullTranscript = sqTurns
+            .map((t) => `${t.role === 'user' ? 'You' : 'Side Answer'}: ${t.text}`)
+            .join('\n\n') || sqLatestAnswer;
+          const sqCanRetry = Boolean(
+            activeSideAgent &&
+              activeSideAgent.status !== 'running' &&
+              (activeSideAgent.status === 'error' || sqError)
+          );
+          return (
           <div
             data-testid="workbench-side-question-tab"
             style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 12, gap: 10 }}
@@ -1426,15 +2480,41 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 Side Question {activeSideAgent?.status === 'running' || sqSending ? '· Thinking...' : ''}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                {activeSideAgent?.fullOutput && (
+                {activeSideAgent?.status === 'running' && onStopSideAgent && (
+                  <button
+                    className="m3-chip"
+                    style={{ height: 24, fontSize: 11, padding: '0 8px', color: 'var(--md-sys-color-error)' }}
+                    onClick={() => onStopSideAgent(activeSideAgent.id)}
+                  >
+                    <Square size={10} /> Stop
+                  </button>
+                )}
+                {sqCanRetry && (
+                  <button
+                    className="m3-chip"
+                    style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                    onClick={() => {
+                      const lastUser = [...sqTurns].reverse().find((t) => t.role === 'user');
+                      if (lastUser?.text) submitSideQuestion(lastUser.text);
+                    }}
+                  >
+                    <RotateCw size={10} /> Retry
+                  </button>
+                )}
+                {sqFullTranscript && (
                   <>
                     <button
                       className="m3-chip"
                       style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                      onClick={() => {
-                        navigator.clipboard.writeText(activeSideAgent.fullOutput).catch(() => {});
-                        setSqCopied(true);
-                        setTimeout(() => setSqCopied(false), 1400);
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(sqFullTranscript);
+                          setSqCopied(true);
+                          if (sqCopyTimerRef.current) clearTimeout(sqCopyTimerRef.current);
+                          sqCopyTimerRef.current = setTimeout(() => setSqCopied(false), 1400);
+                        } catch (err: any) {
+                          onNotify(err?.message || 'Could not copy side question.', 'error');
+                        }
                       }}
                     >
                       {sqCopied ? <Check size={11} /> : <Copy size={11} />}
@@ -1443,7 +2523,12 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                     <button
                       className="m3-chip"
                       style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                      onClick={() => onInsertTextToChat(activeSideAgent.fullOutput.slice(0, 3000))}
+                      onClick={() => {
+                        const txt = sqLatestAnswer || sqFullTranscript;
+                        const clipped = txt.length > 3000 ? `${txt.slice(0, 3000)}\n...[truncated]` : txt;
+                        onInsertTextToChat(clipped);
+                        if (txt.length > 3000) onNotify('Inserted first 3,000 chars into Chat.', 'info');
+                      }}
                     >
                       Insert into Chat
                     </button>
@@ -1492,43 +2577,71 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 }}
               >
                 <span>{sqError}</span>
-                <button className="m3-icon-btn" style={{ width: 20, height: 20 }} onClick={() => setSqError(null)}>
+                <button
+                  className="m3-icon-btn"
+                  style={{ width: 20, height: 20 }}
+                  onClick={() => setSqErrors((prev) => ({ ...prev, [activeTab.id]: null }))}
+                >
                   <X size={11} />
                 </button>
               </div>
             )}
 
-            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div ref={sqScrollRef} style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
               {!activeSideAgent ? (
                 <div style={{ margin: 'auto', textAlign: 'center', maxWidth: 280, fontSize: 12.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
                   Ask a quick side question without interrupting the main conversation.
                 </div>
               ) : (
                 <>
-                  <div
-                    style={{
-                      alignSelf: 'flex-end',
-                      maxWidth: '88%',
-                      padding: '8px 11px',
-                      borderRadius: 12,
-                      background: 'var(--md-sys-color-primary-container)',
-                      color: 'var(--md-sys-color-on-primary-container)',
-                      fontSize: 12.5
-                    }}
-                  >
-                    {activeSideAgent.prompt}
-                  </div>
-                  <div className="md-prose" style={{ fontSize: 12.5 }}>
-                    {activeSideAgent.status === 'running' && !activeSideAgent.fullOutput ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, opacity: 0.75 }}>
-                        <Loader2 size={13} className="pulse-dot" /> Investigating in parallel...
+                  {sqTurns.map((turn, idx) =>
+                    turn.role === 'user' ? (
+                      <div
+                        key={idx}
+                        style={{
+                          alignSelf: 'flex-end',
+                          maxWidth: '88%',
+                          padding: '8px 11px',
+                          borderRadius: 12,
+                          background: 'var(--md-sys-color-primary-container)',
+                          color: 'var(--md-sys-color-on-primary-container)',
+                          fontSize: 12.5,
+                          whiteSpace: 'pre-wrap'
+                        }}
+                      >
+                        {turn.text}
                       </div>
                     ) : (
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                        {activeSideAgent.fullOutput || activeSideAgent.summary}
-                      </ReactMarkdown>
-                    )}
-                  </div>
+                      <div key={idx} className="md-prose" style={{ fontSize: 12.5 }}>
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm]}
+                          components={{
+                            a: ({ href, children }) => (
+                              <a
+                                href={href}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  if (href && /^https?:\/\//i.test(href)) {
+                                    window.gravityAPI.openExternal(href);
+                                  }
+                                }}
+                                style={{ color: 'var(--md-sys-color-primary)', cursor: 'pointer' }}
+                              >
+                                {children}
+                              </a>
+                            )
+                          }}
+                        >
+                          {turn.text}
+                        </ReactMarkdown>
+                      </div>
+                    )
+                  )}
+                  {(activeSideAgent.status === 'running' || sqSending) && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, opacity: 0.75, fontSize: 12 }}>
+                      <Loader2 size={13} className="pulse-dot" /> Investigating in parallel...
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -1537,67 +2650,30 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
               <input
                 className="m3-input"
                 style={{ flex: 1, height: 34, fontSize: 12.5, borderRadius: 10 }}
-                placeholder="Ask a side question..."
+                placeholder={activeSideAgent?.status === 'running' ? 'Waiting for reply...' : 'Ask a side question...'}
                 value={sqInput}
-                onChange={(e) => setSqInput(e.target.value)}
-                onKeyDown={async (e) => {
-                  if (e.key === 'Enter' && sqInput.trim() && !sqSending) {
-                    const q = sqInput.trim();
-                    setSqInput('');
-                    setSqError(null);
-                    setSqSending(true);
-                    try {
-                      if (activeSideAgent) {
-                        await onMessageSideAgent(activeSideAgent.id, q);
-                      } else {
-                        const created = await onSpawnSideQuestionAgent(q, activeTab.initialQuote);
-                        if (created?.id) {
-                          setSqLinkedAgentId((prev) => ({ ...prev, [activeTab.id]: created.id }));
-                        } else {
-                          setSqError('Open a project folder first to run a Side Question.');
-                        }
-                      }
-                    } catch (err: any) {
-                      setSqError(err?.message || 'Could not answer side question right now.');
-                    } finally {
-                      setSqSending(false);
-                    }
+                disabled={sqSending || activeSideAgent?.status === 'running'}
+                onChange={(e) =>
+                  setSqInputs((prev) => ({ ...prev, [activeTab.id]: e.target.value }))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && sqInput.trim() && !sqSending) {
+                    submitSideQuestion();
                   }
                 }}
               />
               <button
                 className="m3-btn m3-btn-filled"
                 style={{ height: 34, padding: '0 12px', borderRadius: 10 }}
-                disabled={!sqInput.trim() || sqSending}
-                onClick={async () => {
-                  const q = sqInput.trim();
-                  if (!q) return;
-                  setSqInput('');
-                  setSqError(null);
-                  setSqSending(true);
-                  try {
-                    if (activeSideAgent) {
-                      await onMessageSideAgent(activeSideAgent.id, q);
-                    } else {
-                      const created = await onSpawnSideQuestionAgent(q, activeTab.initialQuote);
-                      if (created?.id) {
-                        setSqLinkedAgentId((prev) => ({ ...prev, [activeTab.id]: created.id }));
-                      } else {
-                        setSqError('Open a project folder first to run a Side Question.');
-                      }
-                    }
-                  } catch (err: any) {
-                    setSqError(err?.message || 'Could not answer side question right now.');
-                  } finally {
-                    setSqSending(false);
-                  }
-                }}
+                disabled={!sqInput.trim() || sqSending || activeSideAgent?.status === 'running'}
+                onClick={() => submitSideQuestion()}
               >
                 <Send size={13} />
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* 7. EMBEDDED TERMINAL TAB (FULL END-TO-END PARITY) */}
         {activeTab.kind === 'terminal' && (
@@ -1608,6 +2684,16 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ fontSize: 12, fontWeight: 600 }}>Project Terminal</span>
+                {projectPath && (
+                  <button
+                    className="m3-icon-btn"
+                    style={{ width: 22, height: 22 }}
+                    onClick={() => window.gravityAPI.openPath(projectPath)}
+                    title={`Open folder: ${projectPath}`}
+                  >
+                    <FolderOpen size={12} />
+                  </button>
+                )}
                 {terminalRunning && (
                   <span style={{ fontSize: 11, color: 'var(--md-sys-color-primary)' }}>Running...</span>
                 )}
@@ -1646,9 +2732,13 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                     <button
                       className="m3-chip"
                       style={{ height: 24, fontSize: 11, padding: '0 7px' }}
-                      onClick={() => {
-                        navigator.clipboard.writeText(terminalOutput).catch(() => {});
-                        onNotify('Copied terminal output', 'success');
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(terminalOutput);
+                          onNotify('Copied terminal output', 'success');
+                        } catch (err: any) {
+                          onNotify(err?.message || 'Could not copy terminal output', 'error');
+                        }
                       }}
                     >
                       <Copy size={11} /> Copy
@@ -1683,11 +2773,10 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 <button
                   key={preset}
                   className="m3-chip"
-                  disabled={terminalRunning}
+                  disabled={!projectPath || terminalRunning}
                   style={{ height: 23, fontSize: 10.5, padding: '0 8px', fontFamily: 'var(--md-font-mono)' }}
                   onClick={() => {
-                    setTermHistory((h) => [preset, ...h.slice(0, 29)]);
-                    setTermHistIdx(-1);
+                    recordTermHistory(preset);
                     onRunTerminalCommand(preset);
                   }}
                 >
@@ -1713,21 +2802,30 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 wordBreak: 'break-word'
               }}
             >
-              {terminalOutput || `Ready in ${projectPath}\nType a PowerShell/cmd command below or click a quick preset above...`}
+              {terminalOutput || `Ready in ${projectPath || 'project'}\nType a command below or click a quick preset above...`}
             </pre>
 
             <div style={{ display: 'flex', gap: 6 }}>
               <input
+                data-testid="workbench-terminal-input"
                 className="m3-input"
                 style={{ flex: 1, height: 32, fontSize: 12, fontFamily: 'var(--md-font-mono)' }}
-                placeholder="Run command (Up/Down for history)..."
+                placeholder={projectPath ? 'Run command (Up/Down for history)...' : 'Select a project folder first...'}
+                disabled={!projectPath}
                 value={termInput}
                 onChange={(e) => setTermInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && termInput.trim() && !terminalRunning) {
+                  if (e.ctrlKey && e.key.toLowerCase() === 'c' && terminalRunning) {
+                    const sel = e.currentTarget.selectionEnd !== e.currentTarget.selectionStart;
+                    if (!sel) {
+                      e.preventDefault();
+                      onKillTerminalCommand();
+                      return;
+                    }
+                  }
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && termInput.trim() && !terminalRunning && projectPath) {
                     const cmd = termInput.trim();
-                    setTermHistory((h) => [cmd, ...h.slice(0, 29)]);
-                    setTermHistIdx(-1);
+                    recordTermHistory(cmd);
                     setTermInput('');
                     onRunTerminalCommand(cmd);
                   } else if (e.key === 'ArrowUp' && termHistory.length > 0) {
@@ -1749,14 +2847,14 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 }}
               />
               <button
+                data-testid="workbench-terminal-run"
                 className="m3-btn m3-btn-filled"
                 style={{ height: 32, fontSize: 12, padding: '0 12px' }}
-                disabled={!termInput.trim() || terminalRunning}
+                disabled={!projectPath || !termInput.trim() || terminalRunning}
                 onClick={() => {
                   const cmd = termInput.trim();
-                  if (!cmd) return;
-                  setTermHistory((h) => [cmd, ...h.slice(0, 29)]);
-                  setTermHistIdx(-1);
+                  if (!cmd || !projectPath) return;
+                  recordTermHistory(cmd);
                   setTermInput('');
                   onRunTerminalCommand(cmd);
                 }}
@@ -1774,12 +2872,18 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             agents={customAgents}
             sideAgents={sideAgents}
             onSpawnSideAgent={onSpawnSideAgent}
-            onMessageSideAgent={(id, txt) => {
-              onMessageSideAgent(id, txt);
+            onMessageSideAgent={async (id, txt) => {
+              try {
+                await onMessageSideAgent(id, txt);
+              } catch (err: any) {
+                onNotify(err?.message || 'Could not send follow-up to side agent', 'error');
+              }
             }}
+            onStopSideAgent={onStopSideAgent}
             onClearSideAgents={onClearSideAgents}
             onSendReportToChat={onSendReportToChat}
-            onNotify={(m) => onNotify(m, 'info')}
+            onWorktreeApplied={onWorktreeApplied}
+            onNotify={onNotify}
           />
         )}
         {activeTab.kind === 'plan' && (
@@ -1792,7 +2896,11 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             verifyingNow={verifyingNow}
             artifacts={artifacts}
             onDeleteArtifact={onDeleteArtifact}
+            onRefreshArtifacts={onRefreshArtifacts}
             onSendArtifactToChat={onSendArtifactToChat}
+            onSendTextToChat={onInsertTextToChat}
+            onOpenReviewTab={onOpenReviewTab}
+            onNotify={onNotify}
           />
         )}
         {activeTab.kind === 'notepad' && (
@@ -1801,25 +2909,39 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             notesState={notesState}
             onUpdateNotes={onUpdateNotes}
             onSendNoteToChat={onSendNoteToChat}
+            onNotify={onNotify}
           />
         )}
-        {activeTab.kind === 'browser' && (
-          <BrowserPanel
-            browserState={browserState}
-            onUpdateBrowserState={onUpdateBrowserState}
-            onAnalyzeCapture={onAnalyzeCapture}
-            onRunBrowserAgent={onRunBrowserAgent}
-            customBookmarks={customBookmarks}
-            onAddCustomBookmark={onAddCustomBookmark}
-            onRemoveCustomBookmark={onRemoveCustomBookmark}
-          />
+        {tabs.some((t) => t.kind === 'browser') && (
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              display: activeTab.kind === 'browser' ? 'flex' : 'none',
+              flexDirection: 'column'
+            }}
+          >
+            <BrowserPanel
+              browserState={browserState}
+              onUpdateBrowserState={onUpdateBrowserState}
+              onAnalyzeCapture={onAnalyzeCapture}
+              onRunBrowserAgent={onRunBrowserAgent}
+              customBookmarks={customBookmarks}
+              onAddCustomBookmark={onAddCustomBookmark}
+              onRemoveCustomBookmark={onRemoveCustomBookmark}
+              isActive={activeTab.kind === 'browser'}
+              onNotify={onNotify}
+            />
+          </div>
         )}
         {activeTab.kind === 'files' && (
           <FilesPanel
             projectPath={projectPath}
             sessionID={sessionID}
             onInsertMention={onInsertMention}
-            onNotify={(m) => onNotify(m, 'info')}
+            onOpenInTab={(relPath) => onOpenFileTab(relPath)}
+            onWorkspaceFilesChanged={onWorkspaceFilesChanged}
+            onNotify={onNotify}
           />
         )}
         {activeTab.kind === 'customize' && (
@@ -1827,6 +2949,9 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             settings={settings}
             onUpdateSettings={onUpdateSettings}
             onStartSelfEnhance={onStartSelfEnhance}
+            onRunQuickPrompt={onRunQuickPrompt}
+            onSendTextToChat={onInsertTextToChat}
+            onNotify={onNotify}
           />
         )}
       </div>

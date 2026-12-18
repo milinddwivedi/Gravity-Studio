@@ -1,6 +1,8 @@
 const { execFile } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const verifier = require('./verifier.cjs');
 
 function execGit(args, cwd) {
   return new Promise((resolve) => {
@@ -56,7 +58,7 @@ async function getWorktreeDiff(worktreePath) {
   }
   const [st, df] = await Promise.all([
     execGit(['status', '--short'], worktreePath),
-    execGit(['diff', '--no-color'], worktreePath)
+    execGit(['diff', '--no-color', 'HEAD'], worktreePath)
   ]);
   const changedFiles = st.ok && st.out ? st.out.split(/\r?\n/).filter(Boolean) : [];
   return { ok: true, changedFiles, diff: (df.out || '').slice(0, 24000) };
@@ -65,7 +67,7 @@ async function getWorktreeDiff(worktreePath) {
 async function removeWorktree(projectDir, worktreePath) {
   const resolvedBase = path.resolve(projectDir, '.gravity-worktrees');
   const resolvedTarget = path.resolve(worktreePath || '');
-  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+  if (!resolvedTarget.toLowerCase().startsWith((resolvedBase + path.sep).toLowerCase())) {
     throw new Error('Refusing to remove a worktree outside .gravity-worktrees');
   }
   const res = await execGit(['worktree', 'remove', '--force', resolvedTarget], projectDir);
@@ -76,9 +78,92 @@ async function removeWorktree(projectDir, worktreePath) {
   return { ok: true };
 }
 
+function unquoteGitPath(raw) {
+  const s = String(raw || '').trim();
+  if (s.startsWith('"') && s.endsWith('"')) {
+    return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  }
+  return s;
+}
+
+async function applyWorktree(projectDir, worktreePath) {
+  if (!projectDir || !fs.existsSync(projectDir)) {
+    return { ok: false, appliedFiles: [], message: 'Main project directory not found.' };
+  }
+  const resolvedProject = path.resolve(projectDir);
+  const resolvedBase = path.resolve(projectDir, '.gravity-worktrees');
+  const resolvedTarget = path.resolve(worktreePath || '');
+  if (!resolvedTarget.toLowerCase().startsWith((resolvedBase + path.sep).toLowerCase()) || !fs.existsSync(resolvedTarget)) {
+    return { ok: false, appliedFiles: [], message: 'Isolated worktree folder not found.' };
+  }
+
+  const st = await execGit(['status', '--porcelain', '-uall'], resolvedTarget);
+  if (!st.ok || !st.out) {
+    return { ok: false, appliedFiles: [], message: 'No changes in this worktree to apply.' };
+  }
+
+  await verifier.createGitCheckpoint(resolvedProject, 'pre-worktree-apply').catch(() => {});
+
+  const statusLines = st.out.split(/\r?\n/).filter(Boolean);
+  const trackedLines = statusLines.filter((l) => !l.startsWith('?? '));
+  const untrackedLines = statusLines.filter((l) => l.startsWith('?? '));
+  const appliedFiles = [];
+
+  if (trackedLines.length > 0) {
+    const patchRes = await execGit(['diff', '--binary', '--no-color', 'HEAD'], resolvedTarget);
+    if (patchRes.ok && patchRes.out) {
+      const tmpPatch = path.join(os.tmpdir(), `gravity-wt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.patch`);
+      try {
+        fs.writeFileSync(tmpPatch, patchRes.out + '\n', 'utf8');
+        let applyRes = await execGit(['apply', '--3way', '--whitespace=nowarn', tmpPatch], resolvedProject);
+        if (!applyRes.ok) {
+          applyRes = await execGit(['apply', '--whitespace=nowarn', tmpPatch], resolvedProject);
+        }
+        if (!applyRes.ok) {
+          return {
+            ok: false,
+            appliedFiles: [],
+            message: `Could not apply worktree patch cleanly: ${applyRes.out}`
+          };
+        }
+      } finally {
+        try {
+          if (fs.existsSync(tmpPatch)) fs.unlinkSync(tmpPatch);
+        } catch {}
+      }
+    }
+    for (const line of trackedLines) {
+      const rawPath = line.slice(3).trim();
+      const clean = unquoteGitPath(rawPath.includes(' -> ') ? rawPath.split(' -> ').pop() : rawPath);
+      if (clean) appliedFiles.push(clean);
+    }
+  }
+
+  for (const line of untrackedLines) {
+    const rel = unquoteGitPath(line.slice(3));
+    if (!rel) continue;
+    const src = path.resolve(resolvedTarget, rel);
+    const dst = path.resolve(resolvedProject, rel);
+    if (!src.toLowerCase().startsWith((resolvedTarget + path.sep).toLowerCase())) continue;
+    if (!dst.toLowerCase().startsWith((resolvedProject + path.sep).toLowerCase())) continue;
+    if (fs.existsSync(src) && fs.statSync(src).isFile()) {
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      appliedFiles.push(rel);
+    }
+  }
+
+  return {
+    ok: true,
+    appliedFiles,
+    message: `Applied ${appliedFiles.length} changed file(s) from worktree to project.`
+  };
+}
+
 module.exports = {
   listWorktrees,
   createWorktree,
   getWorktreeDiff,
-  removeWorktree
+  removeWorktree,
+  applyWorktree
 };

@@ -220,7 +220,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
               Choose Your AI Model
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-              Pick by task in plain English — or turn on Auto-Failover so it never stops.
+              This model is used for Fast chats and, by default, the Build role. Plan and Review can use their own assigned models in Settings → Team. Choosing an agent does not change this selection.
             </div>
           </div>
           <button className="m3-icon-btn" onClick={onClose}>

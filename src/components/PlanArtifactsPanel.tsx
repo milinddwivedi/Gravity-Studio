@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  Check,
   CheckCircle2,
   Circle,
   Copy,
@@ -10,7 +11,9 @@ import {
   GitBranch,
   Loader2,
   Play,
+  RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -28,6 +31,10 @@ interface PlanArtifactsPanelProps {
   artifacts: ArtifactItem[];
   onDeleteArtifact: (artifactId: string) => void;
   onSendArtifactToChat: (artifact: ArtifactItem) => void;
+  onSendTextToChat?: (text: string) => void;
+  onOpenReviewTab?: () => void;
+  onRefreshArtifacts?: () => void;
+  onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
 }
 
 export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
@@ -39,18 +46,43 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
   verifyingNow,
   artifacts,
   onDeleteArtifact,
-  onSendArtifactToChat
+  onSendArtifactToChat,
+  onSendTextToChat,
+  onOpenReviewTab,
+  onRefreshArtifacts,
+  onNotify
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [expandedCheck, setExpandedCheck] = useState<string | null>(null);
   const [artifactSearch, setArtifactSearch] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useEffect(() => {
+    if (selectedId && !artifacts.some((a) => a.id === selectedId)) {
+      setSelectedId(null);
+    }
+    setConfirmDeleteId(null);
+  }, [artifacts, selectedId]);
+
+  useEffect(() => {
+    setExpandedCheck(null);
+  }, [verification?.timestamp]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const qArt = artifactSearch.trim().toLowerCase();
   const filteredArtifacts = artifacts.filter(
     (a) =>
-      !artifactSearch.trim() ||
-      a.title.toLowerCase().includes(artifactSearch.toLowerCase()) ||
-      a.kind.toLowerCase().includes(artifactSearch.toLowerCase())
+      !qArt ||
+      a.title.toLowerCase().includes(qArt) ||
+      a.kind.toLowerCase().includes(qArt) ||
+      a.content.toLowerCase().includes(qArt)
   );
   const selectedArtifact =
     filteredArtifacts.find((a) => a.id === selectedId) || filteredArtifacts[0] || null;
@@ -261,11 +293,62 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
               </pre>
             )}
             {verification.gitDiff?.isGit && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                <GitBranch size={12} />
-                <span>
-                  {verification.gitDiff.changedFiles.length} uncommitted file(s) inspected in review
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <GitBranch size={12} />
+                  {onOpenReviewTab ? (
+                    <button
+                      onClick={onOpenReviewTab}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        padding: 0,
+                        color: 'var(--md-sys-color-primary)',
+                        cursor: 'pointer',
+                        fontSize: 11.5,
+                        textDecoration: 'underline'
+                      }}
+                    >
+                      {verification.gitDiff.changedFiles.length} uncommitted file(s) inspected in review
+                    </button>
+                  ) : (
+                    <span>
+                      {verification.gitDiff.changedFiles.length} uncommitted file(s) inspected in review
+                    </span>
+                  )}
                 </span>
+                {!verification.ok && verification.checks.some((c) => !c.ok) && onSendTextToChat && (
+                  <button
+                    className="m3-chip"
+                    style={{ height: 22, fontSize: 10.5, padding: '0 8px', color: 'var(--md-sys-color-error)' }}
+                    onClick={() => {
+                      const failedText = verification.checks
+                        .filter((c) => !c.ok)
+                        .map((c) => `### ${c.command} (exit ${c.exitCode})\n\`\`\`\n${c.output.slice(-2200)}\n\`\`\``)
+                        .join('\n\n');
+                      onSendTextToChat(`Fix these failed Auto-Check verification checks:\n\n${failedText}`);
+                    }}
+                  >
+                    <Send size={10} /> Fix Errors in Chat
+                  </button>
+                )}
+              </div>
+            )}
+            {!verification.gitDiff?.isGit && !verification.ok && verification.checks.some((c) => !c.ok) && onSendTextToChat && (
+              <div>
+                <button
+                  className="m3-chip"
+                  style={{ height: 22, fontSize: 10.5, padding: '0 8px', color: 'var(--md-sys-color-error)' }}
+                  onClick={() => {
+                    const failedText = verification.checks
+                      .filter((c) => !c.ok)
+                      .map((c) => `### ${c.command} (exit ${c.exitCode})\n\`\`\`\n${c.output.slice(-2200)}\n\`\`\``)
+                      .join('\n\n');
+                    onSendTextToChat(`Fix these failed Auto-Check verification checks:\n\n${failedText}`);
+                  }}
+                >
+                  <Send size={10} /> Fix Errors in Chat
+                </button>
               </div>
             )}
           </div>
@@ -278,19 +361,41 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
 
       {/* Saved Artifacts */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-          Saved Plans &amp; Reviews ({artifacts.length})
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            Saved Plans &amp; Reviews ({artifacts.length})
+          </span>
+          {onRefreshArtifacts && (
+            <button
+              className="m3-icon-btn"
+              style={{ width: 22, height: 22 }}
+              onClick={onRefreshArtifacts}
+              title="Refresh saved plans and reviews"
+            >
+              <RefreshCw size={11} />
+            </button>
+          )}
+        </div>
         {artifacts.length > 0 && (
-          <div style={{ position: 'relative', width: 140 }}>
+          <div style={{ position: 'relative', width: 150 }}>
             <Search size={11} style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', color: 'var(--md-sys-color-on-surface-variant)' }} />
             <input
               className="m3-input"
-              style={{ height: 24, fontSize: 11, paddingLeft: 24, borderRadius: 9999 }}
+              style={{ height: 24, fontSize: 11, paddingLeft: 24, paddingRight: artifactSearch ? 22 : 8, borderRadius: 9999 }}
               placeholder="Filter..."
               value={artifactSearch}
               onChange={(e) => setArtifactSearch(e.target.value)}
             />
+            {artifactSearch && (
+              <button
+                className="m3-icon-btn"
+                style={{ position: 'absolute', right: 3, top: '50%', transform: 'translateY(-50%)', width: 18, height: 18, fontSize: 11 }}
+                onClick={() => setArtifactSearch('')}
+                title="Clear filter"
+              >
+                ×
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -302,11 +407,28 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
             padding: 16,
             textAlign: 'center',
             fontSize: 12,
-            color: 'var(--md-sys-color-on-surface-variant)'
+            color: 'var(--md-sys-color-on-surface-variant)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 6
           }}
         >
-          <FileText size={22} style={{ marginBottom: 5, opacity: 0.7 }} />
-          <div>Plans and verification reports appear here automatically.</div>
+          <FileText size={22} style={{ opacity: 0.7 }} />
+          {artifacts.length > 0 && qArt ? (
+            <>
+              <div>No saved plans match &ldquo;{artifactSearch.trim()}&rdquo;.</div>
+              <button
+                className="m3-btn m3-btn-tonal"
+                style={{ height: 26, fontSize: 11, padding: '0 10px' }}
+                onClick={() => setArtifactSearch('')}
+              >
+                Clear Filter
+              </button>
+            </>
+          ) : (
+            <div>Plans and verification reports appear here automatically.</div>
+          )}
         </div>
       ) : (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -354,28 +476,32 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                 <span style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {selectedArtifact.title}
                 </span>
-                <div style={{ display: 'flex', gap: 4 }}>
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
                   <button
                     className="m3-chip"
                     style={{ height: 25, fontSize: 11 }}
                     onClick={() => {
                       navigator.clipboard.writeText(selectedArtifact.content).catch(() => {});
                       setCopied(true);
-                      setTimeout(() => setCopied(false), 1400);
+                      onNotify?.('Copied artifact to clipboard', 'success');
+                      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+                      copyTimerRef.current = setTimeout(() => setCopied(false), 1400);
                     }}
                   >
-                    <Copy size={11} /> {copied ? 'Copied' : 'Copy'}
+                    {copied ? <Check size={11} /> : <Copy size={11} />} {copied ? 'Copied' : 'Copy'}
                   </button>
                   <button
                     className="m3-icon-btn"
                     style={{ width: 25, height: 25 }}
                     title="Export artifact to Markdown"
                     onClick={() => {
+                      const rawName = selectedArtifact.id || 'artifact.md';
+                      const dlName = rawName.endsWith('.md') ? rawName : `${rawName}.md`;
                       const blob = new Blob([selectedArtifact.content], { type: 'text/markdown;charset=utf-8' });
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
                       a.href = url;
-                      a.download = selectedArtifact.id || 'artifact.md';
+                      a.download = dlName;
                       a.click();
                       URL.revokeObjectURL(url);
                     }}
@@ -389,18 +515,67 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                   >
                     Discuss
                   </button>
-                  <button
-                    className="m3-icon-btn"
-                    style={{ width: 25, height: 25 }}
-                    onClick={() => onDeleteArtifact(selectedArtifact.id)}
-                    title="Delete artifact"
-                  >
-                    <Trash2 size={12} />
-                  </button>
+                  {confirmDeleteId === selectedArtifact.id ? (
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                      <button
+                        className="m3-btn"
+                        style={{
+                          height: 24,
+                          padding: '0 8px',
+                          fontSize: 10.5,
+                          background: 'var(--md-sys-color-error)',
+                          color: 'var(--md-sys-color-on-error)'
+                        }}
+                        onClick={() => {
+                          onDeleteArtifact(selectedArtifact.id);
+                          setConfirmDeleteId(null);
+                          onNotify?.('Artifact deleted', 'info');
+                        }}
+                      >
+                        Delete
+                      </button>
+                      <button
+                        className="m3-btn m3-btn-text"
+                        style={{ height: 24, padding: '0 6px', fontSize: 10.5 }}
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 25, height: 25 }}
+                      onClick={() => setConfirmDeleteId(selectedArtifact.id)}
+                      title="Delete artifact"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="md-prose" style={{ flex: 1, overflowY: 'auto', padding: 12, fontSize: 12.5 }}>
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{selectedArtifact.content}</ReactMarkdown>
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    a: ({ href, children }) => (
+                      <a
+                        href={href}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          if (href && /^https?:\/\//i.test(href)) {
+                            window.gravityAPI.openExternal(href);
+                          }
+                        }}
+                        style={{ color: 'var(--md-sys-color-primary)', cursor: 'pointer' }}
+                      >
+                        {children}
+                      </a>
+                    )
+                  }}
+                >
+                  {selectedArtifact.content}
+                </ReactMarkdown>
               </div>
             </div>
           )}

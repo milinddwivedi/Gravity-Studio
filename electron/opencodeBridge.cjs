@@ -73,6 +73,8 @@ class OpencodeBridge {
   constructor(options = {}) {
     this.cwd = options.cwd || process.cwd();
     this.onEvent = typeof options.onEvent === 'function' ? options.onEvent : () => {};
+    this.onGoogleQuotaExhausted =
+      typeof options.onGoogleQuotaExhausted === 'function' ? options.onGoogleQuotaExhausted : null;
     this.port = null;
     this.password = null;
     this.proc = null;
@@ -81,7 +83,9 @@ class OpencodeBridge {
     this.sseAbort = null;
     this.logs = [];
     this.started = false;
+    this.activeRequestCount = 0;
     this.modelCooldowns = new Map();
+    this.cachedGoogleCodingModels = [];
   }
 
   isModelCoolingDown(modelKey) {
@@ -102,6 +106,14 @@ class OpencodeBridge {
   clearModelCooldown(modelKey) {
     if (!modelKey) return;
     this.modelCooldowns.delete(modelKey);
+  }
+
+  clearProviderCooldowns(providerID) {
+    if (!providerID) return;
+    const prefix = `${providerID}/`;
+    for (const key of Array.from(this.modelCooldowns.keys())) {
+      if (key.startsWith(prefix)) this.modelCooldowns.delete(key);
+    }
   }
 
   async start() {
@@ -129,6 +141,8 @@ class OpencodeBridge {
       stdio: ['ignore', 'pipe', 'pipe']
     });
 
+    let procExited = false;
+    let exitCode = null;
     const recordLog = (chunk) => {
       const text = chunk.toString('utf8');
       this.logs.push(text);
@@ -137,13 +151,24 @@ class OpencodeBridge {
     this.proc.stdout.on('data', recordLog);
     this.proc.stderr.on('data', recordLog);
     this.proc.on('exit', (code) => {
+      procExited = true;
+      exitCode = code;
       this.started = false;
+      if (this.sseAbort) {
+        try {
+          this.sseAbort.abort();
+        } catch {}
+        this.sseAbort = null;
+      }
       this.onEvent({ type: 'engine-exit', code });
     });
 
-    // Wait up to 20s for /api/info to respond
+    // Wait up to 20s for /api/info to respond (abort early if process exits)
     const deadline = Date.now() + 20000;
     while (Date.now() < deadline) {
+      if (procExited) {
+        throw new Error(`OpenCode server exited early (code ${exitCode}). Logs: ${this.logs.join('')}`);
+      }
       try {
         const info = await this.request('GET', '/api/info');
         if (info && info.version) {
@@ -324,59 +349,89 @@ class OpencodeBridge {
     });
 
     const friendlyCatalog = {
-      'google/gemini-flash-latest': {
-        name: 'Google Gemini Flash (AI Studio)',
-        badge: 'Google AI Studio · Free Tier',
-        bestFor: 'Fast, accurate coding & reliable multi-file tool execution',
-        rank: 1
-      },
-      'google/gemini-3-flash-preview': {
-        name: 'Google Gemini 3 Flash (AI Studio)',
-        badge: 'Google AI Studio · Free Tier',
-        bestFor: 'High-accuracy coding, reasoning & agentic tool calling',
-        rank: 2
-      },
-      'google/gemini-3.1-pro-preview': {
-        name: 'Google Gemini 3.1 Pro (AI Studio)',
-        badge: 'Google AI Studio · Free Tier',
-        bestFor: 'Hardest architecture & complex multi-file debugging',
-        rank: 3
-      },
-      'google/gemini-pro-latest': {
-        name: 'Google Gemini Pro Latest (AI Studio)',
-        badge: 'Google AI Studio · Free Tier',
-        bestFor: 'Deep reasoning & complex coding plans',
-        rank: 4
-      },
-      'google/gemini-2.5-flash-lite': {
-        name: 'Google Gemini 2.5 Flash-Lite (AI Studio)',
-        badge: 'Google AI Studio · Free Tier',
-        bestFor: 'Fast everyday edits & high daily quota',
-        rank: 5
-      },
       'google/gemini-4-neon': {
         name: 'Google Gemini 4 Neon (AI Studio)',
-        badge: 'Google AI Studio · Free Tier',
-        bestFor: 'Flagship Google AI coding & agent orchestration',
+        badge: 'Google AI Studio · Latest Flagship',
+        bestFor: 'Newest flagship Google AI coding & agent orchestration',
         rank: 1
       },
       'google/gemini-4-hydrogen': {
         name: 'Google Gemini 4 Hydrogen (AI Studio)',
-        badge: 'Google AI Studio · Free Tier',
-        bestFor: 'Fast Google AI multi-step execution & tool calls',
+        badge: 'Google AI Studio · Fast Flagship',
+        bestFor: 'Fast Gemini 4 multi-step execution & tool calls',
         rank: 2
+      },
+      'google/gemini-4-carbon': {
+        name: 'Google Gemini 4 Carbon (AI Studio)',
+        badge: 'Google AI Studio · Gemini 4',
+        bestFor: 'Balanced Gemini 4 coding & verification',
+        rank: 3
+      },
+      'google/gemini-4-argon': {
+        name: 'Google Gemini 4 Argon (AI Studio)',
+        badge: 'Google AI Studio · Gemini 4',
+        bestFor: 'High-speed Gemini 4 coding & edits',
+        rank: 4
+      },
+      'google/gemini-3.8-flash': {
+        name: 'Google Gemini 3.8 Flash (AI Studio)',
+        badge: 'Google AI Studio · Latest Flash',
+        bestFor: 'Newest Flash tier coding & rapid edits',
+        rank: 5
+      },
+      'google/gemini-3.6-flash': {
+        name: 'Google Gemini 3.6 Flash (AI Studio)',
+        badge: 'Google AI Studio · Flash',
+        bestFor: 'Fast Flash coding & everyday tasks',
+        rank: 6
+      },
+      'google/gemini-3.1-pro-preview-customtools': {
+        name: 'Google Gemini 3.1 Pro Custom Tools (AI Studio)',
+        badge: 'Google AI Studio · Pro Tools',
+        bestFor: 'Optimized for tool-heavy agentic debugging',
+        rank: 7
+      },
+      'google/gemini-3.1-pro-preview': {
+        name: 'Google Gemini 3.1 Pro (AI Studio)',
+        badge: 'Google AI Studio · Pro',
+        bestFor: 'Hardest architecture & complex multi-file debugging',
+        rank: 8
+      },
+      'google/gemini-pro-latest': {
+        name: 'Google Gemini Pro Latest (AI Studio)',
+        badge: 'Google AI Studio · Pro Alias',
+        bestFor: 'Deep reasoning & complex coding plans',
+        rank: 9
+      },
+      'google/gemini-3-flash-preview': {
+        name: 'Google Gemini 3 Flash (AI Studio)',
+        badge: 'Google AI Studio · Free Tier',
+        bestFor: 'Gemini 3 Flash coding & agentic tool calling',
+        rank: 10
+      },
+      'google/gemini-flash-latest': {
+        name: 'Google Gemini Flash Latest (Legacy Alias)',
+        badge: 'Google AI Studio · Legacy Alias',
+        bestFor: 'Legacy Flash alias (prefer Gemini 4 Neon / Hydrogen)',
+        rank: 11
+      },
+      'google/gemini-2.5-flash-lite': {
+        name: 'Google Gemini 2.5 Flash-Lite (AI Studio)',
+        badge: 'Google AI Studio · Light',
+        bestFor: 'Fast lightweight edits & high daily quota',
+        rank: 13
       },
       'google/gemma-4-31b-it': {
         name: 'Google Gemma 4 31B IT (AI Studio)',
-        badge: 'Google AI Studio · Free Tier',
+        badge: 'Google AI Studio · Open-Weight',
         bestFor: 'Open-weight Google model hosted on AI Studio free tier',
-        rank: 8
+        rank: 14
       },
       'opencode/deepseek-v4.1-flash-free': {
         name: 'DeepSeek V4.1 Flash Free',
         badge: 'Free Cloud · Private',
-        bestFor: 'Everyday coding, bug fixes, and refactoring (Default)',
-        rank: 2
+        bestFor: 'Everyday coding, bug fixes, and refactoring (Default Free Cloud)',
+        rank: 15
       },
       'opencode/subq-savant-1.4-free': {
         name: 'SubQ Savant 1.4 Free',
@@ -553,8 +608,40 @@ class OpencodeBridge {
       }
     } catch {}
 
+    const rankedGoogleKeys = rankGoogleCodingModels(models.map((m) => m.key));
+    this.cachedGoogleCodingModels = rankedGoogleKeys;
+    const googleRankIndex = new Map(rankedGoogleKeys.map((k, idx) => [k, idx + 1]));
+    for (const m of models) {
+      if (m.providerID === 'google') {
+        const gIdx = googleRankIndex.get(m.key);
+        m.rank = gIdx ? gIdx : 45;
+      }
+    }
+
     models.sort((a, b) => (a.rank || 50) - (b.rank || 50) || a.name.localeCompare(b.name));
     return { models };
+  }
+
+  getBestGoogleModels(limit = 5) {
+    const fallbackKeys = [
+      'google/gemini-4-neon',
+      'google/gemini-4-hydrogen',
+      'google/gemini-4-carbon',
+      'google/gemini-3.8-flash',
+      'google/gemini-3.1-pro-preview'
+    ];
+    const sourceKeys =
+      this.cachedGoogleCodingModels && this.cachedGoogleCodingModels.length > 0
+        ? this.cachedGoogleCodingModels
+        : fallbackKeys;
+    return sourceKeys.slice(0, limit).map((key) => {
+      const ref = parseModelRef(key);
+      return {
+        providerID: 'google',
+        id: ref.id,
+        label: `Google ${ref.id} (AI Studio)`
+      };
+    });
   }
 
   async listSessions(directory) {
@@ -575,7 +662,8 @@ class OpencodeBridge {
     };
     if (parentID) {
       body.parentID = parentID;
-    } else if (directory) {
+    }
+    if (directory) {
       body.location = { directory };
     }
     if (model) body.model = parseModelRef(model);
@@ -668,10 +756,19 @@ class OpencodeBridge {
 
   async waitForTurnCompletion(sessionID, existingIds, timeoutMs = 90000, opts = {}) {
     const emitSessionUpdates = opts.emitSessionUpdates !== false;
+    const isCancelled = typeof opts.isCancelled === 'function' ? opts.isCancelled : null;
     const start = Date.now();
     let finalCompletedAt = null;
 
     while (Date.now() - start < timeoutMs) {
+      if (isCancelled && isCancelled()) {
+        return {
+          messages: [],
+          assistant: null,
+          hasOutput: false,
+          error: { type: 'aborted', message: 'Stopped by user' }
+        };
+      }
       const [messages, permissions] = await Promise.all([
         this.getMessages(sessionID),
         this.getPermissions(sessionID).catch(() => [])
@@ -809,12 +906,7 @@ class OpencodeBridge {
       const hasGoogleKey = Boolean(
         process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY
       );
-      const googleBackups = hasGoogleKey
-        ? [
-            { providerID: 'google', id: 'gemini-flash-latest', label: 'Google Gemini Flash (AI Studio)' },
-            { providerID: 'google', id: 'gemini-3-flash-preview', label: 'Google Gemini 3 Flash (AI Studio)' }
-          ]
-        : [];
+      const googleBackups = hasGoogleKey ? this.getBestGoogleModels(5) : [];
 
       // Discover any bigger local Ollama models installed (prefer 30B/14B/8B/7B over tiny 3B)
       let dynamicLocalBackups = [];
@@ -869,104 +961,234 @@ class OpencodeBridge {
 
     const turnGroupId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let lastError = null;
-    for (let i = 0; i < orderedCandidates.length; i++) {
-      if (typeof isCancelled === 'function' && isCancelled()) {
-        return { ok: false, aborted: true, error: 'Stopped by user', messages: [] };
-      }
-      const candidate = orderedCandidates[i];
-      const candidateKey = `${candidate.providerID}/${candidate.id}`;
-      try {
-        const before = await this.getMessages(sessionID);
-        const existingIds = new Set(before.map((m) => m.id));
-        if (i > 0) {
-          await this.interruptSession(sessionID).catch(() => {});
+    let lastAttemptedModelKey = null;
+    let rotatedFreeKeys = 0;
+    let triedPaidFallback = false;
+    this.activeRequestCount += 1;
+    try {
+      for (let i = 0; i < orderedCandidates.length; i++) {
+        if (typeof isCancelled === 'function' && isCancelled()) {
+          return { ok: false, aborted: true, error: 'Stopped by user', messages: [] };
+        }
+        const candidate = orderedCandidates[i];
+        const candidateKey = `${candidate.providerID}/${candidate.id}`;
+        try {
+          const before = await this.getMessages(sessionID);
+          const existingIds = new Set(before.map((m) => m.id));
+          if (i > 0 && lastAttemptedModelKey && lastAttemptedModelKey !== candidateKey) {
+            await this.interruptSession(sessionID).catch(() => {});
+            this.onEvent({
+              type: 'failover-notice',
+              sessionID,
+              isChildSession: Boolean(isChildSession),
+              from: lastAttemptedModelKey,
+              to: candidateKey,
+              toLabel: candidate.label
+            });
+          }
+          lastAttemptedModelKey = candidateKey;
+          const effectiveText =
+            candidate.providerID === 'ollama' && String(text || '').length > 16000
+              ? `${String(text).slice(0, 4500)}\n\n...[condensed for local 32K context]...\n\n${String(text).slice(-10500)}`
+              : text;
           this.onEvent({
-            type: 'failover-notice',
+            type: 'active-model-changed',
             sessionID,
             isChildSession: Boolean(isChildSession),
-            from: `${orderedCandidates[i - 1].providerID}/${orderedCandidates[i - 1].id}`,
-            to: candidateKey,
-            toLabel: candidate.label
+            model: candidateKey,
+            label: candidate.label
           });
-        }
-        const effectiveText =
-          candidate.providerID === 'ollama' && String(text || '').length > 16000
-            ? `${String(text).slice(0, 4500)}\n\n...[condensed for local 32K context]...\n\n${String(text).slice(-10500)}`
-            : text;
-        await this.sendPrompt({
-          sessionID,
-          text: effectiveText,
-          files,
-          skills,
-          metadata: {
-            ...(metadata || {}),
-            turnGroupId,
-            isFailoverRetry: i > 0,
-            failoverAttempt: i
-          },
-          model: candidate
-        });
-        const result = await this.waitForTurnCompletion(sessionID, existingIds, timeoutMs, {
-          emitSessionUpdates
-        });
-        if (isAbortedError(result.error) || (typeof isCancelled === 'function' && isCancelled())) {
-          return {
-            ok: false,
-            aborted: true,
-            error: 'Stopped by user',
-            messages: result.messages,
+          await this.sendPrompt({
+            sessionID,
+            text: effectiveText,
+            files,
+            skills,
+            metadata: {
+              ...(metadata || {}),
+              turnGroupId,
+              isFailoverRetry: i > 0,
+              failoverAttempt: i
+            },
             model: candidate
-          };
-        }
-        const hasToolParts = Boolean(
-          result.assistant &&
-            Array.isArray(result.assistant.content) &&
-            result.assistant.content.some((p) => p.type === 'tool')
-        );
-        const brokenAgentReply =
-          !hasToolParts && isBrokenAgentReplyText(extractAssistantText(result.assistant));
-        if (result.error || !result.hasOutput || brokenAgentReply) {
-          const errForCooldown = result.error || (brokenAgentReply ? 'broken_agent_reply' : 'empty_response');
-          this.markModelUnhealthy(candidateKey, getCooldownForError(errForCooldown));
-          lastError = new Error(
-            brokenAgentReply
-              ? 'Model returned unexecuted tool JSON or chatbot refusal without tool execution'
-              : result.error
-                ? JSON.stringify(result.error)
-                : 'Model returned an empty response'
-          );
-          if (!autoFailover || i === orderedCandidates.length - 1) {
+          });
+          const result = await this.waitForTurnCompletion(sessionID, existingIds, timeoutMs, {
+            emitSessionUpdates,
+            isCancelled
+          });
+          if (isAbortedError(result.error) || (typeof isCancelled === 'function' && isCancelled())) {
             return {
               ok: false,
-              error: lastError.message,
+              aborted: true,
+              error: 'Stopped by user',
               messages: result.messages,
-              model: candidate,
-              rawToolJson: brokenAgentReply
+              model: candidate
             };
           }
-          continue;
-        }
-        this.clearModelCooldown(candidateKey);
-        return {
-          ok: true,
-          messages: result.messages,
-          assistant: result.assistant,
-          model: candidate,
-          failedOverFrom: i > 0 ? `${currentModel.providerID}/${currentModel.id}` : null
-        };
-      } catch (err) {
-        if (isAbortedError(err) || (typeof isCancelled === 'function' && isCancelled())) {
-          return { ok: false, aborted: true, error: 'Stopped by user', messages: [], model: candidate };
-        }
-        this.markModelUnhealthy(candidateKey, getCooldownForError(err));
-        lastError = err;
-        if (!autoFailover || i === orderedCandidates.length - 1) {
-          throw err;
+          const hasToolParts = Boolean(
+            result.assistant &&
+              Array.isArray(result.assistant.content) &&
+              result.assistant.content.some((p) => p.type === 'tool')
+          );
+          const brokenAgentReply =
+            !hasToolParts && isBrokenAgentReplyText(extractAssistantText(result.assistant));
+          if (result.error || !result.hasOutput || brokenAgentReply) {
+            const errForCooldown = result.error || (brokenAgentReply ? 'broken_agent_reply' : 'empty_response');
+            this.markModelUnhealthy(candidateKey, getCooldownForError(errForCooldown));
+            lastError = new Error(
+              brokenAgentReply
+                ? 'Model returned unexecuted tool JSON or chatbot refusal without tool execution'
+                : result.error
+                  ? JSON.stringify(result.error)
+                  : 'Model returned an empty response'
+            );
+            if (
+              candidate.providerID === 'google' &&
+              isQuotaOrAuthError(errForCooldown) &&
+              rotatedFreeKeys < 4 &&
+              this.onGoogleQuotaExhausted
+            ) {
+              const rot = await this.onGoogleQuotaExhausted({
+                error: errForCooldown,
+                allowPaid: false,
+                inFlightCount: this.activeRequestCount
+              }).catch(() => null);
+              if (rot?.switched) {
+                rotatedFreeKeys += 1;
+                this.clearProviderCooldowns('google');
+                this.onEvent({
+                  type: 'failover-notice',
+                  sessionID,
+                  isChildSession: Boolean(isChildSession),
+                  from: candidateKey,
+                  to: candidateKey,
+                  toLabel: `${rot.entry?.label || rot.label || 'Gemini Free'} (${candidate.id})`
+                });
+                i -= 1;
+                continue;
+              } else if (rot?.hasPaidStandby) {
+                this.onEvent({
+                  type: 'gemini-free-exhausted',
+                  sessionID,
+                  isChildSession: Boolean(isChildSession),
+                  paidKeyId: rot.paidKeyId,
+                  paidLabel: rot.paidLabel || 'Gemini Paid'
+                });
+              }
+            }
+            const atCloudEnd =
+              i === orderedCandidates.length - 1 ||
+              orderedCandidates[i + 1]?.providerID === 'ollama';
+            if (autoFailover && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
+              triedPaidFallback = true;
+              const paidRot = await this.onGoogleQuotaExhausted({
+                error: errForCooldown,
+                allowPaid: true,
+                inFlightCount: this.activeRequestCount
+              }).catch(() => null);
+              if (paidRot?.switched) {
+                this.clearProviderCooldowns('google');
+                const bestPaid = this.getBestGoogleModels(1)[0] || {
+                  providerID: 'google',
+                  id: 'gemini-4-neon'
+                };
+                orderedCandidates.splice(i + 1, 0, {
+                  providerID: 'google',
+                  id: bestPaid.id,
+                  label: `${paidRot.entry?.label || paidRot.label || 'Gemini Paid'} (Paid)`
+                });
+                continue;
+              }
+            }
+            if (!autoFailover || i === orderedCandidates.length - 1) {
+              return {
+                ok: false,
+                error: lastError.message,
+                messages: result.messages,
+                model: candidate,
+                rawToolJson: brokenAgentReply
+              };
+            }
+            continue;
+          }
+          this.clearModelCooldown(candidateKey);
+          return {
+            ok: true,
+            messages: result.messages,
+            assistant: result.assistant,
+            model: candidate,
+            failedOverFrom: i > 0 ? `${currentModel.providerID}/${currentModel.id}` : null
+          };
+        } catch (err) {
+          if (isAbortedError(err) || (typeof isCancelled === 'function' && isCancelled())) {
+            return { ok: false, aborted: true, error: 'Stopped by user', messages: [], model: candidate };
+          }
+          this.markModelUnhealthy(candidateKey, getCooldownForError(err));
+          lastError = err;
+          if (
+            candidate.providerID === 'google' &&
+            isQuotaOrAuthError(err) &&
+            rotatedFreeKeys < 4 &&
+            this.onGoogleQuotaExhausted
+          ) {
+            const rot = await this.onGoogleQuotaExhausted({
+              error: err,
+              allowPaid: false,
+              inFlightCount: this.activeRequestCount
+            }).catch(() => null);
+            if (rot?.switched) {
+              rotatedFreeKeys += 1;
+              this.clearProviderCooldowns('google');
+              i -= 1;
+              continue;
+            }
+          }
+          const atCloudEnd =
+            i === orderedCandidates.length - 1 ||
+            orderedCandidates[i + 1]?.providerID === 'ollama';
+          if (autoFailover && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
+            triedPaidFallback = true;
+            const paidRot = await this.onGoogleQuotaExhausted({
+              error: err,
+              allowPaid: true,
+              inFlightCount: this.activeRequestCount
+            }).catch(() => null);
+            if (paidRot?.switched) {
+              this.clearProviderCooldowns('google');
+              const bestPaid = this.getBestGoogleModels(1)[0] || {
+                providerID: 'google',
+                id: 'gemini-4-neon'
+              };
+              orderedCandidates.splice(i + 1, 0, {
+                providerID: 'google',
+                id: bestPaid.id,
+                label: `${paidRot.entry?.label || paidRot.label || 'Gemini Paid'} (Paid)`
+              });
+              continue;
+            }
+          }
+          if (!autoFailover || i === orderedCandidates.length - 1) {
+            throw err;
+          }
         }
       }
+      throw lastError || new Error('All models failed');
+    } finally {
+      this.activeRequestCount = Math.max(0, this.activeRequestCount - 1);
     }
-    throw lastError || new Error('All models failed');
   }
+}
+
+function isQuotaOrAuthError(err) {
+  if (!err) return false;
+  if (typeof err === 'object') {
+    if (err.type === 'provider.free-limit' || [401, 403, 429].includes(Number(err.status))) {
+      return true;
+    }
+  }
+  const msg = typeof err === 'string' ? err : JSON.stringify(err);
+  return /free usage limit|FreeUsageLimitError|RESOURCE_EXHAUSTED|quota|rate limit|429|401|403|API key/i.test(
+    msg
+  );
 }
 
 function isAbortedError(err) {
@@ -1063,6 +1285,74 @@ function extractAssistantText(assistantMsg) {
     .trim();
 }
 
+function scoreGoogleCodingModel(modelIdOrKey) {
+  const raw = String(modelIdOrKey || '').trim().toLowerCase();
+  if (!raw) return -1;
+  if (raw.includes('/') && !raw.startsWith('google/')) return -1;
+  const id = raw.startsWith('google/') ? raw.slice(7) : raw;
+  if (!id) return -1;
+
+  if (
+    /\b(tts|image|imagen|veo|lyria|transcribe|audio|live|robotics|deep-research|embedding|nano-banana|computer-use|omni)\b/i.test(
+      id
+    )
+  ) {
+    return -1;
+  }
+
+  let base = -1;
+  const geminiVer = id.match(/^gemini-(\d+)(?:\.(\d+))?/);
+  if (geminiVer) {
+    const major = parseInt(geminiVer[1], 10);
+    const minor = geminiVer[2] ? parseInt(geminiVer[2], 10) : 0;
+    base = major * 1000 + minor * 100;
+  } else if (/^gemini-pro-latest$/.test(id)) {
+    base = 3050;
+  } else if (/^gemini-flash-latest$/.test(id)) {
+    base = 2900;
+  } else if (/^gemini-flash-lite-latest$/.test(id)) {
+    base = 2600;
+  } else if (/^antigravity-preview/.test(id)) {
+    base = id.includes('latest') ? 3970 : 3950;
+  } else {
+    const gemmaVer = id.match(/^gemma-(\d+)/);
+    if (gemmaVer) {
+      const paramMatch = id.match(/-(\d+)b\b/);
+      const params = paramMatch ? parseInt(paramMatch[1], 10) : 0;
+      base = 1500 + parseInt(gemmaVer[1], 10) * 100 + Math.min(90, params);
+    }
+  }
+
+  if (base < 0) return -1;
+
+  let bonus = 0;
+  if (/\b(neon|ultra)\b/.test(id)) bonus += 50;
+  else if (/\bcustomtools\b/.test(id)) bonus += 42;
+  else if (/\bpro\b/.test(id)) bonus += 40;
+  else if (/\bhydrogen\b/.test(id)) bonus += 35;
+  else if (/\bcarbon\b/.test(id)) bonus += 28;
+  else if (/\bargon\b/.test(id)) bonus += 24;
+  else if (/\bflash-lite\b|\blite\b/.test(id)) bonus += 10;
+  else if (/\bflash\b/.test(id)) bonus += 20;
+
+  if (/\bpreview\b/.test(id)) bonus -= 2;
+  return base + bonus;
+}
+
+function rankGoogleCodingModels(keysOrModels) {
+  const seen = new Set();
+  const scored = [];
+  for (const item of keysOrModels || []) {
+    const key = typeof item === 'string' ? item : item?.key;
+    if (!key || seen.has(key) || !key.startsWith('google/')) continue;
+    seen.add(key);
+    const score = scoreGoogleCodingModel(key);
+    if (score >= 0) scored.push({ key, score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+  return scored.map((s) => s.key);
+}
+
 module.exports = {
   OpencodeBridge,
   resolveOpencodeCli,
@@ -1071,6 +1361,9 @@ module.exports = {
   isRawToolCallJsonText,
   isBrokenAgentReplyText,
   isAbortedError,
+  isQuotaOrAuthError,
   getCooldownForError,
+  scoreGoogleCodingModel,
+  rankGoogleCodingModels,
   DEFAULT_FAILOVER_CHAIN
 };

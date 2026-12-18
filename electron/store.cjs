@@ -212,6 +212,7 @@ const DEFAULT_STATE = {
     requirePlanApproval: false,
     autoSkills: true,
     orchestrationModels: DEFAULT_ORCHESTRATION_MODELS,
+    builderFollowsChatModel: true,
     rightPanelWidth: 450,
     defaultRightTab: 'team',
     pinnedSessionIds: [],
@@ -221,6 +222,7 @@ const DEFAULT_STATE = {
     projectSettingsById: {},
     collapsedProjectIds: [],
     browserTabsByProject: {},
+    workbenchTabsByProject: {},
     customBookmarks: [],
     favoriteModelKeys: [],
     fontSizeScale: 'default',
@@ -347,6 +349,13 @@ class StudioStore {
         const mergedSettings = {
           ...DEFAULT_STATE.settings,
           ...(parsed.settings || {}),
+          builderFollowsChatModel:
+            typeof parsed.settings?.builderFollowsChatModel === 'boolean'
+              ? parsed.settings.builderFollowsChatModel
+              : !(
+                  parsed.settings?.orchestrationModels?.builder &&
+                  parsed.settings.orchestrationModels.builder !== DEFAULT_ORCHESTRATION_MODELS.builder
+                ),
           orchestrationModels: {
             ...DEFAULT_ORCHESTRATION_MODELS,
             ...((parsed.settings && parsed.settings.orchestrationModels) || {})
@@ -642,10 +651,12 @@ class StudioStore {
     const resolved = path.resolve(filePath);
     const allowedGlobal = path.resolve(GLOBAL_SKILLS_DIR);
     if (!resolved.endsWith('SKILL.md')) return false;
+    const normResolved = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    const normGlobal = process.platform === 'win32' ? allowedGlobal.toLowerCase() : allowedGlobal;
     // Never delete read-only Antigravity or plugin skills
     if (
-      resolved.startsWith(allowedGlobal) ||
-      resolved.includes(`${path.sep}.agents${path.sep}skills${path.sep}`)
+      normResolved.startsWith(normGlobal + path.sep) ||
+      normResolved.includes(`${path.sep}.agents${path.sep}skills${path.sep}`.toLowerCase())
     ) {
       const folder = path.dirname(resolved);
       if (fs.existsSync(folder)) {
@@ -748,8 +759,50 @@ class StudioStore {
     return out;
   }
 
+  listAllWorkspaceFiles(dirPath, maxFiles = 300) {
+    if (!dirPath || !fs.existsSync(dirPath)) return [];
+    const ignore = new Set(['node_modules', '.git', 'dist', '.spiral-backups', '.audit', '.gravity-worktrees', '.gravity-artifacts']);
+    const results = [];
+    const walk = (currentDir, depth = 0) => {
+      if (results.length >= maxFiles || depth > 5) return;
+      let entries = [];
+      try {
+        entries = fs.readdirSync(currentDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (results.length >= maxFiles) break;
+        if (ignore.has(entry.name)) continue;
+        const fullPath = path.join(currentDir, entry.name);
+        if (entry.isDirectory()) {
+          walk(fullPath, depth + 1);
+        } else {
+          results.push(path.relative(dirPath, fullPath).replace(/\\/g, '/'));
+        }
+      }
+    };
+    walk(dirPath, 0);
+    return results;
+  }
+
+  isPathInside(rootDir, targetPath) {
+    if (!rootDir || !targetPath) return false;
+    const resolvedRoot = path.resolve(rootDir);
+    const resolvedTarget = path.resolve(targetPath);
+    const rel = path.relative(resolvedRoot, resolvedTarget);
+    if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+      return false;
+    }
+    return true;
+  }
+
   readTextFile(filePath) {
     const stat = fs.statSync(filePath);
+    if (stat.isDirectory()) {
+      throw new Error('Cannot open a directory as a text file.');
+    }
     if (stat.size > 512 * 1024) {
       throw new Error('File is larger than 512 KB');
     }
@@ -764,10 +817,18 @@ class StudioStore {
 
   createNewFile(dirPath, relativePath, initialContent = '') {
     if (!dirPath || !relativePath) throw new Error('Folder and file name are required.');
+    const rawRel = String(relativePath).trim();
+    if (!rawRel || /^[\\/]+/.test(rawRel) || /^[A-Za-z]:/.test(rawRel) || /[<>:"|?*\x00-\x1f]/.test(rawRel)) {
+      throw new Error('Invalid file name or path.');
+    }
     const resolvedRoot = path.resolve(dirPath);
-    const resolvedTarget = path.resolve(resolvedRoot, String(relativePath).trim());
-    if (!resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+    const resolvedTarget = path.resolve(resolvedRoot, rawRel);
+    if (!this.isPathInside(resolvedRoot, resolvedTarget)) {
       throw new Error('New file path must stay inside the active project folder.');
+    }
+    const relFromRoot = path.relative(resolvedRoot, resolvedTarget).replace(/\\/g, '/');
+    if (relFromRoot === '.git' || relFromRoot.startsWith('.git/')) {
+      throw new Error('Cannot create files inside .git directory.');
     }
     if (fs.existsSync(resolvedTarget)) {
       throw new Error('A file with that name already exists.');
@@ -775,6 +836,28 @@ class StudioStore {
     ensureDir(path.dirname(resolvedTarget));
     fs.writeFileSync(resolvedTarget, initialContent, 'utf8');
     return resolvedTarget;
+  }
+
+  deleteFile(dirPath, filePath) {
+    if (!dirPath || !filePath) throw new Error('Project directory and file path are required.');
+    const resolvedRoot = path.resolve(dirPath);
+    const resolvedTarget = path.resolve(resolvedRoot, String(filePath));
+    if (!this.isPathInside(resolvedRoot, resolvedTarget)) {
+      throw new Error('Refusing to delete a file outside the active project folder.');
+    }
+    const relFromRoot = path.relative(resolvedRoot, resolvedTarget).replace(/\\/g, '/');
+    if (relFromRoot === '.git' || relFromRoot.startsWith('.git/')) {
+      throw new Error('Refusing to delete files inside .git.');
+    }
+    if (!fs.existsSync(resolvedTarget)) {
+      throw new Error('File does not exist.');
+    }
+    const stat = fs.statSync(resolvedTarget);
+    if (stat.isDirectory()) {
+      throw new Error('Refusing to delete a directory from file viewer.');
+    }
+    fs.unlinkSync(resolvedTarget);
+    return true;
   }
 
   exportSettingsJson() {

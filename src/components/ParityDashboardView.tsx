@@ -23,7 +23,11 @@ const STATUS_COLORS: Record<ParityStatus, { bg: string; fg: string }> = {
   Unverified: { bg: 'var(--md-sys-color-surface-container)', fg: 'var(--md-sys-color-on-surface-variant)' }
 };
 
-export const ParityDashboardView: React.FC = () => {
+interface ParityDashboardViewProps {
+  onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
+}
+
+export const ParityDashboardView: React.FC<ParityDashboardViewProps> = ({ onNotify }) => {
   const [data, setData] = useState<ParityDashboardData | null>(null);
   const [statusFilter, setStatusFilter] = useState<'All' | ParityStatus>('All');
   const [search, setSearch] = useState('');
@@ -34,7 +38,9 @@ export const ParityDashboardView: React.FC = () => {
     try {
       const res = await window.gravityAPI.getParityDashboard();
       setData(res);
-    } catch {}
+    } catch (err: any) {
+      onNotify?.(err?.message || 'Could not load parity dashboard', 'info');
+    }
   };
 
   useEffect(() => {

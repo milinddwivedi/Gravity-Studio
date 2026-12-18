@@ -12,6 +12,7 @@ import {
   Plus,
   Send,
   Sparkles,
+  Square,
   Trash2,
   XCircle
 } from 'lucide-react';
@@ -23,9 +24,11 @@ interface SideAgentsPanelProps {
   sideAgents: SideAgentRecord[];
   onSpawnSideAgent: (agent: CustomAgent, taskText: string, useWorktree?: boolean) => void;
   onMessageSideAgent: (sideAgentId: string, text: string) => void;
+  onStopSideAgent?: (sideAgentId: string) => void;
   onClearSideAgents: () => void;
   onSendReportToChat: (record: SideAgentRecord) => void;
-  onNotify?: (msg: string) => void;
+  onWorktreeApplied?: () => void;
+  onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
 }
 
 export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
@@ -34,8 +37,10 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
   sideAgents,
   onSpawnSideAgent,
   onMessageSideAgent,
+  onStopSideAgent,
   onClearSideAgents,
   onSendReportToChat,
+  onWorktreeApplied,
   onNotify
 }) => {
   const [selectedAgentId, setSelectedAgentId] = useState(
@@ -48,12 +53,25 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
   const [followups, setFollowups] = useState<Record<string, string>>({});
   const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
   const [showWorktrees, setShowWorktrees] = useState(false);
-  const [worktreeDiffText, setWorktreeDiffText] = useState<string | null>(null);
+  const [worktreeDiff, setWorktreeDiff] = useState<{ name: string; text: string } | null>(null);
+  const [applyingWtPath, setApplyingWtPath] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  useEffect(() => {
+    if (agents.length > 0 && !agents.some((a) => a.id === selectedAgentId)) {
+      setSelectedAgentId(
+        agents.find((a) => a.id === 'codebase-researcher')?.id || agents[0]?.id || ''
+      );
+    }
+  }, [agents, selectedAgentId]);
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
 
   const loadWorktrees = async () => {
-    if (!projectDir) return;
+    if (!projectDir) {
+      setWorktrees([]);
+      return;
+    }
     try {
       const list = await window.gravityAPI.listWorktrees(projectDir);
       setWorktrees(Array.isArray(list) ? list : []);
@@ -63,11 +81,11 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
   };
 
   useEffect(() => {
-    if (showWorktrees) loadWorktrees();
-  }, [showWorktrees, projectDir, sideAgents.length]);
+    loadWorktrees();
+  }, [projectDir, sideAgents.length, showWorktrees]);
 
   const handleLaunch = () => {
-    if (!selectedAgent || !taskText.trim()) return;
+    if (!projectDir || !selectedAgent || !taskText.trim()) return;
     onSpawnSideAgent(selectedAgent, taskText.trim(), useWorktree);
     setTaskText('');
   };
@@ -104,17 +122,18 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
           <input
             className="m3-input"
             style={{ height: 34, fontSize: 12.5, padding: '4px 12px' }}
-            placeholder="Ask side agent to research, edit in worktree, or audit..."
+            disabled={!projectDir}
+            placeholder={projectDir ? 'Ask side agent to research, edit in worktree, or audit...' : 'Open a project folder first...'}
             value={taskText}
             onChange={(e) => setTaskText(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') handleLaunch();
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleLaunch();
             }}
           />
           <button
             className="m3-btn m3-btn-filled"
             style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
-            disabled={!taskText.trim()}
+            disabled={!projectDir || !taskText.trim()}
             onClick={handleLaunch}
           >
             <Plus size={14} /> Run
@@ -174,25 +193,64 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--md-font-mono)' }}>
                     {wt.path.split(/[\\/]/).pop()} ({wt.head})
                   </span>
-                  <div style={{ display: 'flex', gap: 4 }}>
+                  <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
                     <button
                       className="m3-chip"
                       style={{ height: 22, fontSize: 10.5, padding: '0 7px' }}
                       onClick={async () => {
-                        const d = await window.gravityAPI.getWorktreeDiff(wt.path);
-                        setWorktreeDiffText(d?.diff || `${d?.changedFiles?.length || 0} changed file(s)`);
+                        try {
+                          const d = await window.gravityAPI.getWorktreeDiff(wt.path);
+                          const name = wt.path.split(/[\\/]/).pop() || wt.path;
+                          setWorktreeDiff({
+                            name,
+                            text: d?.diff || (d?.changedFiles?.length ? d.changedFiles.join('\n') : 'No changes in this worktree yet.')
+                          });
+                        } catch (err: any) {
+                          onNotify?.(err?.message || 'Could not load worktree diff', 'error');
+                        }
                       }}
                     >
                       Diff
+                    </button>
+                    <button
+                      className="m3-btn m3-btn-tonal"
+                      style={{ height: 22, fontSize: 10.5, padding: '0 8px' }}
+                      disabled={applyingWtPath === wt.path}
+                      title="Apply changed files from this worktree into the main project"
+                      onClick={async () => {
+                        setApplyingWtPath(wt.path);
+                        try {
+                          const res = await window.gravityAPI.applyWorktree({ projectDir, worktreePath: wt.path });
+                          if (res?.ok) {
+                            onNotify?.(res.message || 'Applied worktree changes to project.', 'success');
+                            setWorktreeDiff(null);
+                            await loadWorktrees();
+                            onWorktreeApplied?.();
+                          } else {
+                            onNotify?.(res?.message || 'Nothing to apply from worktree.', 'info');
+                          }
+                        } catch (err: any) {
+                          onNotify?.(err?.message || 'Failed to apply worktree', 'error');
+                        } finally {
+                          setApplyingWtPath(null);
+                        }
+                      }}
+                    >
+                      {applyingWtPath === wt.path ? '...' : 'Apply'}
                     </button>
                     <button
                       className="m3-icon-btn"
                       style={{ width: 22, height: 22 }}
                       title="Remove isolated worktree"
                       onClick={async () => {
-                        await window.gravityAPI.removeWorktree({ projectDir, worktreePath: wt.path });
-                        await loadWorktrees();
-                        onNotify?.('Removed worktree cleanly.');
+                        try {
+                          await window.gravityAPI.removeWorktree({ projectDir, worktreePath: wt.path });
+                          setWorktreeDiff(null);
+                          await loadWorktrees();
+                          onNotify?.('Removed worktree cleanly.', 'info');
+                        } catch (err: any) {
+                          onNotify?.(err?.message || 'Could not remove worktree', 'error');
+                        }
                       }}
                     >
                       <Trash2 size={11} />
@@ -201,20 +259,32 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                 </div>
               ))
             )}
-            {worktreeDiffText && (
-              <pre
-                style={{
-                  margin: 0,
-                  padding: 8,
-                  borderRadius: 8,
-                  background: 'var(--md-sys-color-surface)',
-                  fontSize: 10.5,
-                  maxHeight: 110,
-                  overflowY: 'auto'
-                }}
-              >
-                {worktreeDiffText}
-              </pre>
+            {worktreeDiff && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                  <span>Worktree Diff · <code>{worktreeDiff.name}</code></span>
+                  <button
+                    className="m3-btn m3-btn-text"
+                    style={{ height: 18, padding: '0 6px', fontSize: 10.5 }}
+                    onClick={() => setWorktreeDiff(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: 8,
+                    borderRadius: 8,
+                    background: 'var(--md-sys-color-surface)',
+                    fontSize: 10.5,
+                    maxHeight: 110,
+                    overflowY: 'auto'
+                  }}
+                >
+                  {worktreeDiff.text}
+                </pre>
+              </div>
             )}
           </div>
         )}
@@ -235,13 +305,41 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
           ))}
         </div>
         {sideAgents.length > 0 && (
-          <button
-            className="m3-btn m3-btn-text"
-            style={{ height: 24, padding: '0 8px', fontSize: 11 }}
-            onClick={onClearSideAgents}
-          >
-            Clear ({sideAgents.length})
-          </button>
+          confirmClearAll ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <button
+                className="m3-btn"
+                style={{
+                  height: 24,
+                  padding: '0 8px',
+                  fontSize: 10.5,
+                  background: 'var(--md-sys-color-error)',
+                  color: 'var(--md-sys-color-on-error)'
+                }}
+                onClick={() => {
+                  setConfirmClearAll(false);
+                  onClearSideAgents();
+                }}
+              >
+                Confirm Clear ({sideAgents.length})
+              </button>
+              <button
+                className="m3-btn m3-btn-text"
+                style={{ height: 24, padding: '0 6px', fontSize: 10.5 }}
+                onClick={() => setConfirmClearAll(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              className="m3-btn m3-btn-text"
+              style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+              onClick={() => setConfirmClearAll(true)}
+            >
+              Clear ({sideAgents.length})
+            </button>
+          )
         )}
       </div>
 
@@ -323,6 +421,26 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                   {sa.prompt}
                 </div>
 
+                {sa.worktreePath && (
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: 10.5,
+                      padding: '1px 7px',
+                      borderRadius: 9999,
+                      marginBottom: 8,
+                      background: 'var(--md-sys-color-surface-container)',
+                      color: 'var(--md-sys-color-on-surface-variant)',
+                      fontFamily: 'var(--md-font-mono)'
+                    }}
+                  >
+                    <GitBranch size={10} color="var(--md-sys-color-primary)" />
+                    {sa.worktreePath.split(/[\\/]/).pop()}
+                  </div>
+                )}
+
                 <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                   <button
                     className="m3-chip"
@@ -333,6 +451,17 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                     {isOpen ? 'Hide' : 'Report'}
                   </button>
 
+                  {sa.status === 'running' && onStopSideAgent && (
+                    <button
+                      className="m3-chip"
+                      style={{ height: 25, fontSize: 11, borderRadius: 9999, color: 'var(--md-sys-color-error)' }}
+                      onClick={() => onStopSideAgent(sa.id)}
+                      title="Stop running side agent"
+                    >
+                      <Square size={10} /> Stop
+                    </button>
+                  )}
+
                   {sa.status === 'done' && (
                     <>
                       <button
@@ -340,7 +469,7 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                         style={{ height: 25, fontSize: 11, borderRadius: 9999 }}
                         onClick={() => {
                           navigator.clipboard.writeText(sa.fullOutput || sa.summary).catch(() => {});
-                          onNotify?.(`Copied ${sa.agentName} report`);
+                          onNotify?.(`Copied ${sa.agentName} report`, 'success');
                         }}
                       >
                         <Copy size={11} /> Copy
@@ -369,7 +498,25 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                         overflowY: 'auto'
                       }}
                     >
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          a: ({ href, children }) => (
+                            <a
+                              href={href}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                if (href && /^https?:\/\//i.test(href)) {
+                                  window.gravityAPI.openExternal(href);
+                                }
+                              }}
+                              style={{ color: 'var(--md-sys-color-primary)', cursor: 'pointer' }}
+                            >
+                              {children}
+                            </a>
+                          )
+                        }}
+                      >
                         {sa.fullOutput || sa.summary}
                       </ReactMarkdown>
                     </div>
@@ -385,7 +532,7 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                             setFollowups((prev) => ({ ...prev, [sa.id]: e.target.value }))
                           }
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' && followText.trim()) {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing && followText.trim()) {
                               onMessageSideAgent(sa.id, followText.trim());
                               setFollowups((prev) => ({ ...prev, [sa.id]: '' }));
                             }

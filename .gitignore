@@ -7,3 +7,4 @@ data/studio-state.json
 data/side-agents.json
 data/telemetry.json
 data/test-results.json
+data/gemini-keys.vault.json

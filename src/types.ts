@@ -152,6 +152,7 @@ export interface StudioSettings {
   requirePlanApproval: boolean;
   autoSkills: boolean;
   orchestrationModels: OrchestrationModels;
+  builderFollowsChatModel?: boolean;
   rightPanelWidth: number;
   defaultRightTab: RightTab;
   pinnedSessionIds: string[];
@@ -169,6 +170,7 @@ export interface StudioSettings {
   leftSidebarWidth?: number;
   rightPanelCollapsed?: boolean;
   enterToSend?: boolean;
+  workbenchTabsByProject?: Record<string, { tabs: WorkbenchTab[]; activeTabId: string }>;
   windowBounds?: { width: number; height: number };
   voiceLanguage: string;
   voiceReadAloud: boolean;
@@ -259,6 +261,9 @@ export interface SessionMessage {
   };
   agent?: string;
   model?: { providerID: string; id: string };
+  tokens?: { input?: number; output?: number; reasoning?: number; total?: number };
+  usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number };
+  cost?: number;
   content?: AssistantPart[];
   time?: { created: number; completed?: number };
   error?: any;
@@ -355,10 +360,17 @@ export interface VerificationResult {
   timestamp: number;
 }
 
+export interface SideAgentTurn {
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: number;
+}
+
 export interface SideAgentRecord {
   id: string;
   parentSessionID?: string | null;
   projectDir?: string;
+  worktreePath?: string | null;
   sessionID?: string | null;
   role: string;
   agentName: string;
@@ -367,6 +379,7 @@ export interface SideAgentRecord {
   prompt: string;
   summary: string;
   fullOutput: string;
+  turns?: SideAgentTurn[];
   createdAt: number;
   completedAt?: number | null;
 }
@@ -426,4 +439,28 @@ export interface ParityDashboardData {
     ok: boolean | null;
     tests: Array<{ id: string; name: string; ok: boolean; detail: string }>;
   };
+}
+
+export type GeminiKeyTier = 'free' | 'paid';
+
+export interface GeminiKeySummary {
+  id: string;
+  label: string;
+  tier: GeminiKeyTier;
+  maskedKey: string;
+  source?: string;
+  addedAt: number;
+  lastUsedAt?: number | null;
+  cooldownUntil?: number | null;
+  lastError?: string | null;
+  isActive: boolean;
+}
+
+export interface GeminiVaultState {
+  keys: GeminiKeySummary[];
+  activeKeyId: string | null;
+  activeTier: GeminiKeyTier | null;
+  activeLabel: string | null;
+  paidAutoFallback: boolean;
+  alwaysResetToFreeOnLaunch: boolean;
 }

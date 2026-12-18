@@ -1,5 +1,20 @@
+const path = require('path');
 const { extractAssistantText } = require('./opencodeBridge.cjs');
 const verifier = require('./verifier.cjs');
+
+function normalizeDir(p) {
+  return path.resolve(String(p || '')).toLowerCase();
+}
+
+function belongsToProject(record, projectDir) {
+  if (!projectDir) return true;
+  if (!record || !record.projectDir) return true;
+  const target = normalizeDir(projectDir);
+  const recDir = normalizeDir(record.projectDir);
+  if (recDir === target) return true;
+  const wtPrefix = normalizeDir(path.join(projectDir, '.gravity-worktrees')) + path.sep;
+  return recDir.startsWith(wtPrefix);
+}
 
 const DESTRUCTIVE_PATTERN =
   /\b(rm\s+-rf|remove-item.*-recurse|rmdir\s+\/s|del\s+\/s|format\s+|git\s+push\s+--force|git\s+reset\s+--hard|drop\s+table|truncate\s+table)\b/i;
@@ -193,6 +208,7 @@ class GravityOrchestrator {
     this.sideAgents = this.store.loadSideAgents();
     this.activeRuns = new Map();
     this.approvalWaiters = new Map();
+    this.runningSideAgents = new Map();
     this.activePermissionPolicy = 'auto';
   }
 
@@ -202,17 +218,44 @@ class GravityOrchestrator {
 
   listSideAgents(projectDir) {
     if (!projectDir) return this.sideAgents;
-    return this.sideAgents.filter((a) => !a.projectDir || a.projectDir === projectDir);
+    return this.sideAgents.filter((a) => belongsToProject(a, projectDir));
   }
 
   clearSideAgents(projectDir) {
     if (!projectDir) {
       this.sideAgents = [];
     } else {
-      this.sideAgents = this.sideAgents.filter((a) => a.projectDir && a.projectDir !== projectDir);
+      this.sideAgents = this.sideAgents.filter((a) => !belongsToProject(a, projectDir));
     }
     this.store.saveSideAgents(this.sideAgents);
     return this.listSideAgents(projectDir);
+  }
+
+  stopSideAgent(sideAgentId) {
+    const existing = this.sideAgents.find((a) => a.id === sideAgentId);
+    const ctrl = this.runningSideAgents.get(sideAgentId);
+    if (ctrl) {
+      ctrl.cancelled = true;
+    }
+    const sid = ctrl?.sessionID || existing?.sessionID;
+    if (sid) {
+      this.bridge.interruptSession(sid).catch(() => {});
+    }
+    if (existing && existing.status === 'running') {
+      const prevTurns = Array.isArray(existing.turns) ? existing.turns : [];
+      const stoppedTurns =
+        prevTurns.length > 0 && prevTurns[prevTurns.length - 1]?.role === 'user'
+          ? [...prevTurns, { role: 'assistant', text: 'Stopped by user.', createdAt: Date.now() }]
+          : prevTurns;
+      this.upsertSideAgent({
+        id: sideAgentId,
+        status: 'error',
+        summary: 'Stopped by user',
+        ...(stoppedTurns.length > 0 ? { turns: stoppedTurns } : {}),
+        completedAt: Date.now()
+      });
+    }
+    return { ok: true };
   }
 
   upsertSideAgent(record) {
@@ -317,6 +360,8 @@ class GravityOrchestrator {
   async runChildAgent({
     parentSessionID,
     projectDir,
+    worktreePath = null,
+    cwd = null,
     role,
     agentName,
     model,
@@ -331,6 +376,7 @@ class GravityOrchestrator {
         id: `sa-cancelled-${Date.now()}`,
         parentSessionID,
         projectDir,
+        worktreePath: worktreePath || null,
         role,
         agentName,
         model,
@@ -344,40 +390,48 @@ class GravityOrchestrator {
     }
 
     const id = `sa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const userMsgText = displayPrompt || prompt;
+    const initialTurns = [{ role: 'user', text: userMsgText, createdAt: Date.now() }];
+    const saCtrl = { cancelled: false, sessionID: null };
+    this.runningSideAgents.set(id, saCtrl);
     runState?.sideAgentIds?.add(id);
     this.upsertSideAgent({
       id,
       parentSessionID,
       projectDir,
+      worktreePath: worktreePath || null,
       sessionID: null,
       role,
       agentName,
       model,
       status: 'running',
-      prompt: displayPrompt || prompt,
+      prompt: userMsgText,
       summary: 'Working...',
       fullOutput: '',
+      turns: initialTurns,
       createdAt: Date.now(),
       completedAt: null
     });
 
     try {
       const childSession = await this.bridge.createSession({
-        title: `${agentName}: ${(displayPrompt || prompt).slice(0, 32)}`,
+        title: `${agentName}: ${userMsgText.slice(0, 32)}`,
         parentID: parentSessionID,
-        directory: projectDir,
+        directory: cwd || worktreePath || projectDir,
         model
       });
+      saCtrl.sessionID = childSession.id;
       runState?.childSessionIDs?.add(childSession.id);
       this.upsertSideAgent({ id, sessionID: childSession.id });
 
-      if (runState?.cancelled) {
+      if (runState?.cancelled || saCtrl.cancelled) {
         this.bridge.interruptSession(childSession.id).catch(() => {});
         return this.upsertSideAgent({
           id,
           sessionID: childSession.id,
           status: 'error',
           summary: 'Stopped by user',
+          turns: [...initialTurns, { role: 'assistant', text: 'Stopped by user.', createdAt: Date.now() }],
           completedAt: Date.now()
         });
       }
@@ -390,15 +444,16 @@ class GravityOrchestrator {
         timeoutMs,
         isChildSession: true,
         emitSessionUpdates: false,
-        isCancelled: () => Boolean(runState?.cancelled)
+        isCancelled: () => Boolean(runState?.cancelled || saCtrl.cancelled)
       });
 
-      if (runState?.cancelled) {
+      if (runState?.cancelled || saCtrl.cancelled || res.aborted) {
         return this.upsertSideAgent({
           id,
           sessionID: childSession.id,
           status: 'error',
           summary: 'Stopped by user',
+          turns: [...initialTurns, { role: 'assistant', text: 'Stopped by user.', createdAt: Date.now() }],
           completedAt: Date.now()
         });
       }
@@ -414,22 +469,29 @@ class GravityOrchestrator {
         status: res.ok ? 'done' : 'error',
         summary,
         fullOutput,
+        turns: [...initialTurns, { role: 'assistant', text: fullOutput, createdAt: Date.now() }],
         completedAt: Date.now()
       });
     } catch (err) {
+      const stopped = Boolean(runState?.cancelled || saCtrl.cancelled);
+      const errText = stopped ? 'Stopped by user' : `Error: ${err.message}`;
       return this.upsertSideAgent({
         id,
         status: 'error',
-        summary: runState?.cancelled ? 'Stopped by user' : err.message,
-        fullOutput: runState?.cancelled ? 'Stopped by user' : `Error: ${err.message}`,
+        summary: stopped ? 'Stopped by user' : err.message,
+        fullOutput: errText,
+        turns: [...initialTurns, { role: 'assistant', text: errText, createdAt: Date.now() }],
         completedAt: Date.now()
       });
+    } finally {
+      this.runningSideAgents.delete(id);
     }
   }
 
   async spawnSideAgent({
     parentSessionID,
     projectDir,
+    worktreePath = null,
     role = 'Specialist',
     agentName = 'Side Agent',
     systemPrompt = '',
@@ -437,9 +499,10 @@ class GravityOrchestrator {
     prompt,
     autoSkills = true
   }) {
-    const matched = autoSkills ? this.store.matchAutoSkills(prompt, projectDir, 2) : [];
+    const execDir = worktreePath || projectDir;
+    const matched = autoSkills ? this.store.matchAutoSkills(prompt, execDir, 2) : [];
     const skillText = buildSkillContext(matched);
-    const repoText = buildRepoContext(projectDir);
+    const repoText = buildRepoContext(execDir);
     const fullPrompt = [
       `[Side Agent Role: ${agentName} (${role})]`,
       systemPrompt ? `Instructions: ${systemPrompt}` : '',
@@ -453,6 +516,8 @@ class GravityOrchestrator {
     return this.runChildAgent({
       parentSessionID,
       projectDir,
+      worktreePath,
+      cwd: execDir,
       role,
       agentName,
       model,
@@ -467,10 +532,24 @@ class GravityOrchestrator {
     if (!existing || !existing.sessionID) {
       throw new Error('Side agent session not found');
     }
+    const prevTurns =
+      Array.isArray(existing.turns) && existing.turns.length > 0
+        ? existing.turns
+        : [
+            { role: 'user', text: existing.prompt, createdAt: existing.createdAt || Date.now() },
+            ...(existing.fullOutput
+              ? [{ role: 'assistant', text: existing.fullOutput, createdAt: existing.completedAt || Date.now() }]
+              : [])
+          ];
+    const nextTurns = [...prevTurns, { role: 'user', text, createdAt: Date.now() }];
+    const saCtrl = { cancelled: false, sessionID: existing.sessionID };
+    this.runningSideAgents.set(sideAgentId, saCtrl);
+
     this.upsertSideAgent({
       id: sideAgentId,
       status: 'running',
-      summary: 'Replying to follow-up...'
+      summary: 'Replying to follow-up...',
+      turns: nextTurns
     });
     try {
       const res = await this.bridge.sendPromptAndWait({
@@ -479,24 +558,44 @@ class GravityOrchestrator {
         model: existing.model,
         autoFailover: true,
         isChildSession: true,
-        emitSessionUpdates: false
+        emitSessionUpdates: false,
+        isCancelled: () => saCtrl.cancelled
       });
+      if (saCtrl.cancelled || res.aborted) {
+        return this.upsertSideAgent({
+          id: sideAgentId,
+          status: 'error',
+          summary: 'Stopped by user',
+          turns: [...nextTurns, { role: 'assistant', text: 'Stopped by user.', createdAt: Date.now() }],
+          completedAt: Date.now()
+        });
+      }
       const reply = extractAssistantText(res.assistant) || '(No text output)';
-      const combined = `${existing.fullOutput}\n\n---\n**Follow-up:** ${text}\n\n${reply}`;
+      const combined = existing.fullOutput
+        ? `${existing.fullOutput}\n\n---\n**Follow-up:** ${text}\n\n${reply}`
+        : reply;
       return this.upsertSideAgent({
         id: sideAgentId,
         status: res.ok ? 'done' : 'error',
         summary: reply.replace(/\s+/g, ' ').slice(0, 180),
         fullOutput: combined,
+        turns: [...nextTurns, { role: 'assistant', text: reply, createdAt: Date.now() }],
         completedAt: Date.now()
       });
     } catch (err) {
+      const stopped = saCtrl.cancelled;
       return this.upsertSideAgent({
         id: sideAgentId,
         status: 'error',
-        summary: err.message,
+        summary: stopped ? 'Stopped by user' : err.message,
+        turns: [
+          ...nextTurns,
+          { role: 'assistant', text: stopped ? 'Stopped by user.' : `Error: ${err.message}`, createdAt: Date.now() }
+        ],
         completedAt: Date.now()
       });
+    } finally {
+      this.runningSideAgents.delete(sideAgentId);
     }
   }
 

@@ -10,11 +10,38 @@ const integrations = require('./integrations.cjs');
 const terminal = require('./terminal.cjs');
 const worktrees = require('./worktrees.cjs');
 const ollamaManager = require('./ollamaManager.cjs');
+const { GeminiKeyVault } = require('./geminiKeyVault.cjs');
 
 let mainWindow = null;
 let bridge = null;
 let store = null;
 let orchestrator = null;
+let geminiVault = null;
+
+async function applyActiveGeminiKey(entry, rawKey, { restartBridge = true } = {}) {
+  if (rawKey) {
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY = rawKey;
+    process.env.GEMINI_API_KEY = rawKey;
+    if (entry?.tier === 'free' && store) {
+      await store.saveWindowsEnvVar('GOOGLE_GENERATIVE_AI_API_KEY', rawKey).catch(() => {});
+      await store.saveWindowsEnvVar('GEMINI_API_KEY', rawKey).catch(() => {});
+    }
+  }
+  if (bridge && rawKey) {
+    await bridge.connectProviderKey('google', rawKey).catch(() => {});
+    bridge.clearProviderCooldowns('google');
+  }
+  if (bridge && restartBridge && !isAuditMode) {
+    try {
+      bridge.stop();
+      await bridge.start();
+      emitToRenderer({ type: 'engine-ready' });
+    } catch {}
+  }
+  if (geminiVault) {
+    emitToRenderer({ type: 'gemini-vault-updated', vault: geminiVault.getPublicState() });
+  }
+}
 
 const isAuditMode = process.argv.includes('--audit-screenshots');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -398,6 +425,10 @@ async function runVisualAudit(win) {
       return { height: r.height, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(20, r.height / 2)) };
     })()`);
     if (hoverTarget && typeof hoverTarget.x === 'number') {
+      if (win && !win.isDestroyed()) win.focus();
+      await settle(80);
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: Math.max(0, hoverTarget.x - 2), y: hoverTarget.y });
+      await settle(40);
       win.webContents.sendInputEvent({ type: 'mouseMove', x: hoverTarget.x, y: hoverTarget.y });
     }
     await settle(250);
@@ -498,6 +529,291 @@ async function runVisualAudit(win) {
           sideQuestionOpened
       )
     };
+
+    // 14. Run Controls Popover & Live Model Telemetry Popover (Bounds, Unclipped M3 Pills)
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.setTheme('light', 'google-blue')`
+    );
+    await settle(150);
+    await win.webContents.executeJavaScript(`(() => {
+      const trg = document.querySelector('[data-testid="run-controls-trigger"]');
+      if (trg) trg.click();
+    })()`);
+    await settle(220);
+    const runControlsCheck = await win.webContents.executeJavaScript(`(() => {
+      const pop = document.querySelector('[data-testid="run-controls-popover"]');
+      if (!pop) return { found: false };
+      const r = pop.getBoundingClientRect();
+      const mainR = document.querySelector('main.center-stage')?.getBoundingClientRect();
+      const leftBound = mainR ? mainR.left : 0;
+      const rightBound = mainR ? mainR.right : window.innerWidth;
+      const txt = pop.innerText || '';
+      return {
+        found: true,
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        fitsViewport:
+          r.left >= leftBound - 1 &&
+          r.right <= rightBound + 1 &&
+          r.top >= 0 &&
+          r.bottom <= window.innerHeight,
+        hasSections: txt.includes('Workflow Mode') && txt.includes('Effort Depth') && txt.includes('Permissions') && txt.includes('Specialist Agent')
+      };
+    })()`);
+    await snap('13-run-controls-and-telemetry.png');
+
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = document.querySelector('[data-testid="live-telemetry-pill"]');
+      if (btn) btn.click();
+    })()`);
+    await settle(220);
+    const telemetryCheck = await win.webContents.executeJavaScript(`(() => {
+      const pop = document.querySelector('[data-testid="live-telemetry-popover"]');
+      if (!pop) return { found: false };
+      const r = pop.getBoundingClientRect();
+      const mainR = document.querySelector('main.center-stage')?.getBoundingClientRect();
+      const leftBound = mainR ? mainR.left : 0;
+      const rightBound = mainR ? mainR.right : window.innerWidth;
+      const txt = pop.innerText || '';
+      return {
+        found: true,
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        fitsViewport:
+          r.left >= leftBound - 1 &&
+          r.right <= rightBound + 1 &&
+          r.top >= 0 &&
+          r.bottom <= window.innerHeight,
+        hasTelemetryText:
+          txt.includes('Live Model & Usage Telemetry') &&
+          txt.includes('This Chat Usage') &&
+          txt.includes('Active parallel project chats') &&
+          txt.includes('Gemini Key Tier') &&
+          txt.includes('Manage Keys')
+      };
+    })()`);
+    await snap('14-live-telemetry-popover.png');
+    await win.webContents.executeJavaScript(`(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid="live-telemetry-popover"] button'));
+      const mk = btns.find((b) => (b.textContent || '').includes('Manage Keys'));
+      if (mk) mk.click();
+    })()`);
+    await settle(250);
+    const geminiKeysUiCheck = await win.webContents.executeJavaScript(`(() => {
+      const mgr = document.querySelector('[data-testid="gemini-keys-manager"]');
+      if (!mgr) return { found: false };
+      const txt = mgr.innerText || '';
+      return {
+        found: true,
+        hasControls:
+          txt.includes('Free First') &&
+          txt.includes('Free Tier (Used First)') &&
+          txt.includes('Paid Tier (Used Last)') &&
+          txt.includes('Always reset to Free key')
+      };
+    })()`);
+    await snap('15-gemini-keys-settings.png');
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.openSettings(false)`
+    );
+    await settle(150);
+
+    uiE2eResults.runControlsAndTelemetry = {
+      runControlsCheck,
+      telemetryCheck,
+      geminiKeysUiCheck,
+      pass: Boolean(
+        runControlsCheck?.found &&
+          runControlsCheck?.fitsViewport &&
+          runControlsCheck?.hasSections &&
+          telemetryCheck?.found &&
+          telemetryCheck?.fitsViewport &&
+          telemetryCheck?.hasTelemetryText &&
+          geminiKeysUiCheck?.found &&
+          geminiKeysUiCheck?.hasControls
+      )
+    };
+
+    // 15. Complete Right-Panel End-to-End Audit (Terminal output, Launcher filename, Inline tree & Download, Notes filter safety, Browser History & Ctrl+L scoping)
+    await win.webContents.executeJavaScript(`(() => {
+      const plus = document.querySelector('[data-testid="workbench-new-tab-btn"]');
+      if (plus) plus.click();
+    })()`);
+    await settle(200);
+    await win.webContents.executeJavaScript(`(() => {
+      const termBtn = document.querySelector('[data-testid="launcher-item-terminal"]');
+      if (termBtn) termBtn.click();
+    })()`);
+    await settle(250);
+    await win.webContents.executeJavaScript(`(() => {
+      const inp = document.querySelector('[data-testid="workbench-terminal-input"]');
+      if (inp) {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'node -v');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    })()`);
+    await settle(100);
+    await win.webContents.executeJavaScript(`(() => {
+      const runBtn = document.querySelector('[data-testid="workbench-terminal-run"]');
+      if (runBtn) runBtn.click();
+    })()`);
+    let termText = '';
+    for (let i = 0; i < 12; i++) {
+      await settle(350);
+      termText = await win.webContents.executeJavaScript(
+        `(document.querySelector('[data-testid="workbench-terminal-tab"] pre')?.innerText || '')`
+      );
+      if (/v\d+\./i.test(termText)) break;
+    }
+    const bottomTerminalStayedClosed = await win.webContents.executeJavaScript(
+      `!document.querySelector('[data-testid="terminal-drawer"]')`
+    );
+
+    // Launcher filename search -> opens File tab (not Browser)
+    await win.webContents.executeJavaScript(`(() => {
+      const plus = document.querySelector('[data-testid="workbench-new-tab-btn"]');
+      if (plus) plus.click();
+    })()`);
+    await settle(200);
+    await win.webContents.executeJavaScript(`(() => {
+      const inp = document.querySelector('[data-testid="launcher-search-input"]');
+      if (inp) {
+        inp.focus();
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'package.json');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        setTimeout(() => {
+          inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        }, 50);
+      }
+    })()`);
+    await settle(450);
+    const launcherOpenedFile = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="workbench-file-tab"]'))`
+    );
+
+    // Inline tree expands folder in place + Download File menu item + Escape dismiss
+    await win.webContents.executeJavaScript(`(() => {
+      const treeBtn = document.querySelector('[data-testid="file-inline-tree-toggle"]');
+      if (treeBtn) treeBtn.click();
+    })()`);
+    await settle(300);
+    await win.webContents.executeJavaScript(`(() => {
+      const folder = document.querySelector('[data-testid="inline-tree-folder"]');
+      if (folder) folder.click();
+    })()`);
+    await settle(250);
+    const stayedInFileTabWithTree = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="workbench-file-tab"]') && document.querySelector('[data-testid="file-inline-tree-panel"]'))`
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      const moreBtn = document.querySelector('[data-testid="file-more-menu-btn"]');
+      if (moreBtn) moreBtn.click();
+    })()`);
+    await settle(150);
+    const hasDownloadMenu = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="file-menu-download"]'))`
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    })()`);
+    await settle(120);
+    const menuClosedOnEscape = await win.webContents.executeJavaScript(
+      `!document.querySelector('[data-testid="file-more-menu"]')`
+    );
+
+    // Notepad filter safety check
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.setRightTab('notepad')`
+    );
+    await settle(250);
+    const noteTabsBefore = await win.webContents.executeJavaScript(
+      `document.querySelectorAll('[data-testid="notepad-note-tab"]').length`
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      const btns = Array.from(document.querySelectorAll('.right-studio button'));
+      const addBtn = btns.find((b) => /Note/i.test(b.innerText || ''));
+      if (addBtn) addBtn.click();
+    })()`);
+    await settle(250);
+    const noteTabsAfterAdd = await win.webContents.executeJavaScript(
+      `document.querySelectorAll('[data-testid="notepad-note-tab"]').length`
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      const srch = document.querySelector('[data-testid="notepad-search-input"]');
+      const titleInp = document.querySelector('[data-testid="notepad-title-input"]');
+      if (srch && titleInp) {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(srch, titleInp.value);
+        srch.dispatchEvent(new Event('input', { bubbles: true }));
+        setTimeout(() => {
+          setter.call(titleInp, titleInp.value + ' Edited');
+          titleInp.dispatchEvent(new Event('input', { bubbles: true }));
+          setTimeout(() => {
+            setter.call(srch, '');
+            srch.dispatchEvent(new Event('input', { bubbles: true }));
+          }, 80);
+        }, 80);
+      }
+    })()`);
+    await settle(350);
+    const noteTabsAfterFilteredEdit = await win.webContents.executeJavaScript(
+      `document.querySelectorAll('[data-testid="notepad-note-tab"]').length`
+    );
+
+    // Browser History popover + shortcut scoping (Ctrl+L in composer must NOT focus browser URL)
+    await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.setRightTab('browser')`
+    );
+    await settle(250);
+    await win.webContents.executeJavaScript(`(() => {
+      const hb = document.querySelector('[data-testid="browser-history-btn"]');
+      if (hb) hb.click();
+    })()`);
+    await settle(150);
+    const historyPopoverWorks = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="browser-history-popover"]'))`
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const comp = document.querySelector('[data-testid="chat-composer"]');
+      if (comp) {
+        comp.focus();
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true }));
+      }
+    })()`);
+    await settle(120);
+    const browserDidNotHijackCtrlL = await win.webContents.executeJavaScript(
+      `document.activeElement !== document.querySelector('[data-testid="browser-url-input"]')`
+    );
+    await snap('15-right-panel-e2e.png');
+
+    uiE2eResults.rightPanelEndToEnd = {
+      terminalHasOutput: /v\d+\./i.test(termText),
+      bottomTerminalStayedClosed,
+      launcherOpenedFile,
+      stayedInFileTabWithTree,
+      hasDownloadMenu,
+      menuClosedOnEscape,
+      noteTabsBefore,
+      noteTabsAfterAdd,
+      noteTabsAfterFilteredEdit,
+      historyPopoverWorks,
+      browserDidNotHijackCtrlL,
+      pass: Boolean(
+        /v\d+\./i.test(termText) &&
+          bottomTerminalStayedClosed &&
+          launcherOpenedFile &&
+          stayedInFileTabWithTree &&
+          hasDownloadMenu &&
+          menuClosedOnEscape &&
+          noteTabsAfterFilteredEdit >= noteTabsAfterAdd &&
+          noteTabsAfterAdd >= noteTabsBefore + 1 &&
+          historyPopoverWorks &&
+          browserDidNotHijackCtrlL
+      )
+    };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;
@@ -507,6 +823,8 @@ async function runVisualAudit(win) {
   fs.writeFileSync(path.join(auditDir, 'ui-e2e.json'), JSON.stringify(uiE2eResults, null, 2), 'utf8');
   app.quit();
 }
+
+let parityTestRunning = false;
 
 function registerIpc() {
   ipcMain.handle('engine:status', async () => {
@@ -549,6 +867,9 @@ function registerIpc() {
   ipcMain.handle('side-agents:message', async (_e, payload) =>
     orchestrator.messageSideAgent(payload)
   );
+  ipcMain.handle('side-agents:stop', async (_e, sideAgentId) =>
+    orchestrator.stopSideAgent(sideAgentId)
+  );
   ipcMain.handle('artifacts:list', async (_e, projectDir) => store.listArtifacts(projectDir));
   ipcMain.handle('artifacts:save', async (_e, { projectDir, title, kind, content }) =>
     store.saveArtifact(projectDir, { title, kind, content })
@@ -571,6 +892,14 @@ function registerIpc() {
     testResults: store.loadTestResults()
   }));
   ipcMain.handle('parity:run-tests', async () => {
+    if (parityTestRunning) {
+      return {
+        alreadyRunning: true,
+        testResults: store.loadTestResults(),
+        output: 'Regression suite is already running.'
+      };
+    }
+    parityTestRunning = true;
     return new Promise((resolve) => {
       const child = spawn(
         'node',
@@ -578,16 +907,36 @@ function registerIpc() {
         { cwd: APP_ROOT, windowsHide: true }
       );
       let output = '';
+      let settled = false;
+      const finish = (payload) => {
+        if (settled) return;
+        settled = true;
+        parityTestRunning = false;
+        resolve(payload);
+      };
+      const timer = setTimeout(() => {
+        if (process.platform === 'win32' && child.pid) {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        } else {
+          try { child.kill('SIGTERM'); } catch {}
+        }
+        finish({
+          testResults: store.loadTestResults(),
+          output: output + '\n[Regression tests timed out after 180s]'
+        });
+      }, 180000);
       child.stdout.on('data', (d) => (output += d.toString('utf8')));
       child.stderr.on('data', (d) => (output += d.toString('utf8')));
       child.on('error', (err) => {
-        resolve({
+        clearTimeout(timer);
+        finish({
           testResults: store.loadTestResults(),
           output: err.message
         });
       });
       child.on('close', () => {
-        resolve({
+        clearTimeout(timer);
+        finish({
           testResults: store.loadTestResults(),
           output
         });
@@ -632,6 +981,7 @@ function registerIpc() {
   ipcMain.handle('skills:delete', async (_e, filePath) => store.deleteSkill(filePath));
 
   ipcMain.handle('files:list', async (_e, dirPath) => store.listFiles(dirPath));
+  ipcMain.handle('files:index', async (_e, dirPath) => store.listAllWorkspaceFiles(dirPath));
   ipcMain.handle('files:read', async (_e, filePath) => store.readTextFile(filePath));
   ipcMain.handle('files:read-data-url', async (_e, filePath) => {
     if (!filePath || !fs.existsSync(filePath)) {
@@ -667,6 +1017,9 @@ function registerIpc() {
   ipcMain.handle('files:create', async (_e, { dirPath, relativePath, initialContent }) =>
     store.createNewFile(dirPath, relativePath, initialContent)
   );
+  ipcMain.handle('files:delete', async (_e, { projectDir, filePath }) =>
+    store.deleteFile(projectDir, filePath)
+  );
   ipcMain.handle('files:reveal', async (_e, targetPath) => {
     if (targetPath && fs.existsSync(targetPath)) {
       shell.showItemInFolder(targetPath);
@@ -691,6 +1044,9 @@ function registerIpc() {
   );
   ipcMain.handle('worktree:remove', async (_e, { projectDir, worktreePath }) =>
     worktrees.removeWorktree(projectDir, worktreePath)
+  );
+  ipcMain.handle('worktree:apply', async (_e, { projectDir, worktreePath }) =>
+    worktrees.applyWorktree(projectDir, worktreePath)
   );
 
   ipcMain.handle('git:branch', async (_e, projectDir) => {
@@ -870,6 +1226,12 @@ function registerIpc() {
     const cleanKey = String(key || '').trim();
     if (!cleanKey) throw new Error('API key cannot be empty');
 
+    if (providerId === 'google' && geminiVault) {
+      const added = geminiVault.addKey({ key: cleanKey, tier: 'free', activateNow: true });
+      await applyActiveGeminiKey(added.entry, added.rawKey, { restartBridge: true });
+      return { ok: true, vault: added.state };
+    }
+
     const envMap = {
       openrouter: ['OPENROUTER_API_KEY'],
       google: ['GOOGLE_GENERATIVE_AI_API_KEY', 'GEMINI_API_KEY'],
@@ -890,6 +1252,48 @@ function registerIpc() {
       emitToRenderer({ type: 'engine-ready' });
     } catch {}
     return { ok: true };
+  });
+
+  // Multi-Key Gemini Vault (Free first, Paid protected / 1-click switch)
+  ipcMain.handle('gemini-keys:list', async () => {
+    if (!geminiVault) return null;
+    return geminiVault.getPublicState();
+  });
+
+  ipcMain.handle('gemini-keys:add', async (_e, payload = {}) => {
+    if (!geminiVault) throw new Error('Gemini vault not initialized');
+    const res = geminiVault.addKey(payload || {});
+    if (res.activated) {
+      await applyActiveGeminiKey(res.entry, res.rawKey, { restartBridge: true });
+    } else {
+      emitToRenderer({ type: 'gemini-vault-updated', vault: res.state });
+    }
+    return { ok: true, activated: res.activated, entry: res.entry, vault: geminiVault.getPublicState() };
+  });
+
+  ipcMain.handle('gemini-keys:activate', async (_e, { keyId } = {}) => {
+    if (!geminiVault) throw new Error('Gemini vault not initialized');
+    const res = geminiVault.setActiveKey(keyId);
+    await applyActiveGeminiKey(res.entry, res.rawKey, { restartBridge: true });
+    return { ok: true, entry: res.entry, vault: geminiVault.getPublicState() };
+  });
+
+  ipcMain.handle('gemini-keys:remove', async (_e, { keyId } = {}) => {
+    if (!geminiVault) throw new Error('Gemini vault not initialized');
+    const res = geminiVault.removeKey(keyId);
+    if (res.activeChanged && res.rawKey) {
+      await applyActiveGeminiKey(res.activeEntry, res.rawKey, { restartBridge: true });
+    } else {
+      emitToRenderer({ type: 'gemini-vault-updated', vault: res.state });
+    }
+    return { ok: true, vault: geminiVault.getPublicState() };
+  });
+
+  ipcMain.handle('gemini-keys:update-policy', async (_e, patch = {}) => {
+    if (!geminiVault) throw new Error('Gemini vault not initialized');
+    const vault = geminiVault.updatePolicy(patch || {});
+    emitToRenderer({ type: 'gemini-vault-updated', vault });
+    return { ok: true, vault };
   });
 
   // Local Ollama Model Downloader & Registry
@@ -939,14 +1343,21 @@ function registerIpc() {
 }
 
 app.whenReady().then(async () => {
-  // Allow microphone dictation permissions cleanly inside Electron
+  // Allow microphone dictation permissions strictly inside Gravity Studio main window
   try {
-    session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
-      if (permission === 'media' || permission === 'audioCapture') return true;
+    const isMainWc = (wc) => Boolean(mainWindow && !mainWindow.isDestroyed() && wc && wc.id === mainWindow.webContents.id);
+    const allowedPerms = new Set(['media', 'audioCapture', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen']);
+    session.defaultSession.setPermissionCheckHandler((wc, permission) => {
+      if (!allowedPerms.has(permission)) return false;
+      if (permission === 'media' || permission === 'audioCapture') {
+        return isMainWc(wc);
+      }
       return true;
     });
-    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-      if (permission === 'media' || permission === 'audioCapture' || permission === 'clipboard-read') {
+    session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
+      if (permission === 'media' || permission === 'audioCapture') {
+        callback(isMainWc(wc));
+      } else if (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write' || permission === 'fullscreen') {
         callback(true);
       } else {
         callback(false);
@@ -954,10 +1365,60 @@ app.whenReady().then(async () => {
     });
   } catch {}
 
+  app.on('web-contents-created', (_event, contents) => {
+    try {
+      if (contents.getType() === 'webview') {
+        contents.setWindowOpenHandler(({ url }) => {
+          if (url && /^https?:\/\//i.test(url)) {
+            emitToRenderer({ type: 'browser-open-url', url });
+          } else if (url && /^(file|javascript|vbscript):/i.test(url)) {
+            emitToRenderer({ type: 'browser-blocked-url', url });
+          }
+          return { action: 'deny' };
+        });
+        contents.on('will-navigate', (navEvent, url) => {
+          if (/^(file|javascript|vbscript):/i.test(String(url || ''))) {
+            navEvent.preventDefault();
+            emitToRenderer({ type: 'browser-blocked-url', url });
+          }
+        });
+      }
+    } catch {}
+  });
+
   store = new StudioStore();
+  geminiVault = new GeminiKeyVault();
+  const vaultBoot = geminiVault.bootstrapFromEnv(process.env);
+  if (vaultBoot.rawKey) {
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY = vaultBoot.rawKey;
+    process.env.GEMINI_API_KEY = vaultBoot.rawKey;
+  }
   bridge = new OpencodeBridge({
     cwd: APP_ROOT,
-    onEvent: emitToRenderer
+    onEvent: emitToRenderer,
+    onGoogleQuotaExhausted: async ({ error, allowPaid, inFlightCount }) => {
+      if (!geminiVault) return { switched: false };
+      const cur = geminiVault.getActiveRawKey();
+      if (cur?.entry?.id) {
+        geminiVault.markKeyQuotaExhausted(
+          cur.entry.id,
+          20 * 60 * 1000,
+          typeof error === 'string' ? error : JSON.stringify(error || '')
+        );
+      }
+      const rot = geminiVault.pickNextAvailableKey({
+        allowPaid: Boolean(allowPaid),
+        excludeKeyId: cur?.entry?.id || null
+      });
+      if (rot.switched && rot.rawKey) {
+        await applyActiveGeminiKey(rot.entry, rot.rawKey, {
+          restartBridge: (inFlightCount || 0) <= 1
+        });
+      } else {
+        emitToRenderer({ type: 'gemini-vault-updated', vault: geminiVault.getPublicState() });
+      }
+      return rot;
+    }
   });
   orchestrator = new GravityOrchestrator({
     bridge,

@@ -1,4 +1,5 @@
 const { exec, spawn } = require('child_process');
+const fs = require('fs');
 
 const activeProcesses = new Map();
 
@@ -23,6 +24,9 @@ function runCommand(projectDir, command, onChunk) {
     return Promise.resolve({ ok: false, exitCode: -1, durationMs: 0, output: 'Empty command' });
   }
   const cwd = projectDir || process.cwd();
+  if (!fs.existsSync(cwd)) {
+    return Promise.resolve({ ok: false, exitCode: -1, durationMs: 0, output: `Folder does not exist: ${cwd}` });
+  }
   const key = cwd.toLowerCase();
 
   if (activeProcesses.has(key)) {
@@ -37,15 +41,32 @@ function runCommand(projectDir, command, onChunk) {
     const bin = isWin ? process.env.ComSpec || 'cmd.exe' : '/bin/sh';
     const args = isWin ? ['/d', '/s', '/c', cleanCmd] : ['-lc', cleanCmd];
 
-    const child = spawn(bin, args, {
-      cwd,
-      windowsHide: true,
-      shell: false,
-      env: process.env
-    });
+    let child;
+    try {
+      child = spawn(bin, args, {
+        cwd,
+        windowsHide: true,
+        shell: false,
+        env: process.env
+      });
+    } catch (err) {
+      resolve({
+        ok: false,
+        exitCode: -1,
+        durationMs: Date.now() - started,
+        output: err?.message || 'Failed to spawn command'
+      });
+      return;
+    }
 
     activeProcesses.set(key, child);
     let output = '';
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
 
     const pushChunk = (stream, chunk) => {
       const text = chunk.toString('utf8');
@@ -58,8 +79,8 @@ function runCommand(projectDir, command, onChunk) {
 
     const timer = setTimeout(() => {
       killPidTree(child.pid);
-      activeProcesses.delete(key);
-      resolve({
+      if (activeProcesses.get(key) === child) activeProcesses.delete(key);
+      finish({
         ok: false,
         exitCode: -1,
         durationMs: Date.now() - started,
@@ -73,7 +94,7 @@ function runCommand(projectDir, command, onChunk) {
     child.on('close', (code) => {
       clearTimeout(timer);
       if (activeProcesses.get(key) === child) activeProcesses.delete(key);
-      resolve({
+      finish({
         ok: code === 0,
         exitCode: typeof code === 'number' ? code : -1,
         durationMs: Date.now() - started,
@@ -84,7 +105,7 @@ function runCommand(projectDir, command, onChunk) {
     child.on('error', (err) => {
       clearTimeout(timer);
       if (activeProcesses.get(key) === child) activeProcesses.delete(key);
-      resolve({
+      finish({
         ok: false,
         exitCode: -1,
         durationMs: Date.now() - started,

@@ -74,6 +74,8 @@ interface LeftDrawerProps {
   engineVersion?: string;
   ollamaReady: boolean;
   isBusy?: boolean;
+  busyProjectIds?: string[];
+  busySessionIds?: string[];
   gitInfo?: { isGit: boolean; branch: string; dirtyCount: number };
 }
 
@@ -110,6 +112,8 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   engineVersion,
   ollamaReady,
   isBusy,
+  busyProjectIds = [],
+  busySessionIds = [],
   gitInfo
 }) => {
   const [search, setSearch] = useState('');
@@ -218,6 +222,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
 
   const renderSessionRow = (s: any, idx: number, list: any[], isArchivedRow = false) => {
     const isChatSel = s.id === activeSessionId;
+    const isChatRunning = busySessionIds.includes(s.id) || (isChatSel && Boolean(isBusy));
     const isMultiSel = selectedSessionIds.includes(s.id);
     const isPinned = pinnedSessionIds.includes(s.id);
     const title = getTitle(s);
@@ -331,8 +336,8 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           }}
           title={`${title} (Drag to reorder · Double-click to rename · Right-click options)`}
         >
-          {isChatSel && isBusy ? (
-            <span className="ag-dot-matrix">
+          {isChatRunning ? (
+            <span className="ag-dot-matrix" title="Running in this chat">
               <span />
               <span />
               <span />
@@ -892,6 +897,14 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                         >
                           {p.name}
                         </span>
+                        {busyProjectIds.includes(p.id) && (
+                          <span className="ag-dot-matrix" style={{ marginLeft: 'auto', flexShrink: 0 }} title="Running chat in this project">
+                            <span />
+                            <span />
+                            <span />
+                            <span />
+                          </span>
+                        )}
                       </button>
 
                       {/* Hover-revealed Project Controls: Settings, ⋮ Menu, + New Chat */}

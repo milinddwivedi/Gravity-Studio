@@ -19,6 +19,7 @@ import {
   Smartphone,
   Sparkles,
   Tablet,
+  Terminal as TerminalIcon,
   X,
   ZoomIn,
   ZoomOut
@@ -33,6 +34,8 @@ interface BrowserPanelProps {
   customBookmarks?: Array<{ label: string; url: string }>;
   onAddCustomBookmark?: (bm: { label: string; url: string }) => void;
   onRemoveCustomBookmark?: (url: string) => void;
+  isActive?: boolean;
+  onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
 }
 
 const DEFAULT_BOOKMARKS = [
@@ -55,10 +58,14 @@ function sanitizeUrl(raw: string): { ok: boolean; url?: string; error?: string }
     return { ok: false, error: 'Blocked unsafe URL scheme.' };
   }
   if (!/^https?:\/\//i.test(clean)) {
-    clean =
-      clean.includes('localhost') || clean.startsWith('127.')
-        ? `http://${clean}`
-        : `https://${clean}`;
+    const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/i.test(clean);
+    if (isLocal) {
+      clean = `http://${clean}`;
+    } else if (!/\s/.test(clean) && clean.includes('.')) {
+      clean = `https://${clean}`;
+    } else {
+      clean = `https://www.google.com/search?q=${encodeURIComponent(clean)}`;
+    }
   }
   return { ok: true, url: clean };
 }
@@ -70,8 +77,12 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   onRunBrowserAgent,
   customBookmarks = [],
   onAddCustomBookmark,
-  onRemoveCustomBookmark
+  onRemoveCustomBookmark,
+  isActive = true,
+  onNotify
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const historyPopoverRef = useRef<HTMLDivElement | null>(null);
   const webviewRefs = useRef<Record<string, any>>({});
   const urlInputRef = useRef<HTMLInputElement | null>(null);
   const browserStateRef = useRef(browserState);
@@ -87,14 +98,24 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [consoleErrorsMap, setConsoleErrorsMap] = useState<Record<string, string[]>>({});
   const [loadingMap, setLoadingMap] = useState<Record<string, boolean>>({});
+  const [navStateMap, setNavStateMap] = useState<Record<string, { canGoBack: boolean; canGoForward: boolean }>>({});
+  const [loadErrorMap, setLoadErrorMap] = useState<Record<string, { code: number; desc: string; url: string } | null>>({});
   const [viewportPreset, setViewportPreset] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
-  const [zoomFactor, setZoomFactor] = useState(1);
+  const [zoomMap, setZoomMap] = useState<Record<string, number>>({});
+  const zoomMapRef = useRef(zoomMap);
+  zoomMapRef.current = zoomMap;
   const [showConsoleDrawer, setShowConsoleDrawer] = useState(false);
   const [historyList, setHistoryList] = useState<string[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dropTabId, setDropTabId] = useState<string | null>(null);
-  const attachedListenersRef = useRef<Set<string>>(new Set());
+  const attachedElementsRef = useRef<WeakSet<object>>(new WeakSet());
+
+  useEffect(() => {
+    if (!statusNote) return;
+    const t = setTimeout(() => setStatusNote(null), 4000);
+    return () => clearTimeout(t);
+  }, [statusNote]);
 
   const tabs =
     browserState.tabs.length > 0
@@ -133,14 +154,16 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const addTab = (initialUrl = 'https://example.com') => {
+    const check = sanitizeUrl(initialUrl);
+    const safeUrl = check.ok && check.url ? check.url : 'https://example.com';
     const curState = browserStateRef.current;
     const curTabs =
       curState.tabs.length > 0
         ? curState.tabs
         : [{ id: 'tab-1', title: 'New Tab', url: 'https://example.com' }];
     const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-    initialUrlsRef.current[id] = initialUrl;
-    const nextTab: BrowserTab = { id, title: 'New Tab', url: initialUrl };
+    initialUrlsRef.current[id] = safeUrl;
+    const nextTab: BrowserTab = { id, title: 'New Tab', url: safeUrl };
     onUpdateRef.current({
       activeTabId: id,
       tabs: [...curTabs, nextTab]
@@ -154,10 +177,44 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         ? curState.tabs
         : [{ id: 'tab-1', title: 'New Tab', url: 'https://example.com' }];
     if (curTabs.length <= 1) {
-      updateTabMeta(tabId, { title: 'New Tab', url: 'https://example.com' });
+      initialUrlsRef.current[tabId] = 'https://example.com';
+      setConsoleErrorsMap((prev) => ({ ...prev, [tabId]: [] }));
+      setLoadErrorMap((prev) => ({ ...prev, [tabId]: null }));
+      updateTabMeta(tabId, { title: 'New Tab', url: 'https://example.com', favicon: undefined });
+      try {
+        webviewRefs.current[tabId]?.loadURL?.('https://example.com');
+      } catch (err: any) {
+        onNotify?.(err?.message || 'Failed to reset tab', 'info');
+      }
       return;
     }
     delete initialUrlsRef.current[tabId];
+    delete webviewRefs.current[tabId];
+    setConsoleErrorsMap((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
+    setLoadingMap((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
+    setNavStateMap((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
+    setLoadErrorMap((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
+    setZoomMap((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
     const idx = curTabs.findIndex((t) => t.id === tabId);
     const remaining = curTabs.filter((t) => t.id !== tabId);
     const nextActive =
@@ -172,71 +229,148 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   const reorderTab = (fromId: string, toId: string) => {
     if (fromId === toId) return;
-    const copy = [...tabs];
+    const curState = browserStateRef.current;
+    const copy = [...(curState.tabs || [])];
     const fromIdx = copy.findIndex((t) => t.id === fromId);
     const toIdx = copy.findIndex((t) => t.id === toId);
     if (fromIdx === -1 || toIdx === -1) return;
     const [moved] = copy.splice(fromIdx, 1);
     copy.splice(toIdx, 0, moved);
-    onUpdateRef.current({ ...browserStateRef.current, tabs: copy });
+    onUpdateRef.current({ ...curState, tabs: copy });
   };
 
   const duplicateTab = () => {
     addTab(activeTab.url || 'https://example.com');
   };
 
+  // Scope Browser keyboard shortcuts strictly when BrowserPanel is active AND focused
   useEffect(() => {
+    if (!isActive) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && historyOpen) {
+        setHistoryOpen(false);
+        return;
+      }
+      const root = containerRef.current;
+      const activeEl = document.activeElement;
+      if (!root || !activeEl || !root.contains(activeEl)) return;
+
+      const curState = browserStateRef.current;
+      const curTabs =
+        curState.tabs.length > 0
+          ? curState.tabs
+          : [{ id: 'tab-1', title: 'New Tab', url: 'https://example.com' }];
+      const curActiveId = curTabs.find((t) => t.id === curState.activeTabId)?.id || curTabs[0].id;
+
       if (e.ctrlKey && e.key.toLowerCase() === 't') {
         e.preventDefault();
         addTab();
       } else if (e.ctrlKey && e.key.toLowerCase() === 'w') {
         e.preventDefault();
-        closeTab(activeTab.id);
+        closeTab(curActiveId);
       } else if (e.ctrlKey && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         urlInputRef.current?.focus();
         urlInputRef.current?.select();
+      } else if ((e.ctrlKey && e.key.toLowerCase() === 'r') || e.key === 'F5') {
+        e.preventDefault();
+        webviewRefs.current[curActiveId]?.reload?.();
       } else if (e.ctrlKey && e.key === 'Tab') {
         e.preventDefault();
-        const curIdx = tabs.findIndex((t) => t.id === activeTab.id);
+        const curIdx = curTabs.findIndex((t) => t.id === curActiveId);
         const delta = e.shiftKey ? -1 : 1;
-        const nextIdx = (curIdx + delta + tabs.length) % tabs.length;
-        onUpdateBrowserState({ ...browserState, activeTabId: tabs[nextIdx].id });
+        const nextIdx = (curIdx + delta + curTabs.length) % curTabs.length;
+        onUpdateRef.current({ ...curState, activeTabId: curTabs[nextIdx].id });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, [isActive, historyOpen]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (historyPopoverRef.current && !historyPopoverRef.current.contains(e.target as Node)) {
+        setHistoryOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [historyOpen]);
+
+  const syncNavState = (tabId: string, el: any) => {
+    try {
+      const canGoBack = typeof el?.canGoBack === 'function' ? Boolean(el.canGoBack()) : false;
+      const canGoForward = typeof el?.canGoForward === 'function' ? Boolean(el.canGoForward()) : false;
+      setNavStateMap((prev) => {
+        const cur = prev[tabId];
+        if (cur && cur.canGoBack === canGoBack && cur.canGoForward === canGoForward) return prev;
+        return { ...prev, [tabId]: { canGoBack, canGoForward } };
+      });
+    } catch (err: any) {
+      onNotify?.(err?.message || 'Failed to sync nav state', 'info');
+    }
+  };
 
   const attachWebviewRef = (tabId: string, el: any) => {
     if (!el) return;
     webviewRefs.current[tabId] = el;
-    if (attachedListenersRef.current.has(tabId)) return;
-    attachedListenersRef.current.add(tabId);
+    if (attachedElementsRef.current.has(el)) return;
+    attachedElementsRef.current.add(el);
 
     el.addEventListener('did-start-loading', () => {
       setLoadingMap((prev) => ({ ...prev, [tabId]: true }));
+      setLoadErrorMap((prev) => ({ ...prev, [tabId]: null }));
+    });
+    el.addEventListener('dom-ready', () => {
+      try {
+        el.setZoomFactor?.(zoomMapRef.current[tabId] ?? 1);
+      } catch (err: any) {
+        onNotify?.(err?.message || 'Failed to set zoom factor', 'info');
+      }
+      syncNavState(tabId, el);
     });
     el.addEventListener('did-stop-loading', () => {
       setLoadingMap((prev) => ({ ...prev, [tabId]: false }));
       try {
-        el.setZoomFactor?.(zoomFactor);
-      } catch {}
+        el.setZoomFactor?.(zoomMapRef.current[tabId] ?? 1);
+      } catch (err: any) {
+        onNotify?.(err?.message || 'Failed to set zoom factor', 'info');
+      }
+      syncNavState(tabId, el);
+    });
+    el.addEventListener('did-fail-load', (e: any) => {
+      setLoadingMap((prev) => ({ ...prev, [tabId]: false }));
+      if (e && e.errorCode === -3) return; // ignore aborted user navigations
+      if (e && e.isMainFrame !== false) {
+        setLoadErrorMap((prev) => ({
+          ...prev,
+          [tabId]: {
+            code: Number(e.errorCode || -1),
+            desc: String(e.errorDescription || 'Page failed to load'),
+            url: String(e.validatedURL || '')
+          }
+        }));
+      }
     });
     el.addEventListener('did-navigate', (e: any) => {
       if (e.url) {
-        if (/^file:/i.test(e.url)) {
-          setSecurityWarning('Blocked file:// navigation inside browser.');
+        if (/^(file|javascript|vbscript):/i.test(e.url)) {
+          setSecurityWarning('Blocked unsafe navigation inside browser.');
           Promise.resolve(el.loadURL('https://example.com')).catch(() => {});
           return;
         }
+        setLoadErrorMap((prev) => ({ ...prev, [tabId]: null }));
         setHistoryList((prev) => [e.url, ...prev.filter((u) => u !== e.url).slice(0, 14)]);
         updateTabMeta(tabId, { url: e.url });
+        syncNavState(tabId, el);
       }
     });
     el.addEventListener('did-navigate-in-page', (e: any) => {
-      if (e.url) updateTabMeta(tabId, { url: e.url });
+      if (e.url) {
+        updateTabMeta(tabId, { url: e.url });
+        syncNavState(tabId, el);
+      }
     });
     el.addEventListener('page-title-updated', (e: any) => {
       if (e.title) updateTabMeta(tabId, { title: e.title });
@@ -263,10 +397,12 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   const applyZoom = (nextZoom: number) => {
     const clamped = Math.min(1.5, Math.max(0.6, Number(nextZoom.toFixed(2))));
-    setZoomFactor(clamped);
+    setZoomMap((prev) => ({ ...prev, [activeTab.id]: clamped }));
     try {
       webviewRefs.current[activeTab.id]?.setZoomFactor?.(clamped);
-    } catch {}
+    } catch (err: any) {
+      onNotify?.(err?.message || 'Failed to apply zoom', 'info');
+    }
   };
 
   const navigateTo = (target: string) => {
@@ -278,14 +414,19 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       return;
     }
     setConsoleErrorsMap((prev) => ({ ...prev, [activeTab.id]: [] }));
+    setLoadErrorMap((prev) => ({ ...prev, [activeTab.id]: null }));
     updateTabMeta(activeTab.id, { url: check.url });
     const wv = webviewRefs.current[activeTab.id];
     if (wv && typeof wv.loadURL === 'function') {
-      Promise.resolve(wv.loadURL(check.url)).catch(() => {});
+      Promise.resolve(wv.loadURL(check.url)).catch(() => onNotify?.('Failed to load URL', 'info'));
     }
   };
 
   const handleAnalyze = async (inspectDom = false) => {
+    if (loadErrorMap[activeTab.id]) {
+      setStatusNote('Page failed to load — fix or retry the URL before analyzing.');
+      return;
+    }
     const wv = webviewRefs.current[activeTab.id];
     if (!wv || typeof wv.getWebContentsId !== 'function') {
       setStatusNote('Open a web page first, then click Analyze.');
@@ -318,13 +459,25 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   const activeErrors = consoleErrorsMap[activeTab.id] || [];
   const activeLoading = Boolean(loadingMap[activeTab.id]);
+  const activeLoadError = loadErrorMap[activeTab.id] || null;
+  const activeZoom = zoomMap[activeTab.id] ?? 1;
+  const activeNavState = navStateMap[activeTab.id] || { canGoBack: false, canGoForward: false };
   const allBookmarks = [...DEFAULT_BOOKMARKS, ...customBookmarks];
 
   const viewportWidthStyle =
     viewportPreset === 'mobile' ? 390 : viewportPreset === 'tablet' ? 768 : '100%';
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      onMouseDown={() => {
+        if (containerRef.current && !containerRef.current.contains(document.activeElement)) {
+          containerRef.current.focus({ preventScroll: true });
+        }
+      }}
+      style={{ display: 'flex', flexDirection: 'column', height: '100%', outline: 'none' }}
+    >
       {/* Multi-Tab Strip (Draggable) */}
       <div
         style={{
@@ -387,7 +540,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             >
               <button
                 onClick={() =>
-                  onUpdateBrowserState({ ...browserState, activeTabId: tab.id })
+                  onUpdateRef.current({ ...browserStateRef.current, activeTabId: tab.id })
                 }
                 style={{
                   border: 'none',
@@ -470,6 +623,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           <button
             className="m3-icon-btn"
             style={{ width: 26, height: 26 }}
+            disabled={!activeNavState.canGoBack}
             onClick={() => webviewRefs.current[activeTab.id]?.goBack?.()}
             title="Back"
           >
@@ -478,6 +632,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           <button
             className="m3-icon-btn"
             style={{ width: 26, height: 26 }}
+            disabled={!activeNavState.canGoForward}
             onClick={() => webviewRefs.current[activeTab.id]?.goForward?.()}
             title="Forward"
           >
@@ -486,10 +641,14 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           <button
             className="m3-icon-btn"
             style={{ width: 26, height: 26 }}
-            onClick={() => webviewRefs.current[activeTab.id]?.reload?.()}
-            title="Reload"
+            onClick={() => {
+              const wv = webviewRefs.current[activeTab.id];
+              if (activeLoading) wv?.stop?.();
+              else wv?.reload?.();
+            }}
+            title={activeLoading ? 'Stop loading' : 'Reload (Ctrl+R / F5)'}
           >
-            <RotateCw size={13} />
+            {activeLoading ? <X size={13} /> : <RotateCw size={13} />}
           </button>
 
           <input
@@ -500,9 +659,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') navigateTo(urlInput);
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) navigateTo(urlInput);
             }}
-            placeholder="Enter website or localhost URL (Ctrl+L)..."
+            placeholder="Enter website, localhost URL, or search query (Ctrl+L)..."
           />
           <button
             data-testid="browser-go"
@@ -517,99 +676,155 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
               className="m3-icon-btn"
               style={{ width: 26, height: 26 }}
               onClick={() => {
-                const label = (activeTab.title || activeTab.url || 'Bookmark').slice(0, 18);
-                if (activeTab.url && /^https?:\/\//i.test(activeTab.url)) {
-                  onAddCustomBookmark({ label, url: activeTab.url });
-                  setStatusNote(`Saved bookmark "${label}"`);
+                if (!activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
+                  setStatusNote('Open a web URL before bookmarking.');
+                  return;
                 }
+                if (allBookmarks.some((b) => b.url === activeTab.url)) {
+                  setStatusNote('This URL is already bookmarked.');
+                  return;
+                }
+                const label = (activeTab.title || activeTab.url || 'Bookmark').slice(0, 18);
+                onAddCustomBookmark({ label, url: activeTab.url });
+                setStatusNote(`Saved bookmark "${label}"`);
               }}
               title="Bookmark this URL"
             >
               <BookmarkPlus size={13} />
             </button>
           )}
+          <div ref={historyPopoverRef} style={{ position: 'relative', display: 'inline-flex' }}>
+            <button
+              data-testid="browser-history-btn"
+              className={`m3-icon-btn ${historyOpen ? 'active' : ''}`}
+              style={{ width: 26, height: 26 }}
+              onClick={() => setHistoryOpen((v) => !v)}
+              title="Recent browser history"
+            >
+              <History size={13} />
+            </button>
+            {historyOpen && (
+              <div
+                data-testid="browser-history-popover"
+                className="ag-popover"
+                style={{
+                  position: 'absolute',
+                  top: 32,
+                  right: 0,
+                  width: 280,
+                  maxHeight: 210,
+                  overflowY: 'auto',
+                  padding: 6,
+                  zIndex: 40
+                }}
+              >
+                {historyList.length === 0 ? (
+                  <div style={{ padding: '10px 8px', fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)', textAlign: 'center' }}>
+                    No pages visited in this session yet.
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '2px 6px 4px', fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      <span>Session History</span>
+                      <button
+                        className="m3-btn m3-btn-text"
+                        style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
+                        onClick={() => setHistoryList([])}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    {historyList.map((u) => (
+                      <button
+                        key={u}
+                        className="ag-row-hover"
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '5px 8px',
+                          border: 'none',
+                          background: 'transparent',
+                          borderRadius: 6,
+                          cursor: 'pointer',
+                          fontSize: 11.5,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap'
+                        }}
+                        onClick={() => navigateTo(u)}
+                      >
+                        {u}
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
           <button
             className="m3-icon-btn"
             style={{ width: 26, height: 26 }}
-            onClick={() => setHistoryOpen((v) => !v)}
-            title="Recent browser history"
-          >
-            <History size={13} />
-          </button>
-          <button
-            className="m3-icon-btn"
-            style={{ width: 26, height: 26 }}
-            onClick={() => window.gravityAPI.openExternal(activeTab.url)}
+            disabled={!activeTab.url || !/^https?:\/\//i.test(activeTab.url)}
+            onClick={() => {
+              if (activeTab.url && /^https?:\/\//i.test(activeTab.url)) {
+                window.gravityAPI.openExternal(activeTab.url);
+                onNotify?.('Opened page in external browser', 'info');
+              }
+            }}
             title="Open in default external browser"
           >
             <ExternalLink size={13} />
           </button>
         </div>
 
-        {historyOpen && historyList.length > 0 && (
-          <div
-            className="ag-popover"
-            style={{
-              position: 'absolute',
-              top: 42,
-              right: 10,
-              width: 280,
-              maxHeight: 190,
-              overflowY: 'auto',
-              padding: 6,
-              zIndex: 40
-            }}
-          >
-            {historyList.map((u) => (
-              <button
-                key={u}
-                className="ag-row-hover"
-                style={{
-                  width: '100%',
-                  textAlign: 'left',
-                  padding: '5px 8px',
-                  border: 'none',
-                  background: 'transparent',
-                  borderRadius: 6,
-                  cursor: 'pointer',
-                  fontSize: 11.5,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap'
-                }}
-                onClick={() => navigateTo(u)}
-              >
-                {u}
-              </button>
-            ))}
-          </div>
-        )}
-
         {/* Bookmarks + Viewport Presets + Zoom + Console Counter */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 5, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-            {allBookmarks.map((bm) => (
-              <div key={bm.url} style={{ display: 'inline-flex', alignItems: 'center' }}>
-                <button
+            {allBookmarks.map((bm) => {
+              const isCustom = onRemoveCustomBookmark && !DEFAULT_BOOKMARKS.some((d) => d.url === bm.url);
+              return (
+                <div
+                  key={bm.url}
                   className="m3-chip"
-                  style={{ height: 23, fontSize: 10.5, borderRadius: 9999, padding: '0 8px' }}
-                  onClick={() => navigateTo(bm.url)}
+                  style={{ height: 23, fontSize: 10.5, borderRadius: 9999, padding: isCustom ? '0 4px 0 8px' : '0 8px', gap: 4 }}
                 >
-                  <Globe size={10} />
-                  {bm.label}
-                  {onRemoveCustomBookmark &&
-                    !DEFAULT_BOOKMARKS.some((d) => d.url === bm.url) && (
-                      <X
-                        size={10}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRemoveCustomBookmark(bm.url);
-                        }}
-                      />
-                    )}
-                </button>
-              </div>
-            ))}
+                  <button
+                    onClick={() => navigateTo(bm.url)}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'inherit',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      cursor: 'pointer',
+                      padding: 0,
+                      font: 'inherit'
+                    }}
+                  >
+                    <Globe size={10} />
+                    {bm.label}
+                  </button>
+                  {isCustom && (
+                    <button
+                      onClick={() => onRemoveCustomBookmark!(bm.url)}
+                      title={`Remove bookmark "${bm.label}"`}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'inherit',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        cursor: 'pointer',
+                        padding: 2
+                      }}
+                    >
+                      <X size={10} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
@@ -637,12 +852,36 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             >
               <Smartphone size={12} />
             </button>
-            <button className="m3-icon-btn" style={{ width: 22, height: 22 }} onClick={() => applyZoom(zoomFactor - 0.1)} title="Zoom out">
+            <button className="m3-icon-btn" style={{ width: 22, height: 22 }} onClick={() => applyZoom(activeZoom - 0.1)} title="Zoom out">
               <ZoomOut size={11} />
             </button>
-            <span style={{ fontSize: 10.5, minWidth: 32, textAlign: 'center' }}>{Math.round(zoomFactor * 100)}%</span>
-            <button className="m3-icon-btn" style={{ width: 22, height: 22 }} onClick={() => applyZoom(zoomFactor + 0.1)} title="Zoom in">
+            <button
+              data-testid="browser-zoom-reset"
+              className="m3-chip"
+              style={{ height: 20, fontSize: 10.5, padding: '0 6px', border: 'none', background: 'transparent' }}
+              onClick={() => applyZoom(1)}
+              title="Reset zoom to 100%"
+            >
+              {Math.round(activeZoom * 100)}%
+            </button>
+            <button className="m3-icon-btn" style={{ width: 22, height: 22 }} onClick={() => applyZoom(activeZoom + 0.1)} title="Zoom in">
               <ZoomIn size={11} />
+            </button>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 22, height: 22 }}
+              onClick={() => {
+                const wv = webviewRefs.current[activeTab.id];
+                try {
+                  if (wv?.isDevToolsOpened?.()) wv.closeDevTools?.();
+                  else wv?.openDevTools?.();
+                } catch (err: any) {
+                  onNotify?.(err?.message || 'Could not toggle dev tools', 'info');
+                }
+              }}
+              title="Toggle Page DevTools Inspector"
+            >
+              <TerminalIcon size={11} />
             </button>
 
             {activeErrors.length > 0 && (
@@ -753,17 +992,19 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             value={agentGoal}
             onChange={(e) => setAgentGoal(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && agentGoal.trim()) {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && agentGoal.trim()) {
                 onRunBrowserAgent(agentGoal, activeTab.url, activeErrors);
                 setAgentGoal('');
               }
             }}
-            placeholder="Playwright Agent task..."
+            placeholder="AI Browser Agent task (Playwright MCP)..."
+            title="Sends this URL & console errors to the AI Browser Agent in Chat"
           />
           <button
             className="m3-btn m3-btn-tonal"
             style={{ height: 29, padding: '0 9px', fontSize: 11 }}
             disabled={!agentGoal.trim()}
+            title="Runs task via Playwright MCP Browser Agent in Chat"
             onClick={() => {
               onRunBrowserAgent(agentGoal, activeTab.url, activeErrors);
               setAgentGoal('');
@@ -799,6 +1040,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             maxWidth: '100%',
             height: '100%',
             background: '#ffffff',
+            position: 'relative',
             boxShadow: viewportPreset !== 'desktop' ? 'var(--md-elevation-2)' : 'none',
             transition: 'width 180ms ease'
           }}
@@ -815,6 +1057,38 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
               }}
             />
           ))}
+          {activeLoadError && (
+            <div
+              data-testid="browser-load-error"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'var(--md-sys-color-surface)',
+                color: 'var(--md-sys-color-on-surface)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 24,
+                textAlign: 'center',
+                gap: 10
+              }}
+            >
+              <AlertCircle size={28} color="var(--md-sys-color-error)" />
+              <div style={{ fontWeight: 600, fontSize: 14 }}>Could not reach page</div>
+              <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', maxWidth: 340 }}>
+                {activeLoadError.desc} (code {activeLoadError.code})
+                {activeLoadError.url ? ` — ${activeLoadError.url}` : ''}
+              </div>
+              <button
+                className="m3-btn m3-btn-filled"
+                style={{ height: 32, fontSize: 12 }}
+                onClick={() => navigateTo(activeLoadError.url || activeTab.url)}
+              >
+                <RotateCw size={12} /> Try Again
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

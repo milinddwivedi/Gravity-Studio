@@ -9,7 +9,7 @@ import { ParityDashboardView } from './components/ParityDashboardView';
 import { PluginsView } from './components/PluginsView';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal';
 import { ProjectsView } from './components/ProjectsView';
-import { parseUnifiedGitDiff, RightWorkbenchPanel } from './components/RightWorkbenchPanel';
+import { cleanGitStatusPath, parseUnifiedGitDiff, RightWorkbenchPanel } from './components/RightWorkbenchPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SkillsView } from './components/SkillsView';
@@ -24,6 +24,7 @@ import type {
   EffortLevel,
   EngineStatus,
   FileNode,
+  GeminiVaultState,
   ModelInfo,
   NavSection,
   NoteItem,
@@ -85,6 +86,41 @@ const DEFAULT_BROWSER_STATE: ProjectBrowserState = {
   tabs: [{ id: 'tab-1', title: 'Example', url: 'https://example.com' }]
 };
 
+function scoreGoogleCodingModel(key: string): number {
+  const raw = String(key || '').toLowerCase();
+  if (!raw.startsWith('google/')) return -1;
+  const id = raw.slice(7);
+  if (/\b(tts|image|imagen|veo|lyria|transcribe|audio|live|robotics|deep-research|embedding|nano-banana|computer-use|omni)\b/.test(id)) return -1;
+  let base = -1;
+  const ver = id.match(/^gemini-(\d+)(?:\.(\d+))?/);
+  if (ver) base = parseInt(ver[1], 10) * 1000 + (ver[2] ? parseInt(ver[2], 10) : 0) * 100;
+  else if (id === 'gemini-pro-latest') base = 3050;
+  else if (id === 'gemini-flash-latest') base = 2900;
+  else if (id === 'gemini-flash-lite-latest') base = 2600;
+  else if (/^antigravity-preview/.test(id)) base = id.includes('latest') ? 3970 : 3950;
+  else if (/^gemma-(\d+)/.test(id)) base = 1500 + parseInt(id.match(/^gemma-(\d+)/)![1], 10) * 100;
+  if (base < 0) return -1;
+  let bonus = 0;
+  if (/\b(neon|ultra)\b/.test(id)) bonus = 50;
+  else if (/\bcustomtools\b/.test(id)) bonus = 42;
+  else if (/\bpro\b/.test(id)) bonus = 40;
+  else if (/\bhydrogen\b/.test(id)) bonus = 35;
+  else if (/\bcarbon\b/.test(id)) bonus = 28;
+  else if (/\bargon\b/.test(id)) bonus = 24;
+  else if (/\bflash-lite\b|\blite\b/.test(id)) bonus = 10;
+  else if (/\bflash\b/.test(id)) bonus = 20;
+  if (/\bpreview\b/.test(id)) bonus -= 2;
+  return base + bonus;
+}
+
+function getRankedGoogleCodingModels(list: ModelInfo[]): ModelInfo[] {
+  return list
+    .map((m) => ({ m, s: scoreGoogleCodingModel(m.key) }))
+    .filter((x) => x.s >= 0)
+    .sort((a, b) => b.s - a.s || a.m.key.localeCompare(b.m.key))
+    .map((x) => x.m);
+}
+
 const DEFAULT_ORCHESTRATION_MODELS = {
   planner: 'opencode/subq-savant-1.4-free',
   builder: 'opencode/deepseek-v4.1-flash-free',
@@ -115,6 +151,19 @@ const STANDARD_TAB_LABELS: Record<RightTab, string> = {
   customize: 'Style'
 };
 
+const DEFAULT_WORKBENCH_TABS: WorkbenchTab[] = [
+  { id: 'tab-team', kind: 'team', title: 'Team', closable: true },
+  { id: 'tab-plan', kind: 'plan', title: 'Plan', closable: true },
+  { id: 'tab-browser', kind: 'browser', title: 'Browser', closable: true }
+];
+
+function sanitizeTabsForStorage(tabs: WorkbenchTab[]): WorkbenchTab[] {
+  const cleaned = tabs
+    .filter((t) => t.kind !== 'launcher' && t.kind !== 'task' && !(t.kind === 'image' && t.imageDataUrl))
+    .slice(0, 12);
+  return cleaned.length > 0 ? cleaned : DEFAULT_WORKBENCH_TABS;
+}
+
 function flattenProjectPaths(nodes: FileNode[], baseDir: string, out: string[] = []): string[] {
   for (const n of nodes) {
     if (out.length >= 120) break;
@@ -132,13 +181,12 @@ function flattenProjectPaths(nodes: FileNode[], baseDir: string, out: string[] =
 export default function App() {
   const [studioState, setStudioState] = useState<StudioState | null>(null);
   const [activeNav, setActiveNav] = useState<NavSection>('chats');
-  const [workbenchTabs, setWorkbenchTabs] = useState<WorkbenchTab[]>([
-    { id: 'tab-team', kind: 'team', title: 'Team', closable: true },
-    { id: 'tab-plan', kind: 'plan', title: 'Plan', closable: true },
-    { id: 'tab-browser', kind: 'browser', title: 'Browser', closable: true }
-  ]);
+  const [workbenchTabs, setWorkbenchTabs] = useState<WorkbenchTab[]>(DEFAULT_WORKBENCH_TABS);
   const [activeWorkbenchTabId, setActiveWorkbenchTabId] = useState<string>('tab-team');
   const [workbenchMaximized, setWorkbenchMaximized] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1460
+  );
   const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskEntry[]>([]);
   const [gitDiffSummary, setGitDiffSummary] = useState<{
     files: Array<{ path: string; additions: number; deletions: number }>;
@@ -167,7 +215,13 @@ export default function App() {
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [attachedSkillIds, setAttachedSkillIds] = useState<string[]>([]);
   const [sideAgents, setSideAgents] = useState<SideAgentRecord[]>([]);
-  const [orchestration, setOrchestration] = useState<OrchestrationStatus | null>(null);
+  const [orchestrationBySession, setOrchestrationBySession] = useState<Record<string, OrchestrationStatus>>({});
+  const [busySessions, setBusySessions] = useState<Record<string, boolean>>({});
+  const [busySessionProjectMap, setBusySessionProjectMap] = useState<Record<string, string>>({});
+  const [liveModelBySession, setLiveModelBySession] = useState<Record<string, string>>({});
+  const [failoverHistoryBySession, setFailoverHistoryBySession] = useState<
+    Record<string, Array<{ from: string; to: string; at: number }>>
+  >({});
   const [verification, setVerification] = useState<VerificationResult | null>(null);
   const [verifyingNow, setVerifyingNow] = useState(false);
   const [planApproval, setPlanApproval] = useState<PlanApprovalRequest | null>(null);
@@ -178,10 +232,13 @@ export default function App() {
     contextText?: string;
   } | null>(null);
   const [draftText, setDraftText] = useState('');
-  const [isBusy, setIsBusy] = useState(false);
   const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'team' | 'workflow' | 'accounts' | 'backup'>('team');
+  const [geminiVault, setGeminiVault] = useState<GeminiVaultState | null>(null);
+  const [switchingGeminiKey, setSwitchingGeminiKey] = useState(false);
+  const [paidStandbyOffer, setPaidStandbyOffer] = useState<{ paidKeyId: string; paidLabel: string } | null>(null);
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [grillNextTurn, setGrillNextTurn] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -203,6 +260,8 @@ export default function App() {
 
   const resizingRef = useRef<'left' | 'right' | null>(null);
   const activeTerminalTaskIdRef = useRef<string | null>(null);
+  const terminalStreamedRef = useRef(false);
+  const openBrowserUrlRef = useRef<(url: string) => void>(() => {});
   const studioStateRef = useRef<StudioState | null>(null);
   studioStateRef.current = studioState;
   const pendingOptimisticRef = useRef<{
@@ -211,7 +270,12 @@ export default function App() {
     prevUserCount: number;
   } | null>(null);
   const skipSessionLoadRef = useRef<string | null>(null);
-  const cancelledByUserRef = useRef(false);
+  const userPickedModelRef = useRef(false);
+  const busySessionsRef = useRef<Record<string, boolean>>({});
+  busySessionsRef.current = busySessions;
+  const orchestrationBySessionRef = useRef<Record<string, OrchestrationStatus>>({});
+  orchestrationBySessionRef.current = orchestrationBySession;
+  const cancelledBySessionRef = useRef<Record<string, boolean>>({});
   const lastMsgSigRef = useRef('');
   const activeSessionIdRef = useRef<string | null>(null);
   const activeProjectRef = useRef<ProjectItem | null>(null);
@@ -286,12 +350,56 @@ export default function App() {
     [models, selectedModelKey]
   );
 
+  const isBusy = Boolean(activeSessionId && busySessions[activeSessionId]);
+  const orchestration = activeSessionId ? orchestrationBySession[activeSessionId] || null : null;
+  const busySessionIds = useMemo(
+    () => Object.keys(busySessions).filter((k) => busySessions[k]),
+    [busySessions]
+  );
+  const busyProjectIds = useMemo(
+    () => Array.from(new Set(busySessionIds.map((sid) => busySessionProjectMap[sid]).filter(Boolean))),
+    [busySessionIds, busySessionProjectMap]
+  );
+  const activeRunningSessionsCount = busySessionIds.length;
+  const activeLiveModelKey = (activeSessionId && liveModelBySession[activeSessionId]) || selectedModelKey;
+  const activeFailoverHistory = (activeSessionId && failoverHistoryBySession[activeSessionId]) || [];
+
+  const effectiveOrchestrationModels = useMemo(() => {
+    const saved = studioState?.settings.orchestrationModels || DEFAULT_ORCHESTRATION_MODELS;
+    const defaults = DEFAULT_ORCHESTRATION_MODELS;
+    const ranked = getRankedGoogleCodingModels(models);
+    const hasGoogleModel = selectedModelKey.startsWith('google/') && ranked.length > 0;
+    const hasCustomModel = (role: keyof typeof defaults) =>
+      Boolean(saved[role] && saved[role] !== defaults[role]);
+
+    return {
+      planner: hasCustomModel('planner') ? saved.planner : hasGoogleModel ? ranked[0].key : defaults.planner,
+      builder:
+        studioState?.settings.builderFollowsChatModel === false
+          ? saved.builder || defaults.builder
+          : selectedModelKey || saved.builder || defaults.builder,
+      reviewer: hasCustomModel('reviewer')
+        ? saved.reviewer
+        : hasGoogleModel
+          ? (ranked[1] || ranked[0]).key
+          : defaults.reviewer,
+      visual: hasCustomModel('visual') ? saved.visual : hasGoogleModel ? ranked[0].key : defaults.visual,
+      researcher: hasCustomModel('researcher')
+        ? saved.researcher
+        : hasGoogleModel
+          ? (ranked[1] || ranked[0]).key
+          : defaults.researcher
+    };
+  }, [studioState?.settings.orchestrationModels, studioState?.settings.builderFollowsChatModel, models, selectedModelKey]);
+  const effectiveOrchestrationModelsRef = useRef<any>(effectiveOrchestrationModels);
+  effectiveOrchestrationModelsRef.current = effectiveOrchestrationModels;
+
   // Sync M3 theme, typography & curve attributes on <html> + dynamic window title
   useEffect(() => {
     const mode = studioState?.settings.themeMode || 'light';
     const seed = studioState?.settings.colorSeed || 'google-blue';
     const density = studioState?.settings.density || 'comfortable';
-    const fontScale = studioState?.settings.fontSizeScale || 'medium';
+    const fontScale = studioState?.settings.fontSizeScale || 'default';
     const curve = studioState?.settings.composerCurve || 'antigravity';
     document.documentElement.setAttribute('data-theme', mode);
     document.documentElement.setAttribute('data-seed', seed);
@@ -317,14 +425,18 @@ export default function App() {
       const saved = localStorage.getItem(`gravity_draft_${activeProject.id}`);
       if (saved !== null) setDraftText(saved);
       else setDraftText('');
-    } catch {}
+    } catch (err: any) {
+      notify(err?.message || 'Could not load draft', 'info');
+    }
   }, [activeProject?.id]);
 
   useEffect(() => {
     if (!activeProject?.id) return;
     try {
       localStorage.setItem(`gravity_draft_${activeProject.id}`, draftText);
-    } catch {}
+    } catch (err: any) {
+      notify(err?.message || 'Could not save draft', 'info');
+    }
   }, [activeProject?.id, draftText]);
 
   // Poll git branch + dirty state for active project
@@ -340,7 +452,7 @@ export default function App() {
         .then((res: any) => {
           if (!cancelled && res) setGitInfo(res);
         })
-        .catch(() => {});
+        .catch(() => notify('Failed to poll git branch', 'info'));
     };
     pollGit();
     const timer = setInterval(pollGit, 8000);
@@ -366,37 +478,72 @@ export default function App() {
         });
       } else if (Array.isArray(diffRes?.changedFiles) && diffRes.changedFiles.length > 0) {
         setGitDiffSummary({
-          files: diffRes.changedFiles.map((p: string) => ({ path: p, additions: 0, deletions: 0 })),
+          files: diffRes.changedFiles.map((p: string) => ({ path: cleanGitStatusPath(p), additions: 0, deletions: 0 })),
           totalAdd: 0,
           totalDel: 0
         });
       } else {
         setGitDiffSummary({ files: [], totalAdd: 0, totalDel: 0 });
       }
-    } catch {}
+    } catch (err: any) {
+      notify(err?.message || 'Failed to refresh git summary', 'info');
+    }
+  }, []);
+
+  const refreshWorkspaceFiles = useCallback(async (projectDir?: string) => {
+    if (!projectDir) {
+      setWorkspaceFiles([]);
+      return;
+    }
+    try {
+      const indexed = window.gravityAPI.indexWorkspaceFiles
+        ? await window.gravityAPI.indexWorkspaceFiles(projectDir)
+        : null;
+      if (Array.isArray(indexed) && indexed.length > 0) {
+        setWorkspaceFiles(indexed);
+        return;
+      }
+      const tree = await window.gravityAPI.listFiles(projectDir).catch(() => []);
+      if (Array.isArray(tree)) {
+        setWorkspaceFiles(flattenProjectPaths(tree, projectDir));
+      }
+    } catch (err: any) {
+      notify(err?.message || 'Failed to refresh workspace files', 'info');
+    }
   }, []);
 
   const refreshEngineData = useCallback(async (projectDir?: string) => {
     try {
-      const [st, modRes, sk, sa, arts, filesTree] = await Promise.all([
+      const [st, modRes, sk, sa, arts, vaultState] = await Promise.all([
         window.gravityAPI.getStatus(),
         window.gravityAPI.listModels(projectDir),
         window.gravityAPI.listSkills(projectDir),
         window.gravityAPI.listSideAgents(projectDir),
         projectDir ? window.gravityAPI.listArtifacts(projectDir) : Promise.resolve([]),
-        projectDir ? window.gravityAPI.listFiles(projectDir).catch(() => []) : Promise.resolve([])
+        window.gravityAPI.listGeminiKeys ? window.gravityAPI.listGeminiKeys().catch(() => null) : Promise.resolve(null)
       ]);
       setStatus(st);
-      if (modRes?.models) setModels(modRes.models);
+      if (vaultState) setGeminiVault(vaultState);
+      if (modRes?.models) {
+        setModels(modRes.models);
+        if (!userPickedModelRef.current) {
+          const geminiDefault = getRankedGoogleCodingModels(modRes.models)[0];
+          if (geminiDefault) {
+            setSelectedModelKey(geminiDefault.key);
+          }
+        }
+      }
       if (Array.isArray(sk)) setSkills(sk);
       if (Array.isArray(sa)) setSideAgents(sa);
       if (Array.isArray(arts)) setArtifacts(arts);
-      if (projectDir && Array.isArray(filesTree)) {
-        setWorkspaceFiles(flattenProjectPaths(filesTree, projectDir));
+      if (projectDir) {
+        refreshWorkspaceFiles(projectDir);
+        refreshGitSummary(projectDir);
       }
-      if (projectDir) refreshGitSummary(projectDir);
-    } catch {}
-  }, [refreshGitSummary]);
+    } catch (err: any) {
+      notify(err?.message || 'Failed to refresh engine data', 'info');
+    }
+  }, [refreshGitSummary, refreshWorkspaceFiles]);
 
   const refreshSessions = useCallback(async (projectDir?: string) => {
     if (!projectDir) return;
@@ -411,7 +558,9 @@ export default function App() {
         setActiveSessionId(null);
         setMessages([]);
       }
-    } catch {}
+    } catch (err: any) {
+      notify(err?.message || 'Failed to refresh sessions', 'info');
+    }
   }, []);
 
   // Boot sequence
@@ -420,7 +569,7 @@ export default function App() {
     (async () => {
       window.gravityAPI.getAppInfo?.().then((info: any) => {
         if (info?.version) setAppVersion(info.version);
-      }).catch(() => {});
+      }).catch(() => notify('Failed to get app info', 'info'));
       const st: StudioState = await window.gravityAPI.getState();
       setStudioState(st);
       setLeftWidth(Math.min(380, Math.max(210, st.settings.leftSidebarWidth || 268)));
@@ -428,6 +577,16 @@ export default function App() {
 
       const proj =
         st.projects.find((p) => p.id === st.activeProjectId) || st.projects[0];
+      const savedWb = proj?.id ? st.settings.workbenchTabsByProject?.[proj.id] : null;
+      if (savedWb && Array.isArray(savedWb.tabs) && savedWb.tabs.length > 0) {
+        setWorkbenchTabs(savedWb.tabs);
+        setActiveWorkbenchTabId(savedWb.activeTabId || savedWb.tabs[0].id);
+      } else {
+        setWorkbenchTabs(DEFAULT_WORKBENCH_TABS);
+        setActiveWorkbenchTabId(
+          st.settings.defaultRightTab ? `tab-${st.settings.defaultRightTab}` : 'tab-team'
+        );
+      }
       await refreshEngineData(proj?.path);
       if (proj?.path) await refreshSessions(proj.path);
 
@@ -448,20 +607,34 @@ export default function App() {
             setPermissions(Array.isArray(evt.permissions) ? evt.permissions : []);
           }
         } else if (evt.type === 'terminal-output') {
-          const chunk = evt.chunk || '';
-          setTerminalOutput((prev) => (prev + chunk).slice(-60000));
-          const tid = activeTerminalTaskIdRef.current;
-          if (tid && chunk) {
-            setBackgroundTasks((prev) =>
-              prev.map((t) =>
-                t.id === tid ? { ...t, output: (t.output + chunk).slice(-40000) } : t
-              )
-            );
+          const chunk = evt.text ?? evt.chunk ?? '';
+          if (chunk) {
+            terminalStreamedRef.current = true;
+            setTerminalOutput((prev) => (prev + chunk).slice(-60000));
+            const tid = activeTerminalTaskIdRef.current;
+            if (tid) {
+              setBackgroundTasks((prev) =>
+                prev.map((t) =>
+                  t.id === tid ? { ...t, output: (t.output + chunk).slice(-40000) } : t
+                )
+              );
+            }
           }
+        } else if (evt.type === 'browser-open-url' && evt.url) {
+          openBrowserUrlRef.current?.(evt.url);
+        } else if (evt.type === 'browser-blocked-url') {
+          notify('Blocked unsafe URL navigation inside built-in browser.', 'error');
         } else if (evt.type === 'orchestration-status') {
           const st = evt.status || null;
-          if (!st || !st.sessionID || st.sessionID === activeSessionIdRef.current) {
-            setOrchestration(st);
+          const sid = st?.sessionID || evt.sessionID || activeSessionIdRef.current;
+          if (sid && st) {
+            setOrchestrationBySession((prev) => ({ ...prev, [sid]: st }));
+          }
+        } else if (evt.type === 'active-model-changed') {
+          if (evt.isChildSession) return;
+          const sid = evt.sessionID || activeSessionIdRef.current;
+          if (sid && evt.model) {
+            setLiveModelBySession((prev) => ({ ...prev, [sid]: evt.model }));
           }
         } else if (evt.type === 'verification-result') {
           const ver: VerificationResult | null = evt.verification || null;
@@ -526,8 +699,23 @@ export default function App() {
           } else if (evt.error) {
             notify(`Download paused (${evt.tag}): ${evt.error}`, 'error');
           }
+        } else if (evt.type === 'gemini-vault-updated' && evt.vault) {
+          setGeminiVault(evt.vault);
+        } else if (evt.type === 'gemini-free-exhausted' && evt.paidKeyId) {
+          setPaidStandbyOffer({
+            paidKeyId: evt.paidKeyId,
+            paidLabel: evt.paidLabel || 'Gemini Paid'
+          });
         } else if (evt.type === 'failover-notice') {
           if (evt.isChildSession) return;
+          const sid = evt.sessionID || activeSessionIdRef.current;
+          if (sid && evt.from && evt.to) {
+            setFailoverHistoryBySession((prev) => ({
+              ...prev,
+              [sid]: [...(prev[sid] || []).slice(-11), { from: evt.from, to: evt.to, at: Date.now() }]
+            }));
+            setLiveModelBySession((prev) => ({ ...prev, [sid]: evt.to }));
+          }
           if (evt.sessionID && evt.sessionID !== activeSessionIdRef.current) return;
           if (String(evt.to || '').startsWith('ollama/')) {
             setFailoverBanner(
@@ -620,6 +808,7 @@ export default function App() {
     const MIN_CHAT_WIDTH = 520;
 
     const clampWidthsOnResize = () => {
+      setViewportWidth(window.innerWidth);
       const settings = studioStateRef.current?.settings;
       const activeLeft = settings?.leftSidebarCollapsed ? 0 : leftWidthRef.current;
       const activeRight = settings?.rightPanelCollapsed ? 0 : rightWidthRef.current;
@@ -690,11 +879,12 @@ export default function App() {
       setTheme: (mode, seed) => {
         document.documentElement.setAttribute('data-theme', mode);
         document.documentElement.setAttribute('data-seed', seed);
-        setStudioState((prev) =>
-          prev
-            ? { ...prev, settings: { ...prev.settings, themeMode: mode, colorSeed: seed } }
-            : prev
-        );
+        setStudioState((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, settings: { ...prev.settings, themeMode: mode, colorSeed: seed } };
+          studioStateRef.current = next;
+          return next;
+        });
       },
       setRightTab: (tab) => setRightTab(tab),
       setNav: (nav) => setActiveNav(nav),
@@ -749,7 +939,7 @@ export default function App() {
         ];
         lastMsgSigRef.current = msgSignature(sample);
         setMessages(sample);
-        setIsBusy(true);
+        setBusySessions({ [sid]: true });
         setQueuedMessages([{ id: 'q-audit-1', text: 'Now also verify database cleanup' }]);
         return { ok: true };
       },
@@ -782,7 +972,7 @@ export default function App() {
         ];
         lastMsgSigRef.current = msgSignature(sample);
         setMessages(sample);
-        setIsBusy(false);
+        setBusySessions({});
         setQueuedMessages([]);
         return { ok: true };
       },
@@ -851,7 +1041,7 @@ export default function App() {
           totalAdd: 30,
           totalDel: 10
         });
-        setIsBusy(false);
+        setBusySessions({});
         setQueuedMessages([]);
         return { ok: true };
       }
@@ -860,17 +1050,56 @@ export default function App() {
 
   const updateStudioState = async (patch: Partial<StudioState>) => {
     const updated = await window.gravityAPI.updateState(patch);
+    studioStateRef.current = updated;
     setStudioState(updated);
   };
 
   const updateSettings = useCallback(async (patch: Partial<StudioSettings>) => {
     const cur = studioStateRef.current;
     if (!cur) return;
+    const optimisticSettings = { ...cur.settings, ...patch };
+    const optimisticState = { ...cur, settings: optimisticSettings };
+    studioStateRef.current = optimisticState;
+    setStudioState(optimisticState);
     const updated = await window.gravityAPI.updateState({
-      settings: { ...cur.settings, ...patch }
+      settings: optimisticSettings
     });
-    setStudioState(updated);
+    if (updated) {
+      const merged = {
+        ...updated,
+        settings: {
+          ...updated.settings,
+          ...(studioStateRef.current?.settings || {})
+        }
+      };
+      studioStateRef.current = merged;
+      setStudioState(merged);
+    }
   }, []);
+
+  const persistWorkbench = useCallback((nextTabs: WorkbenchTab[], nextActiveId: string) => {
+    const projId = activeProjectRef.current?.id;
+    if (!projId) return;
+    const sanitized = sanitizeTabsForStorage(nextTabs);
+    const validActive = sanitized.some((t) => t.id === nextActiveId)
+      ? nextActiveId
+      : sanitized[0].id;
+    const curMap = studioStateRef.current?.settings.workbenchTabsByProject || {};
+    updateSettings({
+      workbenchTabsByProject: {
+        ...curMap,
+        [projId]: { tabs: sanitized, activeTabId: validActive }
+      }
+    });
+  }, [updateSettings]);
+
+  const selectWorkbenchTab = useCallback(
+    (id: string) => {
+      setActiveWorkbenchTabId(id);
+      persistWorkbench(workbenchTabs, id);
+    },
+    [persistWorkbench, workbenchTabs]
+  );
 
   const openWorkbenchTab = useCallback(
     (tab: WorkbenchTab) => {
@@ -881,17 +1110,21 @@ export default function App() {
         const cleaned =
           tab.id !== 'tab-launcher' ? prev.filter((t) => t.id !== 'tab-launcher') : prev;
         const idx = cleaned.findIndex((t) => t.id === tab.id);
+        let nextTabs: WorkbenchTab[];
         if (idx !== -1) {
           const copy = [...cleaned];
           copy[idx] = { ...copy[idx], ...tab };
-          return copy;
+          nextTabs = copy;
+        } else {
+          nextTabs = [...cleaned, tab];
         }
-        return [...cleaned, tab];
+        persistWorkbench(nextTabs, tab.id);
+        return nextTabs;
       });
       setActiveWorkbenchTabId(tab.id);
       setActiveNav('chats');
     },
-    [updateSettings]
+    [persistWorkbench, updateSettings]
   );
 
   const setRightTab = useCallback(
@@ -1022,21 +1255,81 @@ export default function App() {
       if (prev.length <= 1) return prev;
       const idx = prev.findIndex((t) => t.id === id);
       const next = prev.filter((t) => t.id !== id);
-      setActiveWorkbenchTabId((cur) => {
-        if (cur !== id) return cur;
+      let resolvedActive = activeWorkbenchTabId;
+      if (activeWorkbenchTabId === id) {
         const fallback = next[Math.max(0, idx - 1)] || next[0];
-        return fallback?.id || '';
-      });
+        resolvedActive = fallback?.id || '';
+        setActiveWorkbenchTabId(resolvedActive);
+      }
+      persistWorkbench(next, resolvedActive);
       return next;
     });
-  }, []);
+  }, [activeWorkbenchTabId, persistWorkbench]);
+
+  const reorderWorkbenchTabs = useCallback((fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    setWorkbenchTabs((prev) => {
+      const copy = [...prev];
+      const fromIdx = copy.findIndex((t) => t.id === fromId);
+      const toIdx = copy.findIndex((t) => t.id === toId);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      persistWorkbench(copy, activeWorkbenchTabId);
+      return copy;
+    });
+  }, [activeWorkbenchTabId, persistWorkbench]);
+
+  const renameWorkbenchTab = useCallback((id: string, title: string) => {
+    setWorkbenchTabs((prev) => {
+      const next = prev.map((t) => (t.id === id ? { ...t, title } : t));
+      persistWorkbench(next, activeWorkbenchTabId);
+      return next;
+    });
+  }, [activeWorkbenchTabId, persistWorkbench]);
+
+  const closeOtherWorkbenchTabs = useCallback((keepId: string) => {
+    setWorkbenchTabs((prev) => {
+      const keep = prev.filter((t) => t.id === keepId || t.closable === false);
+      const next = keep.length > 0 ? keep : prev.slice(0, 1);
+      const nextActive = next.some((t) => t.id === keepId) ? keepId : next[0].id;
+      setActiveWorkbenchTabId(nextActive);
+      persistWorkbench(next, nextActive);
+      return next;
+    });
+  }, [persistWorkbench]);
+
+  const closeWorkbenchTabsToRight = useCallback((tabId: string) => {
+    setWorkbenchTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === tabId);
+      if (idx === -1) return prev;
+      const next = prev.filter((t, i) => i <= idx || t.closable === false);
+      const nextActive = next.some((t) => t.id === activeWorkbenchTabId) ? activeWorkbenchTabId : tabId;
+      setActiveWorkbenchTabId(nextActive);
+      persistWorkbench(next, nextActive);
+      return next;
+    });
+  }, [activeWorkbenchTabId, persistWorkbench]);
 
   const handleSelectProject = async (projectId: string) => {
     if (!studioState) return;
     pendingOptimisticRef.current = null;
     setQueuedMessages([]);
-    setOrchestration(null);
+    setVerification(null);
+    setBackgroundTasks([]);
+    setTerminalOutput('');
+    setTerminalLastExit(null);
     const proj = studioState.projects.find((p) => p.id === projectId);
+    const savedWb = studioState.settings.workbenchTabsByProject?.[projectId];
+    if (savedWb && Array.isArray(savedWb.tabs) && savedWb.tabs.length > 0) {
+      setWorkbenchTabs(savedWb.tabs);
+      setActiveWorkbenchTabId(savedWb.activeTabId || savedWb.tabs[0].id);
+    } else {
+      setWorkbenchTabs(DEFAULT_WORKBENCH_TABS);
+      setActiveWorkbenchTabId(
+        studioState.settings.defaultRightTab ? `tab-${studioState.settings.defaultRightTab}` : 'tab-team'
+      );
+    }
     await updateStudioState({ activeProjectId: projectId });
     setActiveNav('chats');
     if (proj?.path) {
@@ -1101,7 +1394,6 @@ export default function App() {
     setActiveSessionId(created.id);
     setMessages([]);
     setQueuedMessages([]);
-    setOrchestration(null);
     setVerification(null);
     setPlanApproval(null);
     setActiveNav('chats');
@@ -1192,31 +1484,37 @@ export default function App() {
   };
 
   const handleSend = async (rawText: string) => {
-    if (!activeProject || isBusy) return;
+    if (!activeProject || (activeSessionId && busySessions[activeSessionId])) return;
     const userPrompt = rawText.trim() || (pendingAttachment ? 'Please analyze this screenshot.' : '');
     if (!userPrompt) return;
 
     const isGrillTurn = grillNextTurn || /^\/grill\b/i.test(userPrompt);
     const cleanPrompt = userPrompt.replace(/^\/grill\s*/i, '').trim() || userPrompt;
     setGrillNextTurn(false);
-    cancelledByUserRef.current = false;
 
     setDraftText('');
     setFailoverBanner(null);
     setPlanApproval(null);
     setVerification(null);
-    setIsBusy(true);
 
+    let activeRunSessionId: string | null = null;
     try {
       const hadActiveSession = Boolean(activeSessionId);
       const prevUserCount = hadActiveSession
         ? messages.filter((m) => m.type === 'user').length
         : 0;
       const sessionId = await ensureSessionForProject(cleanPrompt);
-      if (!sessionId) {
-        setDraftText(rawText);
+      if (!sessionId || busySessionsRef.current[sessionId]) {
+        if (!sessionId) setDraftText(rawText);
         return;
       }
+      activeRunSessionId = sessionId;
+      const targetProjectId = activeProject.id;
+      const targetProjectDir = activeProject.path;
+      cancelledBySessionRef.current[sessionId] = false;
+      setBusySessions((prev) => ({ ...prev, [sessionId]: true }));
+      setBusySessionProjectMap((prev) => ({ ...prev, [sessionId]: targetProjectId }));
+      setLiveModelBySession((prev) => ({ ...prev, [sessionId]: selectedModelKey }));
 
       const files = pendingAttachment
         ? [{ uri: pendingAttachment.dataUrl, name: pendingAttachment.label }]
@@ -1238,13 +1536,15 @@ export default function App() {
         }
       };
       pendingOptimisticRef.current = { sessionID: sessionId, msg: optimisticMsg, prevUserCount };
-      setMessages((prev) => {
-        const next = [...prev, optimisticMsg];
-        lastMsgSigRef.current = msgSignature(next);
-        return next;
-      });
+      if (activeSessionIdRef.current === sessionId || !activeSessionIdRef.current) {
+        setMessages((prev) => {
+          const next = [...prev, optimisticMsg];
+          lastMsgSigRef.current = msgSignature(next);
+          return next;
+        });
+      }
 
-      const projOverrides = studioState?.settings.projectSettingsById?.[activeProject.id] || {};
+      const projOverrides = studioState?.settings.projectSettingsById?.[targetProjectId] || {};
       const mode =
         projOverrides.defaultMode && projOverrides.defaultMode !== 'inherit'
           ? projOverrides.defaultMode
@@ -1270,7 +1570,7 @@ export default function App() {
 
       const res = await window.gravityAPI.runOrchestratedTask({
         sessionID: sessionId,
-        projectDir: activeProject.path,
+        projectDir: targetProjectDir,
         userPrompt: effectivePrompt,
         agent: resolvedAgent,
         model: selectedModelKey,
@@ -1284,54 +1584,80 @@ export default function App() {
         explicitSkillSlugs: attachedSkillIds,
         files,
         screenshotPreview: previewShot,
-        orchestrationModels: studioState?.settings.orchestrationModels || DEFAULT_ORCHESTRATION_MODELS
+        orchestrationModels: effectiveOrchestrationModelsRef.current
       });
 
-      if (res?.messages) {
+      if (res?.messages && activeSessionIdRef.current === sessionId) {
         const merged = mergeWithOptimistic(sessionId, res.messages);
         lastMsgSigRef.current = msgSignature(merged);
         setMessages(merged);
       }
-      if (res?.verification) {
+      if (res?.verification && activeSessionIdRef.current === sessionId) {
         setVerification(res.verification);
       }
-      if (activeProject.path) {
-        const arts = await window.gravityAPI.listArtifacts(activeProject.path).catch(() => []);
+      if (targetProjectDir && activeProjectRef.current?.path === targetProjectDir) {
+        const arts = await window.gravityAPI.listArtifacts(targetProjectDir).catch(() => []);
         if (Array.isArray(arts)) setArtifacts(arts);
-        refreshGitSummary(activeProject.path);
+        refreshGitSummary(targetProjectDir);
       }
     } catch (err: any) {
       setFailoverBanner(
         `Could not complete request: ${err?.message || 'Check connection or switch to an Offline GPU model.'}`
       );
     } finally {
-      setIsBusy(false);
+      if (activeRunSessionId) {
+        const doneSid = activeRunSessionId;
+        setBusySessions((prev) => {
+          const next = { ...prev };
+          delete next[doneSid];
+          return next;
+        });
+        setBusySessionProjectMap((prev) => {
+          const next = { ...prev };
+          delete next[doneSid];
+          return next;
+        });
+      }
     }
   };
 
   const stopCurrentRun = async (clearQueue: boolean) => {
-    cancelledByUserRef.current = clearQueue;
+    const sid = activeSessionId;
+    if (sid) cancelledBySessionRef.current[sid] = clearQueue;
     if (clearQueue) setQueuedMessages([]);
-    if (orchestration?.runId) {
-      await window.gravityAPI.cancelOrchestration(orchestration.runId).catch(() => {});
+    const runOrch = sid ? orchestrationBySessionRef.current[sid] : null;
+    if (runOrch?.runId) {
+      await window.gravityAPI.cancelOrchestration(runOrch.runId).catch(() => {});
     }
-    if (activeSessionId) {
-      await window.gravityAPI.interruptSession(activeSessionId).catch(() => {});
-    }
-    setOrchestration((prev) =>
-      prev
-        ? {
-            ...prev,
+    if (sid) {
+      await window.gravityAPI.interruptSession(sid).catch(() => {});
+      setOrchestrationBySession((prev) => {
+        const cur = prev[sid];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [sid]: {
+            ...cur,
             stage: 'cancelled',
             focusText: 'Stopped by user',
-            steps: (prev.steps || []).map((s) =>
+            steps: (cur.steps || []).map((s) =>
               s.status === 'in_progress' ? { ...s, status: 'error' } : s
             )
           }
-        : null
-    );
+        };
+      });
+      setBusySessions((prev) => {
+        const next = { ...prev };
+        delete next[sid];
+        return next;
+      });
+      setBusySessionProjectMap((prev) => {
+        const next = { ...prev };
+        delete next[sid];
+        return next;
+      });
+    }
     setPlanApproval(null);
-    setIsBusy(false);
   };
 
   const handleInterrupt = async () => {
@@ -1367,17 +1693,26 @@ export default function App() {
     if (isBusy) {
       await stopCurrentRun(false);
     }
-    cancelledByUserRef.current = false;
+    if (activeSessionId) cancelledBySessionRef.current[activeSessionId] = false;
     handleSend(item.text);
   };
 
   useEffect(() => {
-    if (!isBusy && queuedMessages.length > 0 && !cancelledByUserRef.current) {
-      const [next, ...rest] = queuedMessages;
-      setQueuedMessages(rest);
-      handleSend(next.text);
+    const wasCancelled = Boolean(activeSessionId && cancelledBySessionRef.current[activeSessionId]);
+    // Only auto-send when transitioning FROM busy TO idle (AI finished)
+    // AND there are queued messages waiting. Skip if we just cancelled.
+    if (!isBusy && queuedMessages.length > 0 && !wasCancelled) {
+      // Debounce: avoid sending if isBusy might flip back quickly
+      const debounceId = setTimeout(() => {
+        if (!isBusy && queuedMessages.length > 0 && !wasCancelled) {
+          const [next, ...rest] = queuedMessages;
+          setQueuedMessages(rest);
+          handleSend(next.text);
+        }
+      }, 150);
+      return () => clearTimeout(debounceId);
     }
-  }, [isBusy, queuedMessages]);
+  }, [isBusy, queuedMessages, activeSessionId]);
 
   const handleRespondPlanApproval = async (approved: boolean, feedback?: string) => {
     if (!planApproval) return;
@@ -1475,7 +1810,8 @@ export default function App() {
     }
     await window.gravityAPI.spawnSideAgent({
       parentSessionID: sessionId,
-      projectDir: worktreePath || activeProject.path,
+      projectDir: activeProject.path,
+      worktreePath,
       role: agent.name,
       agentName: agent.name,
       systemPrompt: agent.systemPrompt,
@@ -1483,6 +1819,11 @@ export default function App() {
       prompt: taskText,
       autoSkills: studioState?.settings.autoSkills ?? true
     });
+  };
+
+  const handleStopSideAgent = async (sideAgentId: string) => {
+    await window.gravityAPI.stopSideAgent?.(sideAgentId).catch(() => {});
+    notify('Stopped side agent', 'info');
   };
 
   const handleMessageSideAgent = async (sideAgentId: string, text: string) => {
@@ -1551,6 +1892,33 @@ export default function App() {
         effort: studioState?.settings.effortLevel || 'standard'
       });
       setVerification(res);
+      refreshGitSummary(activeProject.path);
+      if (res) {
+        const verOutput = (res.checks || [])
+          .map((c: any) => `$ ${c.command} -> ${c.ok ? 'PASS' : 'FAIL'} (${c.exitCode})\n${c.output || ''}`)
+          .join('\n\n');
+        if (verOutput) {
+          setBackgroundTasks((prev) => [
+            {
+              id: `task-verify-${res.timestamp || Date.now()}`,
+              title: `Auto-Check: ${res.ok ? 'Passed' : 'Warnings'}`,
+              command: (res.checks || []).map((c: any) => c.command).join(' && '),
+              status: res.ok ? 'done' : 'error',
+              startedAt: (res.timestamp || Date.now()) - 1000,
+              completedAt: res.timestamp || Date.now(),
+              output: verOutput,
+              source: 'verification'
+            },
+            ...prev.slice(0, 24)
+          ]);
+        }
+        notify(
+          res.ok ? 'Auto-Check passed with zero errors!' : 'Auto-Check finished with warnings.',
+          res.ok ? 'success' : 'info'
+        );
+      }
+    } catch (err: any) {
+      notify(err?.message || 'Could not run Auto-Check', 'error');
     } finally {
       setVerifyingNow(false);
     }
@@ -1704,6 +2072,7 @@ export default function App() {
       ...prev.slice(0, 24)
     ]);
     if (shouldOpenDrawer) setTerminalOpen(true);
+    terminalStreamedRef.current = false;
     setTerminalRunning(true);
     setTerminalLastExit(null);
     setTerminalOutput((prev) => (prev ? prev + '\n' : '') + `$ ${command}\n`);
@@ -1713,10 +2082,21 @@ export default function App() {
         command
       });
       const code = res?.exitCode ?? 0;
+      const fallbackOut = !terminalStreamedRef.current && res?.output ? String(res.output) : '';
+      if (fallbackOut) {
+        setTerminalOutput((prev) => (prev + fallbackOut + (fallbackOut.endsWith('\n') ? '' : '\n')).slice(-60000));
+      }
       setTerminalLastExit({ exitCode: code, durationMs: res?.durationMs ?? 0 });
       setBackgroundTasks((prev) =>
         prev.map((t) =>
-          t.id === taskId ? { ...t, status: code === 0 ? 'done' : 'error', completedAt: Date.now() } : t
+          t.id === taskId
+            ? {
+                ...t,
+                status: code === 0 ? 'done' : 'error',
+                completedAt: Date.now(),
+                output: fallbackOut ? (t.output + fallbackOut).slice(-40000) : t.output
+              }
+            : t
         )
       );
     } catch (err: any) {
@@ -1793,7 +2173,6 @@ export default function App() {
       run: () => {
         pendingOptimisticRef.current = null;
         setQueuedMessages([]);
-        setOrchestration(null);
         setActiveSessionId(s.id);
         setActiveNav('chats');
       }
@@ -1832,6 +2211,31 @@ export default function App() {
         sessions.find((s: any) => s.id === activeSessionId)?.title)) ||
     'New Coding Chat';
 
+  const openBrowserUrlFromEvent = useCallback(
+    (rawUrl: string) => {
+      if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return;
+      const curState =
+        (activeProjectRef.current &&
+          studioStateRef.current?.settings.browserTabsByProject?.[activeProjectRef.current.id]) ||
+        DEFAULT_BROWSER_STATE;
+      const nextTabId = 'browser-tab-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5);
+      if (activeProjectRef.current && studioStateRef.current) {
+        updateSettings({
+          browserTabsByProject: {
+            ...(studioStateRef.current.settings.browserTabsByProject || {}),
+            [activeProjectRef.current.id]: {
+              activeTabId: nextTabId,
+              tabs: [...(curState.tabs || []), { id: nextTabId, title: rawUrl, url: rawUrl }]
+            }
+          }
+        });
+      }
+      setRightTab('browser');
+    },
+    [setRightTab, updateSettings]
+  );
+  openBrowserUrlRef.current = openBrowserUrlFromEvent;
+
   shortcutCtxRef.current = {
     commandPaletteOpen,
     shortcutsOpen,
@@ -1853,6 +2257,7 @@ export default function App() {
         activeNav={activeNav}
         onSelectNav={(nav) => {
           if (nav === 'settings') {
+            setSettingsInitialTab('accounts');
             setSettingsOpen(true);
             return;
           }
@@ -1897,7 +2302,6 @@ export default function App() {
           onSelectSession={(id) => {
             pendingOptimisticRef.current = null;
             setQueuedMessages([]);
-            setOrchestration(null);
             setActiveSessionId(id);
             setActiveNav('chats');
           }}
@@ -1923,6 +2327,8 @@ export default function App() {
           engineVersion={status.engine.version}
           ollamaReady={status.ollama.ok}
           isBusy={isBusy}
+          busyProjectIds={busyProjectIds}
+          busySessionIds={busySessionIds}
           gitInfo={gitInfo}
           />
           <div
@@ -1957,9 +2363,6 @@ export default function App() {
               models={models}
               onSelectAgent={(ag) => {
                 setActiveAgentId(ag.id);
-                if (ag.recommendedModel && models.some((m) => m.key === ag.recommendedModel)) {
-                  setSelectedModelKey(ag.recommendedModel);
-                }
                 setActiveNav('chats');
               }}
               onSaveAgents={(next) => updateStudioState({ customAgents: next })}
@@ -1979,7 +2382,7 @@ export default function App() {
           ) : activeNav === 'plugins' ? (
             <PluginsView />
           ) : activeNav === 'parity' ? (
-            <ParityDashboardView />
+            <ParityDashboardView onNotify={notify} />
           ) : (
             <ChatCanvas
               activeSessionTitle={activeSessionTitle}
@@ -1994,7 +2397,16 @@ export default function App() {
               gitDiffSummary={gitDiffSummary}
               project={activeProject}
               activeAgent={activeAgent}
+              customAgents={studioState?.customAgents || []}
+              onSelectAgentId={(agentId) => {
+                setActiveAgentId(agentId);
+              }}
               selectedModel={selectedModel}
+              liveModelKey={activeLiveModelKey}
+              models={models}
+              failoverHistory={activeFailoverHistory}
+              activeRunningSessionsCount={activeRunningSessionsCount}
+              orchestrationModels={effectiveOrchestrationModels}
               intelligenceMode={studioState?.settings.intelligenceMode || 'orchestrated'}
               onChangeIntelligenceMode={(mode) => updateSettings({ intelligenceMode: mode })}
               effortLevel={studioState?.settings.effortLevel || 'standard'}
@@ -2022,7 +2434,44 @@ export default function App() {
                 setModelPickerInitialTab('offline');
                 setModelPickerOpen(true);
               }}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => {
+                setSettingsInitialTab('team');
+                setSettingsOpen(true);
+              }}
+              geminiVault={geminiVault}
+              switchingGeminiKey={switchingGeminiKey}
+              onSwitchGeminiKey={async (keyId) => {
+                setSwitchingGeminiKey(true);
+                try {
+                  const res = await window.gravityAPI.activateGeminiKey({ keyId });
+                  if (res?.vault) setGeminiVault(res.vault);
+                  setPaidStandbyOffer(null);
+                  if (!selectedModelKey.startsWith('google/')) {
+                    const gPick =
+                      getRankedGoogleCodingModels(models)[0];
+                    if (gPick) {
+                      userPickedModelRef.current = true;
+                      setSelectedModelKey(gPick.key);
+                    }
+                  }
+                  notify(
+                    res?.entry?.tier === 'paid'
+                      ? `Switched to Paid Gemini (${res.entry.label}) — coding now uses your Paid key!`
+                      : `Switched to Free Gemini (${res?.entry?.label || 'Free'}).`,
+                    'success'
+                  );
+                } catch (err: any) {
+                  notify(`Could not switch Gemini key: ${err?.message || 'Unknown error'}`, 'error');
+                } finally {
+                  setSwitchingGeminiKey(false);
+                }
+              }}
+              onOpenGeminiKeyManager={() => {
+                setSettingsInitialTab('accounts');
+                setSettingsOpen(true);
+              }}
+              paidStandbyOffer={paidStandbyOffer}
+              onDismissPaidStandbyOffer={() => setPaidStandbyOffer(null)}
               onSwitchToLocalModel={() => {
                 const localPick =
                   models.find((m) => m.key === 'ollama/qwen3-coder:30b') ||
@@ -2032,6 +2481,7 @@ export default function App() {
                   models.find((m) => m.key === 'ollama/qwen2.5-coder:7b') ||
                   models.find((m) => m.isOffline);
                 if (localPick) {
+                  userPickedModelRef.current = true;
                   setSelectedModelKey(localPick.key);
                   notify(`Switched to local PC model: ${localPick.name}`, 'success');
                 }
@@ -2049,10 +2499,12 @@ export default function App() {
               onSend={handleSend}
               onRetryWithCloud={(promptText) => {
                 const cloudPick =
-                  models.find((m) => m.key === 'google/gemini-flash-latest') ||
-                  models.find((m) => m.key === 'opencode/deepseek-v4.1-flash-free') ||
+                  getRankedGoogleCodingModels(models)[0] ||
                   models.find((m) => !m.isOffline);
-                if (cloudPick) setSelectedModelKey(cloudPick.key);
+                if (cloudPick) {
+                  userPickedModelRef.current = true;
+                  setSelectedModelKey(cloudPick.key);
+                }
                 setFailoverBanner(null);
                 handleSend(promptText);
               }}
@@ -2133,6 +2585,7 @@ export default function App() {
             data-testid="right-resizer"
             className={`resizer-handle ${draggingDivider === 'right' ? 'ag-resizer-active' : ''}`}
             onMouseDown={() => {
+              setWorkbenchMaximized(false);
               resizingRef.current = 'right';
               setDraggingDivider('right');
               document.body.style.userSelect = 'none';
@@ -2147,7 +2600,7 @@ export default function App() {
                 ? Math.min(
                     Math.max(
                       340,
-                      window.innerWidth - 76 - (!leftCollapsed ? leftWidth : 0) - 520
+                      viewportWidth - 76 - (!leftCollapsed ? leftWidth : 0) - 520
                     ),
                     Math.max(580, rightWidth)
                   )
@@ -2162,8 +2615,12 @@ export default function App() {
                 tabs={workbenchTabs}
                 activeTabId={activeWorkbenchTabId}
                 maximized={workbenchMaximized}
-                onSelectTab={(id) => setActiveWorkbenchTabId(id)}
+                onSelectTab={selectWorkbenchTab}
                 onCloseTab={closeWorkbenchTab}
+                onReorderTabs={reorderWorkbenchTabs}
+                onRenameTab={renameWorkbenchTab}
+                onCloseOtherTabs={closeOtherWorkbenchTabs}
+                onCloseTabsToRight={closeWorkbenchTabsToRight}
                 onOpenNewTabLauncher={openLauncherTab}
                 onToggleMaximize={() => setWorkbenchMaximized((v) => !v)}
                 onClosePanel={() => updateSettings({ rightPanelCollapsed: true })}
@@ -2187,6 +2644,9 @@ export default function App() {
                 workspaceFiles={workspaceFiles}
                 changedFilesCount={gitDiffSummary.files.length}
                 backgroundTasks={backgroundTasks}
+                onRemoveBackgroundTask={(taskId) =>
+                  setBackgroundTasks((prev) => prev.filter((t) => t.id !== taskId))
+                }
                 onInsertMention={(relPath) => {
                   setDraftText((d) => `${d}${d.endsWith(' ') || !d ? '' : ' '}@${relPath} `);
                   setActiveNav('chats');
@@ -2207,6 +2667,16 @@ export default function App() {
                 onInsertTextToChat={(txt) => {
                   setDraftText((d) => `${d ? d + '\n\n' : ''}${txt}`);
                   setActiveNav('chats');
+                }}
+                onFileSaved={() => {
+                  if (activeProject?.path) {
+                    refreshGitSummary(activeProject.path);
+                  }
+                }}
+                onWorkspaceFilesChanged={() => {
+                  if (activeProject?.path) {
+                    refreshWorkspaceFiles(activeProject.path);
+                  }
                 }}
                 onNotify={notify}
                 terminalOutput={terminalOutput}
@@ -2239,6 +2709,7 @@ export default function App() {
                   return res || null;
                 }}
                 onMessageSideAgent={handleMessageSideAgent}
+                onStopSideAgent={handleStopSideAgent}
                 onSpawnSideAgent={handleSpawnSideAgent}
                 onClearSideAgents={async () => {
                   await window.gravityAPI.clearSideAgents(activeProject?.path);
@@ -2251,9 +2722,22 @@ export default function App() {
                   );
                   setActiveNav('chats');
                 }}
+                onWorktreeApplied={() => {
+                  if (activeProject?.path) {
+                    refreshGitSummary(activeProject.path);
+                    refreshWorkspaceFiles(activeProject.path);
+                  }
+                }}
                 orchestration={orchestration}
                 isBusy={isBusy}
-                onClearOrchestration={() => setOrchestration(null)}
+                onClearOrchestration={() => {
+                  if (!activeSessionId) return;
+                  setOrchestrationBySession((prev) => {
+                    const next = { ...prev };
+                    delete next[activeSessionId];
+                    return next;
+                  });
+                }}
                 verification={verification}
                 onRunVerificationNow={handleRunVerificationNow}
                 verifyingNow={verifyingNow}
@@ -2265,6 +2749,11 @@ export default function App() {
                     artifactId
                   });
                   setArtifacts((prev) => prev.filter((a) => a.id !== artifactId));
+                }}
+                onRefreshArtifacts={async () => {
+                  if (!activeProject?.path) return;
+                  const arts = await window.gravityAPI.listArtifacts(activeProject.path).catch(() => []);
+                  if (Array.isArray(arts)) setArtifacts(arts);
                 }}
                 onSendArtifactToChat={(art) => {
                   setDraftText(`Let's review and act on this artifact (${art.title}):\n\n${art.content.slice(0, 3500)}`);
@@ -2283,6 +2772,10 @@ export default function App() {
                 settings={studioState.settings}
                 onUpdateSettings={updateSettings}
                 onStartSelfEnhance={handleStartSelfEnhance}
+                onRunQuickPrompt={(prompt) => {
+                  setDraftText(prompt);
+                  setActiveNav('chats');
+                }}
                 activeMessages={messages}
               />
             )}
@@ -2295,7 +2788,10 @@ export default function App() {
         onClose={() => setModelPickerOpen(false)}
         models={models}
         selectedModel={selectedModelKey}
-        onSelectModel={(key) => setSelectedModelKey(key)}
+        onSelectModel={(key) => {
+          userPickedModelRef.current = true;
+          setSelectedModelKey(key);
+        }}
         autoFailover={studioState?.settings.autoFailover ?? true}
         onToggleFailover={() =>
           updateSettings({ autoFailover: !(studioState?.settings.autoFailover ?? true) })
@@ -2309,10 +2805,12 @@ export default function App() {
 
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsInitialTab}
         onClose={() => setSettingsOpen(false)}
         status={status}
         onKeyConnected={() => refreshEngineData(activeProject?.path)}
         models={models}
+        selectedModelKey={selectedModelKey}
         orchestrationModels={
           studioState?.settings.orchestrationModels || DEFAULT_ORCHESTRATION_MODELS
         }
@@ -2321,6 +2819,71 @@ export default function App() {
         onUpdateSettings={updateSettings}
         onStateImported={(next) => setStudioState(next)}
         onNotify={(msg) => notify(msg, 'success')}
+        geminiVault={geminiVault}
+        switchingGeminiKey={switchingGeminiKey}
+        onAddGeminiKey={async (payload) => {
+          setSwitchingGeminiKey(Boolean(payload.activateNow));
+          try {
+            const res = await window.gravityAPI.addGeminiKey(payload);
+            if (res?.vault) setGeminiVault(res.vault);
+            if (res?.activated) {
+              setPaidStandbyOffer(null);
+              if (!selectedModelKey.startsWith('google/')) {
+                const gPick =
+                  getRankedGoogleCodingModels(models)[0];
+                if (gPick) {
+                  userPickedModelRef.current = true;
+                  setSelectedModelKey(gPick.key);
+                }
+              }
+              refreshEngineData(activeProject?.path);
+              notify(
+                res?.entry?.tier === 'paid'
+                  ? `Saved & activated Paid Gemini (${res.entry.label}) — ready for Paid coding!`
+                  : `Saved & activated Free Gemini (${res?.entry?.label || 'Free'})!`,
+                'success'
+              );
+            } else {
+              notify('Gemini key saved to your vault.', 'success');
+            }
+          } finally {
+            setSwitchingGeminiKey(false);
+          }
+        }}
+        onActivateGeminiKey={async (keyId) => {
+          setSwitchingGeminiKey(true);
+          try {
+            const res = await window.gravityAPI.activateGeminiKey({ keyId });
+            if (res?.vault) setGeminiVault(res.vault);
+            setPaidStandbyOffer(null);
+            if (!selectedModelKey.startsWith('google/')) {
+              const gPick =
+                getRankedGoogleCodingModels(models)[0];
+              if (gPick) {
+                userPickedModelRef.current = true;
+                setSelectedModelKey(gPick.key);
+              }
+            }
+            refreshEngineData(activeProject?.path);
+            notify(
+              res?.entry?.tier === 'paid'
+                ? `Switched to Paid Gemini (${res.entry.label}) — coding now uses your Paid key!`
+                : `Switched to Free Gemini (${res?.entry?.label || 'Free'}).`,
+              'success'
+            );
+          } finally {
+            setSwitchingGeminiKey(false);
+          }
+        }}
+        onRemoveGeminiKey={async (keyId) => {
+          const res = await window.gravityAPI.removeGeminiKey({ keyId });
+          if (res?.vault) setGeminiVault(res.vault);
+          notify('Removed Gemini key from vault.', 'info');
+        }}
+        onUpdateGeminiPolicy={async (patch) => {
+          const res = await window.gravityAPI.updateGeminiKeyPolicy(patch);
+          if (res?.vault) setGeminiVault(res.vault);
+        }}
       />
 
       <ProjectSettingsModal

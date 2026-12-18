@@ -1,6 +1,21 @@
-const { execFile, spawn } = require('child_process');
+const { exec, execFile, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+
+function killPidTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    exec(`taskkill /pid ${Number(pid)} /T /F`, { windowsHide: true }, () => {});
+  } else {
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {}
+    }
+  }
+}
 
 function runCommand(cmd, args, cwd, timeoutMs = 120000) {
   const started = Date.now();
@@ -14,11 +29,16 @@ function runCommand(cmd, args, cwd, timeoutMs = 120000) {
       shell: false
     });
     let output = '';
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
+
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGTERM');
-      } catch {}
-      resolve({
+      killPidTree(child.pid);
+      finish({
         ok: false,
         exitCode: -1,
         durationMs: Date.now() - started,
@@ -36,7 +56,7 @@ function runCommand(cmd, args, cwd, timeoutMs = 120000) {
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({
+      finish({
         ok: code === 0,
         exitCode: code,
         durationMs: Date.now() - started,
@@ -45,7 +65,7 @@ function runCommand(cmd, args, cwd, timeoutMs = 120000) {
     });
     child.on('error', (err) => {
       clearTimeout(timer);
-      resolve({
+      finish({
         ok: false,
         exitCode: -1,
         durationMs: Date.now() - started,

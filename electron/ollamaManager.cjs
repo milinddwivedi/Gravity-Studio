@@ -93,21 +93,27 @@ async function syncOllamaModelsToOpenCodeConfig() {
   const existingModels =
     existingOllama.models && typeof existingOllama.models === 'object' ? { ...existingOllama.models } : {};
 
-  // Upgrade existing entries from 8192 -> 32768 context and register any newly downloaded tags
-  for (const tag of Object.keys(existingModels)) {
-    const entry = existingModels[tag] && typeof existingModels[tag] === 'object' ? existingModels[tag] : {};
-    existingModels[tag] = {
-      ...entry,
-      limit: { context: 32768, output: 8192 }
-    };
-  }
-  for (const tag of installedTags) {
-    const rec = RECOMMENDED_LOCAL_MODELS.find((r) => r.tag === tag);
-    const prev = existingModels[tag] && typeof existingModels[tag] === 'object' ? existingModels[tag] : {};
-    existingModels[tag] = {
-      name: prev.name || rec?.name || `Offline Model - ${tag}`,
-      limit: { context: 32768, output: 8192 }
-    };
+  // Preserve custom metadata only for tags still installed when Ollama is running;
+  // when Ollama is offline, keep existing entries so offline catalog isn't wiped prematurely.
+  const nextModels = {};
+  if (running) {
+    for (const tag of installedTags) {
+      const rec = RECOMMENDED_LOCAL_MODELS.find((r) => matchesOllamaTag(tag, r.tag));
+      const prev = existingModels[tag] && typeof existingModels[tag] === 'object' ? existingModels[tag] : {};
+      nextModels[tag] = {
+        ...prev,
+        name: prev.name || rec?.name || `Offline Model - ${tag}`,
+        limit: { context: 32768, output: 8192 }
+      };
+    }
+  } else {
+    for (const tag of Object.keys(existingModels)) {
+      const entry = existingModels[tag] && typeof existingModels[tag] === 'object' ? existingModels[tag] : {};
+      nextModels[tag] = {
+        ...entry,
+        limit: { context: 32768, output: 8192 }
+      };
+    }
   }
 
   cfg.provider.ollama = {
@@ -117,7 +123,7 @@ async function syncOllamaModelsToOpenCodeConfig() {
       ...(existingOllama.options || {}),
       baseURL: existingOllama.options?.baseURL || `${OLLAMA_BASE}/v1`
     },
-    models: existingModels
+    models: nextModels
   };
 
   try {
@@ -128,6 +134,15 @@ async function syncOllamaModelsToOpenCodeConfig() {
   return { ok: true, ollamaRunning: running, installedTags };
 }
 
+function matchesOllamaTag(installedTag, candidateTag) {
+  const a = String(installedTag || '').trim().toLowerCase();
+  const b = String(candidateTag || '').trim().toLowerCase();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const norm = (t) => (t.includes(':') ? t : `${t}:latest`);
+  return norm(a) === norm(b);
+}
+
 async function getLocalModelCatalog() {
   const { running, models } = await fetchOllamaTags(2500);
   const installedTags = models.map((m) => String(m.name || '').trim()).filter(Boolean);
@@ -136,7 +151,7 @@ async function getLocalModelCatalog() {
 
   const catalog = RECOMMENDED_LOCAL_MODELS.map((item) => ({
     ...item,
-    installed: installedTags.includes(item.tag),
+    installed: installedTags.some((t) => matchesOllamaTag(t, item.tag)),
     pulling: activePulls.has(item.tag)
   }));
 
@@ -199,6 +214,31 @@ async function pullLocalModel(tag, onProgress) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let sawSuccess = false;
+
+    const processLine = (rawLine) => {
+      const raw = String(rawLine || '').trim();
+      if (!raw) return null;
+      try {
+        const evt = JSON.parse(raw);
+        if (evt.error) {
+          emit({ status: evt.error, percent: 0, done: true, error: evt.error });
+          return { ok: false, error: evt.error };
+        }
+        if (evt.status === 'success') sawSuccess = true;
+        const completed = Number(evt.completed || 0);
+        const total = Number(evt.total || 0);
+        const percent = total > 0 ? Math.min(99, Math.round((completed / total) * 100)) : evt.status === 'success' ? 100 : 0;
+        emit({
+          status: evt.status || 'Downloading...',
+          completed,
+          total,
+          percent,
+          done: evt.status === 'success'
+        });
+      } catch {}
+      return null;
+    };
 
     while (true) {
       const { value, done } = await reader.read();
@@ -207,25 +247,23 @@ async function pullLocalModel(tag, onProgress) {
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() || '';
       for (const line of lines) {
-        const raw = line.trim();
-        if (!raw) continue;
-        try {
-          const evt = JSON.parse(raw);
-          if (evt.error) {
-            emit({ status: evt.error, percent: 0, done: true, error: evt.error });
-            return { ok: false, error: evt.error };
-          }
-          const completed = Number(evt.completed || 0);
-          const total = Number(evt.total || 0);
-          const percent = total > 0 ? Math.min(99, Math.round((completed / total) * 100)) : evt.status === 'success' ? 100 : 0;
-          emit({
-            status: evt.status || 'Downloading...',
-            completed,
-            total,
-            percent,
-            done: evt.status === 'success'
-          });
-        } catch {}
+        const errRes = processLine(line);
+        if (errRes) return errRes;
+      }
+    }
+    buffer += decoder.decode();
+    for (const trailing of buffer.split(/\r?\n/)) {
+      const errRes = processLine(trailing);
+      if (errRes) return errRes;
+    }
+
+    if (!sawSuccess) {
+      const check = await fetchOllamaTags(2500);
+      const installedNow = (check.models || []).some((m) => matchesOllamaTag(m.name, cleanTag));
+      if (!installedNow) {
+        const msg = 'Download stream ended before installation completed.';
+        emit({ status: msg, percent: 0, done: true, error: msg });
+        return { ok: false, error: msg };
       }
     }
 
@@ -247,6 +285,9 @@ async function pullLocalModel(tag, onProgress) {
 async function deleteLocalModel(tag) {
   const cleanTag = String(tag || '').trim();
   if (!cleanTag) throw new Error('Model tag is required');
+  if (activePulls.has(cleanTag)) {
+    cancelLocalModelPull(cleanTag);
+  }
   const res = await fetch(`${OLLAMA_BASE}/api/delete`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },

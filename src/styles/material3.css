@@ -185,8 +185,18 @@ body,
 [data-font-scale='small'] {
   font-size: 12.5px;
 }
+[data-font-scale='small'] .studio-shell {
+  zoom: 0.92;
+  height: calc(100vh / 0.92);
+  width: calc(100vw / 0.92);
+}
 [data-font-scale='large'] {
   font-size: 15px;
+}
+[data-font-scale='large'] .studio-shell {
+  zoom: 1.08;
+  height: calc(100vh / 1.08);
+  width: calc(100vw / 1.08);
 }
 
 [data-curve='crisp'] {
@@ -543,8 +553,8 @@ button.m3-card:hover {
 /* Antigravity Precision Curves, Hairline Borders & Editorial Surfaces */
 .ag-composer-box {
   background: var(--md-sys-color-surface-container-lowest);
-  border-radius: var(--ag-composer-radius, 18px);
-  padding: 10px 14px 9px;
+  border-radius: var(--ag-composer-radius, 16px);
+  padding: 8px 12px 7px;
   border: 1px solid var(--md-sys-color-outline-variant);
   box-shadow: var(--md-elevation-2);
   transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease, border-radius 150ms ease;
@@ -592,7 +602,7 @@ button.m3-card:hover {
 
 .ag-assistant-turn {
   width: 100%;
-  padding: 6px 2px 10px;
+  padding: 2px 2px 4px;
 }
 
 .ag-row-hover:hover {

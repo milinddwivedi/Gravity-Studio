@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
@@ -18,9 +19,12 @@ const {
   isRawToolCallJsonText,
   isBrokenAgentReplyText,
   isAbortedError,
-  getCooldownForError
+  getCooldownForError,
+  scoreGoogleCodingModel,
+  rankGoogleCodingModels
 } = require('../electron/opencodeBridge.cjs');
 const ollamaManager = require('../electron/ollamaManager.cjs');
+const { GeminiKeyVault, maskApiKey } = require('../electron/geminiKeyVault.cjs');
 const verifier = require('../electron/verifier.cjs');
 const integrations = require('../electron/integrations.cjs');
 const terminal = require('../electron/terminal.cjs');
@@ -577,7 +581,16 @@ async function main() {
 
     tests.push(
       await runCase('T-06', 'Electron UI E2E (Composer, Multi-Tab Browser, Parity Dashboard, 0 Console Errors)', async () => {
-        const auditRes = await runElectronAudit();
+        const statePath = path.join(dataDir, 'studio-state.json');
+        const prevStateRaw = fs.existsSync(statePath) ? fs.readFileSync(statePath, 'utf8') : null;
+        let auditRes;
+        try {
+          auditRes = await runElectronAudit();
+        } finally {
+          if (prevStateRaw !== null) {
+            fs.writeFileSync(statePath, prevStateRaw, 'utf8');
+          }
+        }
         if (!auditRes.ok) {
           throw new Error(`Electron audit exited with ${auditRes.code}: ${auditRes.output.slice(-300)}`);
         }
@@ -632,7 +645,13 @@ async function main() {
         if (!e2e.antigravityWorkbench?.pass) {
           throw new Error(`antigravityWorkbench failed: ${JSON.stringify(e2e.antigravityWorkbench)}`);
         }
-        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, workbench=ok(tl=${e2e.antigravityWorkbench.timelineExpanded}), composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
+        if (!e2e.runControlsAndTelemetry?.pass) {
+          throw new Error(`runControlsAndTelemetry failed: ${JSON.stringify(e2e.runControlsAndTelemetry)}`);
+        }
+        if (!e2e.rightPanelEndToEnd?.pass) {
+          throw new Error(`rightPanelEndToEnd failed: ${JSON.stringify(e2e.rightPanelEndToEnd)}`);
+        }
+        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, workbench=ok(tl=${e2e.antigravityWorkbench.timelineExpanded}), runControlsTelemetry=ok, rightPanelE2E=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
       })
     );
   }
@@ -676,6 +695,212 @@ async function main() {
       }
 
       return `intentRouter=ok, manualDelegationGuard=ok, workbenchE2E=${wbDetail}`;
+    })
+  );
+
+  tests.push(
+    await runCase('T-12', 'Right Panel End-to-End (Worktree Apply, Side-Agent Stop/Ownership, Deep File Index & UI Audit)', async () => {
+      // 1. Deep workspace file index finds nested files
+      const deepIndex = store.listAllWorkspaceFiles(appRoot, 400);
+      if (!deepIndex.includes('src/components/RightWorkbenchPanel.tsx')) {
+        throw new Error('Expected listAllWorkspaceFiles to include src/components/RightWorkbenchPanel.tsx');
+      }
+
+      // 2. Side Agent with isolated worktree keeps main projectDir & supports stopSideAgent
+      const saInterrupted = [];
+      let resolveTurn = null;
+      const mockSaBridge = {
+        createSession: async ({ directory }) => ({ id: `child-wt-${Date.now()}`, directory }),
+        interruptSession: async (sid) => { saInterrupted.push(sid); return { ok: true }; },
+        sendPromptAndWait: async () => new Promise((res) => { resolveTurn = res; })
+      };
+      const orch = new GravityOrchestrator({ bridge: mockSaBridge, store });
+      let spawnedPromise;
+      try {
+        spawnedPromise = orch.spawnSideAgent({
+          parentSessionID: 'parent-t12',
+          projectDir: appRoot,
+          worktreePath: path.join(appRoot, '.gravity-worktrees', 'dummy-wt'),
+          role: 'Researcher',
+          agentName: 'Worktree Agent',
+          prompt: 'Check right panel ownership',
+          autoSkills: false
+        });
+        await new Promise((r) => setTimeout(r, 40));
+        const listed = orch.listSideAgents(appRoot);
+        const runningEntry = listed.find((a) => a.parentSessionID === 'parent-t12');
+        if (!runningEntry || runningEntry.status !== 'running' || !runningEntry.worktreePath) {
+          throw new Error(`Worktree side agent missing or not linked to appRoot: ${JSON.stringify(runningEntry)}`);
+        }
+        orch.stopSideAgent(runningEntry.id);
+        if (resolveTurn) resolveTurn({ ok: false, aborted: true, messages: [] });
+        const finished = await spawnedPromise;
+        if (finished.status !== 'error' || !/Stopped/i.test(finished.summary || '')) {
+          throw new Error(`Expected stopped side agent status=error, got ${JSON.stringify(finished)}`);
+        }
+        if (saInterrupted.length === 0) {
+          throw new Error('Expected stopSideAgent to interrupt child session');
+        }
+      } finally {
+        store.saveSideAgents(prevSideAgents);
+      }
+
+      // 3. Real Git worktree applyWorktree applies untracked file back to main project safely
+      const wtBase = path.join(appRoot, '.gravity-worktrees');
+      const wt = await worktrees.createWorktree(appRoot, 't12-apply');
+      if (!wt.ok || !wt.path) {
+        throw new Error(`createWorktree failed: ${JSON.stringify(wt)}`);
+      }
+      const probeRel = `.t12-apply-probe-${Date.now()}.tmp`;
+      const probeWtFile = path.join(wt.path, probeRel);
+      const probeMainFile = path.join(appRoot, probeRel);
+      try {
+        fs.writeFileSync(probeWtFile, 'worktree-apply-verified\n', 'utf8');
+        const applyRes = await worktrees.applyWorktree(appRoot, wt.path);
+        if (!applyRes.ok || !fs.existsSync(probeMainFile)) {
+          throw new Error(`applyWorktree failed: ${JSON.stringify(applyRes)}`);
+        }
+        const readBack = fs.readFileSync(probeMainFile, 'utf8');
+        if (!readBack.includes('worktree-apply-verified')) {
+          throw new Error('Applied file content mismatch');
+        }
+      } finally {
+        try {
+          if (fs.existsSync(probeMainFile)) fs.unlinkSync(probeMainFile);
+        } catch {}
+        await worktrees.removeWorktree(appRoot, wt.path).catch(() => {});
+        try {
+          if (fs.existsSync(wtBase) && fs.readdirSync(wtBase).length === 0) {
+            fs.rmdirSync(wtBase);
+          }
+        } catch {}
+      }
+
+      // 4. Verify live Electron E2E rightPanelEndToEnd results in full mode
+      let liveDetail = 'quick-mode';
+      if (!isQuick) {
+        const e2ePath = path.join(appRoot, '.audit', 'ui-e2e.json');
+        const e2e = JSON.parse(fs.readFileSync(e2ePath, 'utf8'));
+        if (!e2e.rightPanelEndToEnd?.pass) {
+          throw new Error(`rightPanelEndToEnd failed: ${JSON.stringify(e2e.rightPanelEndToEnd)}`);
+        }
+        liveDetail = 'terminal+launcher+inlineTree+download+notepadFilter+browserShortcuts=ok';
+      }
+
+      return `deepIndex=${deepIndex.length}, worktreeSideAgent+stop=ok, worktreeApply=ok, liveUI=${liveDetail}`;
+    })
+  );
+
+  tests.push(
+    await runCase('T-13', 'Multi-Key Gemini Vault (Free-First Ordering, Paid Lock, Masking & Launch Reset)', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gravity-vault-t13-'));
+      const vaultFile = path.join(tmpDir, 'gemini-vault.json');
+      try {
+        const vault = new GeminiKeyVault({ vaultPath: vaultFile });
+
+        // 1. Env bootstrap imports as free key
+        const boot1 = vault.bootstrapFromEnv({
+          GOOGLE_GENERATIVE_AI_API_KEY: 'AIzaTestFreeEnvKey111111111111'
+        });
+        if (!boot1.activeEntry || boot1.activeEntry.tier !== 'free') {
+          throw new Error('Expected env bootstrap key to be active with tier=free');
+        }
+
+        // 2. Adding a Paid key keeps Free active (no surprise billing)
+        const addPaid = vault.addKey({
+          key: 'AIzaTestPaidKey9999999999999',
+          label: 'Gemini Paid',
+          tier: 'paid',
+          activateNow: false
+        });
+        if (addPaid.activated || vault.getPublicState().activeTier !== 'free') {
+          throw new Error('Adding Paid key must NOT auto-switch away from Free');
+        }
+
+        // 3. Adding a second Free key sorts all Free keys ahead of Paid
+        const addFree2 = vault.addKey({
+          key: 'AIzaTestFreeKey2222222222222',
+          label: 'Gemini Free #2',
+          tier: 'free',
+          activateNow: false
+        });
+        const pub = vault.getPublicState();
+        if (pub.keys.length !== 3 || pub.keys[0].tier !== 'free' || pub.keys[1].tier !== 'free' || pub.keys[2].tier !== 'paid') {
+          throw new Error(`Expected Free-first ordering, got tiers=${pub.keys.map((k) => k.tier).join(',')}`);
+        }
+
+        // 4. Public state strictly masks raw keys
+        const serialized = JSON.stringify(pub);
+        if (
+          serialized.includes('111111111111') ||
+          serialized.includes('222222222222') ||
+          serialized.includes('999999999999') ||
+          maskApiKey('AIzaTestPaidKey9999999999999') !== 'AIza••••9999'
+        ) {
+          throw new Error('Raw key leaked or maskApiKey mismatch in public vault state');
+        }
+
+        // 5. Rotating on Free #1 quota picks Free #2 first
+        vault.markKeyQuotaExhausted(boot1.activeEntry.id, 600000, '429 free limit');
+        const rotFree = vault.pickNextAvailableKey({ allowPaid: false, excludeKeyId: boot1.activeEntry.id });
+        if (!rotFree.switched || rotFree.entry?.id !== addFree2.entry.id || rotFree.tier !== 'free') {
+          throw new Error(`Expected rotation to Free #2, got ${JSON.stringify(rotFree)}`);
+        }
+
+        // 6. All Free exhausted with paidAutoFallback=false stays locked off Paid & advertises Paid standby
+        vault.markKeyQuotaExhausted(addFree2.entry.id, 600000, '429 free limit');
+        const rotLocked = vault.pickNextAvailableKey({ allowPaid: true, excludeKeyId: addFree2.entry.id });
+        if (rotLocked.switched || !rotLocked.hasPaidStandby || rotLocked.paidKeyId !== addPaid.entry.id) {
+          throw new Error(`Paid key should stay locked when paidAutoFallback=false: ${JSON.stringify(rotLocked)}`);
+        }
+
+        // 7. When paidAutoFallback=true is explicitly enabled, last-resort picks Paid
+        vault.updatePolicy({ paidAutoFallback: true });
+        const rotPaidLastResort = vault.pickNextAvailableKey({ allowPaid: true, excludeKeyId: addFree2.entry.id });
+        if (!rotPaidLastResort.switched || rotPaidLastResort.entry?.id !== addPaid.entry.id || rotPaidLastResort.tier !== 'paid') {
+          throw new Error(`Expected last-resort Paid switch when policy enabled: ${JSON.stringify(rotPaidLastResort)}`);
+        }
+
+        // 8. Manual activation enables Paid immediately, and launch with alwaysResetToFreeOnLaunch=true resets to Free
+        vault.setActiveKey(addPaid.entry.id);
+        if (vault.getPublicState().activeTier !== 'paid') {
+          throw new Error('Expected manual setActiveKey to activate Paid key');
+        }
+        const relaunched = new GeminiKeyVault({ vaultPath: vaultFile });
+        const boot2 = relaunched.bootstrapFromEnv({});
+        if (boot2.activeEntry?.tier !== 'free') {
+          throw new Error(`Expected relaunch to reset to Free key, got ${boot2.activeEntry?.tier}`);
+        }
+
+        return 'keys=3(free,free,paid), masked=ok, freeRotate=ok, paidLocked=ok, lastResortOptIn=ok, launchReset=ok';
+      } finally {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {}
+      }
+    })
+  );
+
+  tests.push(
+    await runCase('T-14', 'Dynamic Latest Gemini Auto-Ranker (Gemini 4 Neon first, future-proof, media excluded)', async () => {
+      const real = [
+        'google/gemini-flash-latest', 'google/gemini-2.5-flash-lite', 'google/gemini-3.8-flash',
+        'google/gemini-4-carbon', 'google/gemini-4-hydrogen', 'google/gemini-4-neon',
+        'google/gemini-3.1-pro-preview', 'google/gemini-pro-latest', 'google/gemini-3.8-flash-tts',
+        'google/gemini-3.1-flash-image', 'google/gemini-robotics-er-2-preview',
+        'google/deep-research-max-preview-04-2026', 'google/lyria-4'
+      ];
+      const ranked = rankGoogleCodingModels(real);
+      if (ranked[0] !== 'google/gemini-4-neon' || ranked[1] !== 'google/gemini-4-hydrogen' || ranked[2] !== 'google/gemini-4-carbon') {
+        throw new Error(`Expected neon,hydrogen,carbon first, got ${ranked.slice(0, 4).join(',')}`);
+      }
+      if (ranked.indexOf('google/gemini-flash-latest') < 4) throw new Error('Legacy flash alias ranked too high');
+      const future = rankGoogleCodingModels([...real, 'google/gemini-5-neon', 'google/gemini-4.5-pro']);
+      if (future[0] !== 'google/gemini-5-neon') throw new Error(`Future model not promoted: ${future[0]}`);
+      for (const bad of ['google/gemini-3.8-flash-tts', 'google/gemini-3.1-flash-image', 'google/gemini-robotics-er-2-preview', 'google/deep-research-max-preview-04-2026', 'google/lyria-4']) {
+        if (scoreGoogleCodingModel(bad) >= 0 || ranked.includes(bad)) throw new Error(`Non-coding model not excluded: ${bad}`);
+      }
+      return `top=${ranked.slice(0, 3).join('>')}, future=${future[0]}, mediaExcluded=ok`;
     })
   );
 

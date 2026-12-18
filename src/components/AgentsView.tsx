@@ -93,7 +93,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
               />
             </div>
             <div>
-              <label style={{ fontSize: 12, fontWeight: 600 }}>Preferred Model</label>
+              <label style={{ fontSize: 12, fontWeight: 600 }}>Model for delegated tasks</label>
               <select
                 className="m3-input"
                 value={editing.recommendedModel}
@@ -105,6 +105,9 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                   </option>
                 ))}
               </select>
+              <div style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', marginTop: 4 }}>
+                Choosing this agent keeps your chat model unchanged. This model is used when the agent runs a separate delegated task.
+              </div>
             </div>
           </div>
           <div style={{ marginBottom: 10 }}>

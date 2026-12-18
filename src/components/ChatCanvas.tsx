@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  Activity,
   ArrowDown,
   AtSign,
   Bot,
@@ -10,7 +11,9 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
+  Cloud,
   Copy,
+  Cpu,
   Download,
   FileCode2,
   FileDiff,
@@ -48,6 +51,7 @@ import type {
   CustomAgent,
   EffortLevel,
   FileNode,
+  GeminiVaultState,
   IntelligenceMode,
   ModelInfo,
   OrchestrationStatus,
@@ -110,7 +114,7 @@ interface ChatCanvasProps {
   onRespondPlanApproval: (approved: boolean, feedback?: string) => void;
   isBusy: boolean;
   failoverBanner: string | null;
-  onSend: (text: string) => void;
+  onSend: (text: string, overrideModelKey?: string) => void;
   onInterrupt: () => void;
   quickPrompts: QuickPrompt[];
   skills: SkillItem[];
@@ -157,7 +161,20 @@ interface ChatCanvasProps {
   loadingSession?: boolean;
   onOpenLocalModels?: () => void;
   onOpenSettings?: () => void;
-  onSwitchToLocalModel?: () => void;
+  onSwitchToLocalModel?: () => string | null | void;
+  customAgents?: CustomAgent[];
+  onSelectAgentId?: (agentId: string) => void;
+  liveModelKey?: string;
+  models?: ModelInfo[];
+  failoverHistory?: Array<{ from: string; to: string; at: number }>;
+  activeRunningSessionsCount?: number;
+  orchestrationModels?: { planner: string; builder: string; reviewer: string };
+  geminiVault?: GeminiVaultState | null;
+  switchingGeminiKey?: boolean;
+  onSwitchGeminiKey?: (keyId: string) => void;
+  onOpenGeminiKeyManager?: () => void;
+  paidStandbyOffer?: { paidKeyId: string; paidLabel: string } | null;
+  onDismissPaidStandbyOffer?: () => void;
 }
 
 function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: string; toolName?: string } {
@@ -180,7 +197,9 @@ function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: str
           return { isBroken: true, reason: 'tool_json', toolName: parsed.name };
         }
       }
-    } catch {}
+    } catch {
+      // JSON.parse failure is expected here — invalid JSON is not a broken-agent reply
+    }
   }
 
   const codeBlockRe = /```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```/g;
@@ -216,6 +235,47 @@ type RenderMessage = SessionMessage & {
   _collapsedRetries?: number;
   _groupedErrors?: SessionMessage[];
 };
+
+function formatTokenCount(n: number): string {
+  if (!n || n <= 0) return '0';
+  if (n < 1000) return String(n);
+  return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
+}
+
+function estimateMessageTokens(m: SessionMessage): { input: number; output: number; total: number; exact: boolean } {
+  const tokIn = Number(m.tokens?.input ?? m.usage?.promptTokens ?? 0);
+  const tokOut = Number(m.tokens?.output ?? m.usage?.completionTokens ?? 0);
+  const tokReason = Number(m.tokens?.reasoning ?? 0);
+  const tokTotal = Number(m.tokens?.total ?? m.usage?.totalTokens ?? 0);
+  if (tokIn > 0 || tokOut > 0 || tokTotal > 0) {
+    const out = tokOut + tokReason;
+    return {
+      input: tokIn,
+      output: out,
+      total: tokTotal > 0 ? tokTotal : tokIn + out,
+      exact: true
+    };
+  }
+  if (m.type === 'user') {
+    const chars = String(m.metadata?.displayPrompt || m.text || '').length;
+    const est = chars > 0 ? Math.max(1, Math.ceil(chars / 4)) : 0;
+    return { input: est, output: 0, total: est, exact: false };
+  }
+  if (m.type === 'assistant') {
+    const parts = Array.isArray(m.content) ? m.content : [];
+    const chars = parts.reduce((acc, p) => {
+      if (p.type === 'text' || p.type === 'reasoning') return acc + String(p.text || '').length;
+      if (p.type === 'tool') {
+        const s = (p as any).state || {};
+        return acc + JSON.stringify(s.input || '').length + String(s.output || '').length;
+      }
+      return acc;
+    }, String(m.text || '').length);
+    const est = chars > 0 ? Math.max(1, Math.ceil(chars / 4)) : 0;
+    return { input: 0, output: est, total: est, exact: false };
+  }
+  return { input: 0, output: 0, total: 0, exact: false };
+}
 
 function isErrorOnlyAssistant(m: SessionMessage): boolean {
   const parts = Array.isArray(m.content) ? m.content : [];
@@ -284,7 +344,13 @@ function collapseVisibleMessages(raw: SessionMessage[]): RenderMessage[] {
       const prev = result[result.length - 1];
       if (prev && prev.type === 'user') {
         const prevNorm = (prev.metadata?.displayPrompt || prev.text || '').trim();
+        // Collapse consecutive identical user messages (deduplication)
         if (norm && norm === prevNorm) {
+          prev._collapsedRetries = (prev._collapsedRetries || 1) + 1;
+          continue;
+        }
+        // Also collapse if both are empty/whitespace (prevent blank bubbles)
+        if (!norm && !prevNorm) {
           prev._collapsedRetries = (prev._collapsedRetries || 1) + 1;
           continue;
         }
@@ -480,6 +546,12 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
 const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const [copied, setCopied] = useState(false);
   const preRef = useRef<HTMLPreElement | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
   let lang = 'code';
   if (React.isValidElement(children) && typeof (children.props as any)?.className === 'string') {
     const m = (children.props as any).className.match(/language-(\S+)/);
@@ -491,7 +563,8 @@ const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
       .writeText(text)
       .then(() => {
         setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => setCopied(false), 1500);
       })
       .catch(() => {});
   };
@@ -618,16 +691,39 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   loadingSession = false,
   onOpenLocalModels,
   onOpenSettings,
-  onSwitchToLocalModel
+  onSwitchToLocalModel,
+  customAgents = [],
+  onSelectAgentId,
+  liveModelKey,
+  models = [],
+  failoverHistory = [],
+  activeRunningSessionsCount = 0,
+  orchestrationModels,
+  geminiVault,
+  switchingGeminiKey = false,
+  onSwitchGeminiKey,
+  onOpenGeminiKeyManager,
+  paidStandbyOffer,
+  onDismissPaidStandbyOffer
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<any>(null);
+  const runControlsRef = useRef<HTMLDivElement | null>(null);
+  const telemetryRef = useRef<HTMLDivElement | null>(null);
+  const composerAreaRef = useRef<HTMLDivElement | null>(null);
+  const mentionListRef = useRef<HTMLDivElement | null>(null);
+  const slashListRef = useRef<HTMLDivElement | null>(null);
+  const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const micTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [runControlsOpen, setRunControlsOpen] = useState(false);
+  const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [skillMenuOpen, setSkillMenuOpen] = useState(false);
+  const [skillFilter, setSkillFilter] = useState('');
   const [slashMenuLocalOpen, setSlashMenuLocalOpen] = useState(false);
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
@@ -644,6 +740,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const [planFeedback, setPlanFeedback] = useState('');
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [chatSearchIdx, setChatSearchIdx] = useState(0);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [busySeconds, setBusySeconds] = useState(0);
   const [composerDragOver, setComposerDragOver] = useState(false);
@@ -693,8 +790,18 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+        const hasModal = Boolean(document.querySelector('.modal-backdrop'));
+        const activeEl = document.activeElement as HTMLElement | null;
+        const inRightWorkbenchFind = Boolean(
+          activeEl?.closest?.('[data-testid="workbench-file-tab"], [data-testid="workbench-review-tab"]')
+        );
+        if (hasModal || inRightWorkbenchFind) return;
         e.preventDefault();
-        setChatSearchOpen((v) => !v);
+        setChatSearchOpen((v) => {
+          const next = !v;
+          if (next) setTimeout(() => chatSearchInputRef.current?.focus(), 40);
+          return next;
+        });
       } else if (e.ctrlKey && e.key.toLowerCase() === 'l') {
         const sel = window.getSelection()?.toString().trim() || '';
         if (sel.length >= 2) {
@@ -708,19 +815,68 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           setChatSearchQuery('');
         }
         if (runControlsOpen) setRunControlsOpen(false);
+        if (telemetryOpen) setTelemetryOpen(false);
         if (plusMenuOpen) setPlusMenuOpen(false);
+        if (skillMenuOpen) setSkillMenuOpen(false);
+        if (slashOpen) setSlashOpen(false);
+        if (mentionMenuOpen) setMentionMenuOpen(false);
         if (selectionPopup) setSelectionPopup(null);
       }
     };
+    const onOutsideMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (runControlsOpen && runControlsRef.current && target && !runControlsRef.current.contains(target)) {
+        setRunControlsOpen(false);
+      }
+      if (telemetryOpen && telemetryRef.current && target && !telemetryRef.current.contains(target)) {
+        setTelemetryOpen(false);
+      }
+      if (
+        (plusMenuOpen || skillMenuOpen || slashOpen || mentionMenuOpen) &&
+        composerAreaRef.current &&
+        target &&
+        !composerAreaRef.current.contains(target)
+      ) {
+        setPlusMenuOpen(false);
+        setSkillMenuOpen(false);
+        setSlashOpen(false);
+        setMentionMenuOpen(false);
+      }
+    };
     window.addEventListener('keydown', onGlobalKey);
-    return () => window.removeEventListener('keydown', onGlobalKey);
-  }, [chatSearchOpen, runControlsOpen, plusMenuOpen, selectionPopup]);
+    document.addEventListener('mousedown', onOutsideMouseDown);
+    return () => {
+      window.removeEventListener('keydown', onGlobalKey);
+      document.removeEventListener('mousedown', onOutsideMouseDown);
+    };
+  }, [chatSearchOpen, runControlsOpen, telemetryOpen, plusMenuOpen, skillMenuOpen, slashOpen, mentionMenuOpen, selectionPopup]);
+
+  const lastMessageTailSig = useMemo(() => {
+    const last = messages[messages.length - 1];
+    if (!last) return '0';
+    const parts = Array.isArray(last.content) ? last.content : [];
+    const totalLen = parts.reduce((acc, p) => acc + String(p.text || '').length, String(last.text || '').length);
+    return `${last.id}:${parts.length}:${totalLen}:${last.time?.completed || ''}`;
+  }, [messages]);
 
   useEffect(() => {
     if (scrollRef.current && !userScrolledUpRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages.length, isBusy, orchestration?.stage, planApproval?.runId]);
+  }, [messages.length, lastMessageTailSig, isBusy, orchestration?.stage, planApproval?.runId]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.abort?.();
+      } catch {}
+      try {
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      } catch {}
+      if (micTimerRef.current) clearTimeout(micTimerRef.current);
+      if (copyMsgTimerRef.current) clearTimeout(copyMsgTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (micState !== 'listening') {
@@ -731,15 +887,35 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     return () => clearInterval(t);
   }, [micState]);
 
-  // Load workspace files for @ mentions
+  // Load workspace files for @ mentions (full recursive workspace index)
   useEffect(() => {
-    if (!project?.path) return;
-    window.gravityAPI
-      .listFiles(project.path)
-      .then((nodes: FileNode[]) => {
-        setWorkspaceFiles(flattenFileNodes(nodes || [], project.path));
+    if (!project?.path) {
+      setWorkspaceFiles([]);
+      return;
+    }
+    let cancelled = false;
+    const load = window.gravityAPI.indexWorkspaceFiles
+      ? window.gravityAPI.indexWorkspaceFiles(project.path).catch(() => null)
+      : Promise.resolve(null);
+    Promise.resolve(load)
+      .then((indexed: string[] | null) => {
+        if (cancelled) return;
+        if (Array.isArray(indexed) && indexed.length > 0) {
+          setWorkspaceFiles(indexed);
+          return;
+        }
+        return window.gravityAPI
+          .listFiles(project.path)
+          .then((nodes: FileNode[]) => {
+            if (!cancelled) setWorkspaceFiles(flattenFileNodes(nodes || [], project.path));
+          });
       })
-      .catch(() => setWorkspaceFiles([]));
+      .catch(() => {
+        if (!cancelled) setWorkspaceFiles([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [project?.path]);
 
   // Optional Read-Aloud TTS when assistant finishes
@@ -765,6 +941,39 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
   const visibleMessages = collapseVisibleMessages(messages);
 
+  const chatSearchMatchIds = useMemo(() => {
+    const q = chatSearchQuery.trim().toLowerCase();
+    if (!q) return [] as string[];
+    return visibleMessages
+      .filter((m) => {
+        if (m.type === 'user') {
+          return String(m.metadata?.displayPrompt || m.text || '').toLowerCase().includes(q);
+        }
+        const parts = Array.isArray(m.content) ? m.content : [];
+        const body = parts
+          .map((p) => {
+            if (p.type === 'text' || p.type === 'reasoning') return String(p.text || '');
+            if (p.type === 'tool') return String(p.name || '') + ' ' + String(p.state?.output || '');
+            return '';
+          })
+          .join(' ');
+        return body.toLowerCase().includes(q);
+      })
+      .map((m) => m.id);
+  }, [visibleMessages, chatSearchQuery]);
+
+  useEffect(() => {
+    setChatSearchIdx(0);
+  }, [chatSearchQuery]);
+
+  useEffect(() => {
+    if (chatSearchOpen && chatSearchMatchIds.length > 0 && scrollRef.current) {
+      const targetId = chatSearchMatchIds[Math.min(chatSearchIdx, chatSearchMatchIds.length - 1)];
+      const el = scrollRef.current.querySelector(`[data-msg-id="${CSS.escape(targetId)}"]`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [chatSearchOpen, chatSearchIdx, chatSearchMatchIds]);
+
   const handleDraftChange = (val: string) => {
     onChangeDraft(val);
     if (val === '/') {
@@ -774,30 +983,45 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
       setSlashOpen(false);
     }
 
-    const atMatch = val.match(/(?:^|\s)@([^\s@]*)$/);
+    const caret = textareaRef.current?.selectionStart ?? val.length;
+    const beforeCaret = val.slice(0, caret);
+    const atMatch = beforeCaret.match(/(?:^|\s)@([^\s@]*)$/);
     if (atMatch) {
       setMentionQuery(atMatch[1].toLowerCase());
       setMentionMenuOpen(true);
+      setSelectedMentionIdx(0);
     } else {
       setMentionMenuOpen(false);
     }
   };
 
   const insertMention = (relPath: string) => {
-    const replaced = draftText.replace(/@([^\s@]*)$/, `@${relPath} `);
-    onChangeDraft(replaced);
+    const el = textareaRef.current;
+    const caret = el?.selectionStart ?? draftText.length;
+    const before = draftText.slice(0, caret);
+    const after = draftText.slice(caret);
+    const replacedBefore = before.replace(/@([^\s@]*)$/, `@${relPath} `);
+    const nextVal = replacedBefore + after;
+    onChangeDraft(nextVal);
     setMentionMenuOpen(false);
-    textareaRef.current?.focus();
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.selectionStart = el.selectionEnd = replacedBefore.length;
+      }
+    });
   };
 
   const toggleMic = () => {
+    if (micState === 'transcribing') return;
     setMicError(null);
     if (micState === 'listening') {
       setMicState('transcribing');
       try {
         recognitionRef.current?.stop?.();
       } catch {}
-      setTimeout(() => setMicState('idle'), 300);
+      if (micTimerRef.current) clearTimeout(micTimerRef.current);
+      micTimerRef.current = setTimeout(() => setMicState('idle'), 300);
       return;
     }
 
@@ -808,6 +1032,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     }
 
     try {
+      try {
+        recognitionRef.current?.abort?.();
+      } catch {}
       const rec = new SR();
       rec.continuous = true;
       rec.interimResults = true;
@@ -847,7 +1074,33 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     }
   };
 
+  const submitCurrentDraft = () => {
+    if (!draftText.trim() && !pendingAttachment) return;
+    const trimmed = draftText.trim();
+    if (isBusy) {
+      if (trimmed && onQueueMessage) {
+        setSlashOpen(false);
+        setMentionMenuOpen(false);
+        onQueueMessage(draftText);
+      }
+      return;
+    }
+    if (SLASH_COMMANDS.some((c) => c.cmd === trimmed)) {
+      setSlashOpen(false);
+      setMentionMenuOpen(false);
+      onChangeDraft('');
+      onExecuteSlashCommand(trimmed);
+      return;
+    }
+    setSlashOpen(false);
+    setMentionMenuOpen(false);
+    userScrolledUpRef.current = false;
+    onSend(draftText);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+
     if (e.key === 'Escape') {
       if (slashOpen) setSlashOpen(false);
       if (mentionMenuOpen) setMentionMenuOpen(false);
@@ -859,12 +1112,20 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     if (mentionMenuOpen && matchingFiles.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedMentionIdx((i) => (i + 1) % matchingFiles.length);
+        setSelectedMentionIdx((i) => {
+          const next = (i + 1) % matchingFiles.length;
+          mentionListRef.current?.querySelector(`[data-mention-idx="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+          return next;
+        });
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSelectedMentionIdx((i) => (i - 1 + matchingFiles.length) % matchingFiles.length);
+        setSelectedMentionIdx((i) => {
+          const next = (i - 1 + matchingFiles.length) % matchingFiles.length;
+          mentionListRef.current?.querySelector(`[data-mention-idx="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+          return next;
+        });
         return;
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
@@ -877,12 +1138,20 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     if (slashOpen && matchingCommands.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedSlashIdx((i) => (i + 1) % matchingCommands.length);
+        setSelectedSlashIdx((i) => {
+          const next = (i + 1) % matchingCommands.length;
+          slashListRef.current?.querySelector(`[data-slash-idx="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+          return next;
+        });
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSelectedSlashIdx((i) => (i - 1 + matchingCommands.length) % matchingCommands.length);
+        setSelectedSlashIdx((i) => {
+          const next = (i - 1 + matchingCommands.length) % matchingCommands.length;
+          slashListRef.current?.querySelector(`[data-slash-idx="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+          return next;
+        });
         return;
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
@@ -898,27 +1167,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     const sendCombo = enterToSend ? e.key === 'Enter' && !e.shiftKey : e.key === 'Enter' && e.ctrlKey;
     if (sendCombo) {
       e.preventDefault();
-      if (draftText.trim() || pendingAttachment) {
-        const trimmed = draftText.trim();
-        if (isBusy) {
-          if (trimmed && onQueueMessage) {
-            setSlashOpen(false);
-            setMentionMenuOpen(false);
-            onQueueMessage(draftText);
-          }
-          return;
-        }
-        if (SLASH_COMMANDS.some((c) => c.cmd === trimmed)) {
-          setSlashOpen(false);
-          onChangeDraft('');
-          onExecuteSlashCommand(trimmed);
-          return;
-        }
-        setSlashOpen(false);
-        setMentionMenuOpen(false);
-        userScrolledUpRef.current = false;
-        onSend(draftText);
-      }
+      submitCurrentDraft();
     }
   };
 
@@ -963,7 +1212,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
       .writeText(text)
       .then(() => {
         setCopiedMsgId(id);
-        setTimeout(() => setCopiedMsgId(null), 1400);
+        if (copyMsgTimerRef.current) clearTimeout(copyMsgTimerRef.current);
+        copyMsgTimerRef.current = setTimeout(() => setCopiedMsgId(null), 1400);
       })
       .catch(() => {});
   };
@@ -1040,6 +1290,38 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const effortLabel = effortLevel === 'deep' ? 'Deep' : effortLevel === 'quick' ? 'Quick' : 'Standard';
   const permLabel = permissionPreset === 'turbo' ? 'Turbo' : permissionPreset === 'review' ? 'Review' : 'Auto';
 
+  const effectiveModelKey = liveModelKey || selectedModel?.key || '';
+  const effectiveModelInfo =
+    models.find((m) => m.key === effectiveModelKey) || selectedModel;
+  const shortLiveModelName = (
+    effectiveModelInfo?.name ||
+    effectiveModelKey.split('/').pop() ||
+    'Gemini 4 Neon'
+  )
+    .replace(/\s*\(AI Studio\)\s*/i, '')
+    .replace(/^Offline\s+(?:Coding|Thinking\s*&\s*Tools)\s*-\s*/i, '');
+  const isLocalLiveModel = effectiveModelInfo
+    ? effectiveModelInfo.isOffline
+    : effectiveModelKey.startsWith('ollama/');
+
+  const sessionTelemetry = useMemo(() => {
+    let input = 0;
+    let output = 0;
+    let total = 0;
+    let exactCount = 0;
+    for (const m of messages) {
+      const est = estimateMessageTokens(m);
+      input += est.input;
+      output += est.output;
+      total += est.total;
+      if (est.exact) exactCount += 1;
+    }
+    return { input, output, total, hasExact: exactCount > 0 };
+  }, [messages]);
+
+  const activeOrchStepModel =
+    orchestration?.steps?.find((s) => s.status === 'in_progress')?.model || shortLiveModelName;
+
   const stepsDoneCount = (orchestration?.steps || []).filter((s) => s.status === 'done').length;
   const stepsTotalCount = (orchestration?.steps || []).length;
 
@@ -1048,6 +1330,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
       {/* Antigravity Minimal Single-Row Top Bar */}
       <header
         style={{
+          position: 'relative',
           height: 46,
           flexShrink: 0,
           padding: '0 14px',
@@ -1090,133 +1373,571 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0, position: 'relative' }}>
-          {/* Compact Run Controls Popover Trigger */}
-          <button
-            data-testid="run-controls-trigger"
-            className="m3-chip"
-            style={{ height: 28, fontSize: 11.5, borderRadius: 9999, padding: '0 10px' }}
-            onClick={() => setRunControlsOpen((v) => !v)}
-            title="Mode, Effort, Permissions, Agent & Failover"
-          >
-            <SlidersHorizontal size={12} color="var(--md-sys-color-primary)" />
-            <span>{modeLabel} · {effortLabel}</span>
-            <ChevronDown size={12} />
-          </button>
-
-          {runControlsOpen && (
-            <div
-              className="ag-popover"
-              style={{
-                position: 'absolute',
-                top: 34,
-                right: 0,
-                width: 310,
-                padding: 12,
-                zIndex: 120,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 10
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+          {/* Calm Live Model & Token Telemetry Pill (M3) */}
+          <div ref={telemetryRef}>
+            <button
+              data-testid="live-telemetry-pill"
+              className={`m3-chip ${telemetryOpen ? 'active' : ''}`}
+              style={{ height: 28, fontSize: 11.5, borderRadius: 9999, padding: '0 10px', gap: 6 }}
+              onClick={() => {
+                setRunControlsOpen(false);
+                setTelemetryOpen((v) => !v);
               }}
-              onMouseLeave={() => setRunControlsOpen(false)}
+              title={`Live Model: ${effectiveModelKey || 'Auto'} · Session Tokens: ${sessionTelemetry.total.toLocaleString()}`}
             >
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 4 }}>
-                  Workflow Mode
-                </div>
-                <div style={{ display: 'flex', gap: 4 }}>
-                  {(
-                    [
-                      { id: 'fast', label: 'Fast', Icon: Zap },
-                      { id: 'orchestrated', label: 'Plan & Build', Icon: Sparkles },
-                      { id: 'council', label: 'Max Team', Icon: Users }
-                    ] as const
-                  ).map(({ id, label, Icon }) => {
-                    const active = intelligenceMode === id;
-                    return (
-                      <button
-                        key={id}
-                        className={`m3-chip ${active ? 'active' : ''}`}
-                        style={{ flex: 1, height: 28, fontSize: 11, justifyContent: 'center' }}
-                        onClick={() => onChangeIntelligenceMode(id)}
-                      >
-                        <Icon size={11} /> {label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <div>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 4 }}>
-                    Effort Depth
-                  </div>
-                  <select
-                    aria-label="Effort Level"
-                    className="m3-input"
-                    style={{ height: 30, fontSize: 11.5 }}
-                    value={effortLevel}
-                    onChange={(e) => onChangeEffortLevel(e.target.value as EffortLevel)}
-                  >
-                    <option value="quick">Quick</option>
-                    <option value="standard">Standard</option>
-                    <option value="deep">Deep</option>
-                  </select>
-                </div>
-                <div>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 4 }}>
-                    Permissions
-                  </div>
-                  <select
-                    aria-label="Permission Preset"
-                    className="m3-input"
-                    style={{ height: 30, fontSize: 11.5 }}
-                    value={permissionPreset}
-                    onChange={(e) => onChangePermissionPreset(e.target.value as PermissionPreset)}
-                  >
-                    <option value="review">Request Review</option>
-                    <option value="auto">Auto</option>
-                    <option value="turbo">Turbo</option>
-                  </select>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <button
-                  className="m3-chip"
-                  style={{ height: 27, fontSize: 11.5, flex: 1 }}
-                  onClick={() => {
-                    setRunControlsOpen(false);
-                    onOpenAgents();
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: '50%',
+                  flexShrink: 0,
+                  background: isBusy
+                    ? 'var(--md-sys-color-primary)'
+                    : isLocalLiveModel
+                      ? 'var(--md-sys-color-secondary)'
+                      : 'var(--md-sys-color-tertiary)',
+                  boxShadow: isBusy ? '0 0 0 3px rgba(26, 115, 232, 0.22)' : undefined
+                }}
+              />
+              <span style={{ maxWidth: 132, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
+                {shortLiveModelName}
+              </span>
+              {geminiVault?.activeTier === 'paid' && effectiveModelKey.startsWith('google/') && (
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    padding: '1px 6px',
+                    borderRadius: 9999,
+                    background: '#fef7e0',
+                    color: '#b06000'
                   }}
                 >
-                  <Bot size={12} color="var(--md-sys-color-primary)" />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {activeAgent.id === 'auto' ? 'Auto Router' : activeAgent.name}
-                  </span>
-                </button>
-                <button
-                  className={`m3-chip ${autoFailover ? 'active' : ''}`}
-                  style={{ height: 27, fontSize: 11 }}
-                  onClick={onToggleFailover}
-                >
-                  <Zap size={11} /> Failover
-                </button>
-              </div>
-
-              {intelligenceMode !== 'fast' && permissionPreset === 'auto' && (
-                <button
-                  className={`m3-chip ${requirePlanApproval ? 'active' : ''}`}
-                  style={{ height: 27, fontSize: 11.5, justifyContent: 'center' }}
-                  onClick={onTogglePlanApproval}
-                >
-                  <ShieldCheck size={12} />
-                  <span>{requirePlanApproval ? 'Pause for Plan Approval: ON' : 'Auto-Run Plans'}</span>
-                </button>
+                  PAID
+                </span>
               )}
-            </div>
-          )}
+              <span style={{ opacity: 0.72, fontFamily: 'var(--md-font-mono)', fontSize: 11 }}>
+                · {sessionTelemetry.hasExact ? '' : '~'}{formatTokenCount(sessionTelemetry.total)} tok
+              </span>
+              {activeRunningSessionsCount > 1 && (
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    padding: '1px 6px',
+                    borderRadius: 9999,
+                    background: 'var(--md-sys-color-primary-container)',
+                    color: 'var(--md-sys-color-on-primary-container)'
+                  }}
+                >
+                  {activeRunningSessionsCount} live
+                </span>
+              )}
+            </button>
+
+            {telemetryOpen && (
+              <div
+                data-testid="live-telemetry-popover"
+                className="ag-popover"
+                style={{
+                  position: 'absolute',
+                  top: 44,
+                  right: 12,
+                  width: 340,
+                  maxWidth: 'calc(100% - 24px)',
+                  padding: 14,
+                  zIndex: 125,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
+                    <Activity size={14} color="var(--md-sys-color-primary)" />
+                    <span>Live Model & Usage Telemetry</span>
+                  </div>
+                  <button
+                    className="m3-icon-btn"
+                    style={{ width: 24, height: 24 }}
+                    onClick={() => setTelemetryOpen(false)}
+                    aria-label="Close Telemetry"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+
+                {/* Active Model Card */}
+                <div
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: 12,
+                    background: 'var(--md-sys-color-surface-container)',
+                    border: '1px solid var(--md-sys-color-outline-variant)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
+                      {isLocalLiveModel ? <Cpu size={13} /> : <Cloud size={13} color="var(--md-sys-color-primary)" />}
+                      <span>{effectiveModelInfo?.name || shortLiveModelName}</span>
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        padding: '2px 7px',
+                        borderRadius: 9999,
+                        background: isBusy
+                          ? 'var(--md-sys-color-primary-container)'
+                          : 'var(--md-sys-color-surface-container-highest)',
+                        color: isBusy
+                          ? 'var(--md-sys-color-on-primary-container)'
+                          : 'var(--md-sys-color-on-surface-variant)'
+                      }}
+                    >
+                      {isBusy ? `Running · ${busySeconds}s` : 'Ready'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, fontFamily: 'var(--md-font-mono)', color: 'var(--md-sys-color-on-surface-variant)' }}>
+                    {effectiveModelKey || 'auto'} · {isLocalLiveModel ? 'Local PC' : 'Cloud API'}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                    Active parallel project chats: <strong>{activeRunningSessionsCount}</strong> running now
+                  </div>
+                </div>
+
+                {/* Gemini Free/Paid Key Switcher */}
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 10,
+                    background: 'var(--md-sys-color-surface-container-low)',
+                    border: '1px solid var(--md-sys-color-outline-variant)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      Gemini Key Tier
+                    </div>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          fontWeight: 700,
+                          padding: '1px 6px',
+                          borderRadius: 9999,
+                          background: geminiVault?.activeTier === 'paid' ? '#fef7e0' : '#e6f4ea',
+                          color: geminiVault?.activeTier === 'paid' ? '#b06000' : '#137333'
+                        }}
+                      >
+                        {geminiVault?.activeTier === 'paid' ? 'PAID' : 'FREE'}
+                      </span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {geminiVault?.activeLabel || 'Saved Free Key'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    {(() => {
+                      const saved = geminiVault?.keys || [];
+                      const firstPaid = saved.find((k) => k.tier === 'paid');
+                      const firstFree = saved.find((k) => k.tier === 'free');
+                      if (geminiVault?.activeTier !== 'paid' && firstPaid) {
+                        return (
+                          <button
+                            className="m3-btn m3-btn-tonal"
+                            style={{ height: 26, fontSize: 11, padding: '0 9px' }}
+                            disabled={switchingGeminiKey}
+                            onClick={() => onSwitchGeminiKey?.(firstPaid.id)}
+                          >
+                            {switchingGeminiKey ? 'Switching...' : 'Switch to Paid'}
+                          </button>
+                        );
+                      }
+                      if (geminiVault?.activeTier === 'paid' && firstFree) {
+                        return (
+                          <button
+                            className="m3-btn m3-btn-tonal"
+                            style={{ height: 26, fontSize: 11, padding: '0 9px' }}
+                            disabled={switchingGeminiKey}
+                            onClick={() => onSwitchGeminiKey?.(firstFree.id)}
+                          >
+                            {switchingGeminiKey ? 'Switching...' : 'Use Free'}
+                          </button>
+                        );
+                      }
+                      return null;
+                    })()}
+                    {onOpenGeminiKeyManager && (
+                      <button
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'var(--md-sys-color-primary)',
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          padding: 0
+                        }}
+                        onClick={() => {
+                          setTelemetryOpen(false);
+                          onOpenGeminiKeyManager();
+                        }}
+                      >
+                        Manage Keys
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Session Token Breakdown */}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      This Chat Usage
+                    </span>
+                    <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      {sessionTelemetry.hasExact ? 'Measured provider usage' : 'Estimated (~4 chars/tok)'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                    {(
+                      [
+                        { label: 'Input', val: sessionTelemetry.input },
+                        { label: 'Output', val: sessionTelemetry.output },
+                        { label: 'Total', val: sessionTelemetry.total }
+                      ] as const
+                    ).map((box) => (
+                      <div
+                        key={box.label}
+                        style={{
+                          padding: '7px 8px',
+                          borderRadius: 10,
+                          background: 'var(--md-sys-color-surface-container-low)',
+                          border: '1px solid var(--md-sys-color-outline-variant)',
+                          textAlign: 'center'
+                        }}
+                      >
+                        <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>{box.label}</div>
+                        <div style={{ fontSize: 13, fontWeight: 600, fontFamily: 'var(--md-font-mono)' }}>
+                          {formatTokenCount(box.val)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Auto-Failover Log */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                    Model Switch / Failover History ({failoverHistory.length})
+                  </div>
+                  {failoverHistory.length === 0 ? (
+                    <div style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.8 }}>
+                      No failovers in this chat — running primary selection cleanly.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 96, overflowY: 'auto' }}>
+                      {failoverHistory.slice(-4).map((fh, idx) => (
+                        <div
+                          key={`${fh.at}-${idx}`}
+                          style={{
+                            fontSize: 10.5,
+                            fontFamily: 'var(--md-font-mono)',
+                            padding: '4px 7px',
+                            borderRadius: 8,
+                            background: 'var(--md-sys-color-surface-container-low)'
+                          }}
+                        >
+                          {fh.from.split('/').pop()} → {fh.to.split('/').pop()}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    className="m3-btn m3-btn-tonal"
+                    style={{ height: 28, fontSize: 11.5, padding: '0 12px' }}
+                    onClick={() => {
+                      setTelemetryOpen(false);
+                      onOpenModelPicker();
+                    }}
+                  >
+                    Switch Model (Ctrl+K)
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Compact Run Controls Popover Trigger (Click-outside & Escape dismissed, M3 segmented pills) */}
+          <div ref={runControlsRef}>
+            <button
+              data-testid="run-controls-trigger"
+              className={`m3-chip ${runControlsOpen ? 'active' : ''}`}
+              style={{ height: 28, fontSize: 11.5, borderRadius: 9999, padding: '0 10px' }}
+              onClick={() => {
+                setTelemetryOpen(false);
+                setRunControlsOpen((v) => !v);
+              }}
+              title="Workflow Mode, Effort Depth, Permissions, Specialist Agent & Failover"
+            >
+              <SlidersHorizontal size={12} color="var(--md-sys-color-primary)" />
+              <span>{modeLabel} · {effortLabel}</span>
+              <ChevronDown size={12} />
+            </button>
+
+            {runControlsOpen && (
+              <div
+                data-testid="run-controls-popover"
+                className="ag-popover"
+                style={{
+                  position: 'absolute',
+                  top: 44,
+                  right: 12,
+                  width: 'min(360px, calc(100% - 24px))',
+                  maxWidth: 'calc(100% - 24px)',
+                  maxHeight: 'min(80vh, 720px)',
+                  overflowY: 'auto',
+                  padding: 14,
+                  zIndex: 120,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>Execution & Run Controls</span>
+                  <button
+                    className="m3-icon-btn"
+                    style={{ width: 24, height: 24 }}
+                    onClick={() => setRunControlsOpen(false)}
+                    aria-label="Close Run Controls"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 5 }}>
+                    Workflow Mode
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                    {(
+                      [
+                        { id: 'fast', label: 'Fast', Icon: Zap },
+                        { id: 'orchestrated', label: 'Plan & Build', Icon: Sparkles },
+                        { id: 'council', label: 'Max Team', Icon: Users }
+                      ] as const
+                    ).map(({ id, label, Icon }) => {
+                      const active = intelligenceMode === id;
+                      return (
+                        <button
+                          key={id}
+                          className={`m3-chip ${active ? 'active' : ''}`}
+                          style={{ height: 30, fontSize: 11.5, justifyContent: 'center', whiteSpace: 'nowrap' }}
+                          onClick={() => onChangeIntelligenceMode(id)}
+                        >
+                          <Icon size={12} /> {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ minWidth: 0, overflowWrap: 'anywhere', fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)', marginTop: 6, lineHeight: 1.4 }}>
+                    Fast uses the model selected in the composer. Plan &amp; Build and Max Team use the team models below.
+                  </div>
+                </div>
+
+                {orchestrationModels && (
+                  <div
+                    style={{
+                      padding: '9px 10px',
+                      borderRadius: 10,
+                      border: '1px solid var(--md-sys-color-outline-variant)',
+                      background: 'var(--md-sys-color-surface-container-low)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'stretch',
+                      gap: 8
+                    }}
+                  >
+                    <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      <span style={{ fontSize: 11, fontWeight: 600 }}>Models for team workflows</span>
+                      <span style={{ minWidth: 0, overflowWrap: 'anywhere', fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)', lineHeight: 1.4 }}>
+                        Plan: {orchestrationModels.planner.split('/').pop()} · Build: {orchestrationModels.builder.split('/').pop()} · Review: {orchestrationModels.reviewer.split('/').pop()}
+                      </span>
+                      <span style={{ fontSize: 10, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                        {orchestrationModels.builder === selectedModel?.key
+                          ? 'Build follows your selected chat model.'
+                          : 'Build has its own assigned model.'}
+                      </span>
+                    </div>
+                    {onOpenSettings && (
+                      <button
+                        className="m3-btn m3-btn-tonal"
+                        style={{ height: 27, flexShrink: 0, padding: '0 9px', fontSize: 10.5, alignSelf: 'flex-end' }}
+                        onClick={() => {
+                          setRunControlsOpen(false);
+                          onOpenSettings();
+                        }}
+                      >
+                        Configure
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 5 }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      Effort Depth
+                    </span>
+                    <span style={{ fontSize: 10.5, lineHeight: 1.35, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      {effortLevel === 'deep'
+                        ? 'Research + critique + verification'
+                        : effortLevel === 'quick'
+                          ? 'Minimal checks, faster turn'
+                          : 'Balanced plan & verify'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                    {(
+                      [
+                        { id: 'quick', label: 'Quick' },
+                        { id: 'standard', label: 'Standard' },
+                        { id: 'deep', label: 'Deep' }
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        className={`m3-chip ${effortLevel === opt.id ? 'active' : ''}`}
+                        style={{ height: 29, fontSize: 11.5, justifyContent: 'center' }}
+                        onClick={() => onChangeEffortLevel(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 5 }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      Permissions
+                    </span>
+                    <span style={{ fontSize: 10.5, lineHeight: 1.35, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      {permissionPreset === 'turbo'
+                        ? 'Runs safe edits & checks automatically'
+                        : permissionPreset === 'review'
+                          ? 'Asks before terminal/file writes'
+                          : 'Smart auto-approve in workspace'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                    {(
+                      [
+                        { id: 'review', label: 'Review' },
+                        { id: 'auto', label: 'Auto' },
+                        { id: 'turbo', label: 'Turbo' }
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        className={`m3-chip ${permissionPreset === opt.id ? 'active' : ''}`}
+                        style={{ height: 29, fontSize: 11.5, justifyContent: 'center' }}
+                        onClick={() => onChangePermissionPreset(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      Specialist Agent
+                    </span>
+                    <button
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'var(--md-sys-color-primary)',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        padding: 0
+                      }}
+                      onClick={() => {
+                        setRunControlsOpen(false);
+                        onOpenAgents();
+                      }}
+                    >
+                      Configure →
+                    </button>
+                  </div>
+                  <div style={{ minWidth: 0, overflowWrap: 'anywhere', fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 6, lineHeight: 1.4 }}>
+                    This changes the agent&apos;s instructions and focus. It keeps the model selected in the composer.
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    <button
+                      className={`m3-chip ${activeAgent.id === 'auto' ? 'active' : ''}`}
+                      style={{ height: 27, fontSize: 11 }}
+                      onClick={() => onSelectAgentId?.('auto')}
+                    >
+                      <Bot size={11} /> Auto Router
+                    </button>
+                    {customAgents.slice(0, 3).map((ag) => (
+                      <button
+                        key={ag.id}
+                        className={`m3-chip ${activeAgent.id === ag.id ? 'active' : ''}`}
+                        style={{ height: 27, fontSize: 11, maxWidth: 145 }}
+                        onClick={() => onSelectAgentId?.(ag.id)}
+                        title={ag.tagline}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {ag.name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <button
+                    className={`m3-chip ${autoFailover ? 'active' : ''}`}
+                    style={{ height: 30, fontSize: 11.5, justifyContent: 'center' }}
+                    onClick={onToggleFailover}
+                  >
+                    <Zap size={12} /> Failover: {autoFailover ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    className={`m3-chip ${requirePlanApproval ? 'active' : ''}`}
+                    style={{ height: 30, fontSize: 11.5, justifyContent: 'center' }}
+                    onClick={onTogglePlanApproval}
+                    title={
+                      intelligenceMode === 'fast'
+                        ? 'Applies in Plan & Build / Max Team mode'
+                        : 'Require approval before code edits'
+                    }
+                  >
+                    <ShieldCheck size={12} /> {requirePlanApproval ? 'Approve Plan: ON' : 'Auto-Run Plans'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             className={`m3-icon-btn ${chatSearchOpen ? 'active' : ''}`}
@@ -1276,6 +1997,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
       {/* In-Chat Search Bar */}
       {chatSearchOpen && (
         <div
+          data-testid="chat-search-bar"
           style={{
             padding: '6px 16px',
             borderBottom: '1px solid var(--md-sys-color-outline-variant)',
@@ -1287,22 +2009,56 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         >
           <Search size={13} color="var(--md-sys-color-primary)" />
           <input
+            ref={chatSearchInputRef}
+            data-testid="chat-search-input"
             className="m3-input"
             style={{ height: 28, fontSize: 12, maxWidth: 320, borderRadius: 9999 }}
             placeholder="Find text in this conversation..."
             autoFocus
             value={chatSearchQuery}
             onChange={(e) => setChatSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && chatSearchMatchIds.length > 0) {
+                e.preventDefault();
+                setChatSearchIdx((i) =>
+                  e.shiftKey
+                    ? (i - 1 + chatSearchMatchIds.length) % chatSearchMatchIds.length
+                    : (i + 1) % chatSearchMatchIds.length
+                );
+              } else if (e.key === 'Escape') {
+                setChatSearchOpen(false);
+                setChatSearchQuery('');
+              }
+            }}
           />
           {chatSearchQuery.trim() && (
-            <span style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-              {visibleMessages.filter((m) => {
-                const body = m.type === 'user'
-                  ? m.metadata?.displayPrompt || m.text || ''
-                  : (m.content || []).map((p) => p.text || '').join(' ');
-                return body.toLowerCase().includes(chatSearchQuery.toLowerCase());
-              }).length} match(es)
+            <span data-testid="chat-search-count" style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+              {chatSearchMatchIds.length > 0
+                ? `${Math.min(chatSearchIdx + 1, chatSearchMatchIds.length)}/${chatSearchMatchIds.length} match(es)`
+                : '0 matches'}
             </span>
+          )}
+          {chatSearchMatchIds.length > 1 && (
+            <div style={{ display: 'flex', gap: 2 }}>
+              <button
+                className="m3-icon-btn"
+                style={{ width: 22, height: 22 }}
+                onClick={() =>
+                  setChatSearchIdx((i) => (i - 1 + chatSearchMatchIds.length) % chatSearchMatchIds.length)
+                }
+                title="Previous match (Shift+Enter)"
+              >
+                ▲
+              </button>
+              <button
+                className="m3-icon-btn"
+                style={{ width: 22, height: 22 }}
+                onClick={() => setChatSearchIdx((i) => (i + 1) % chatSearchMatchIds.length)}
+                title="Next match (Enter)"
+              >
+                ▼
+              </button>
+            </div>
           )}
           <div style={{ flex: 1 }} />
           <button
@@ -1318,8 +2074,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         </div>
       )}
 
-      {/* Auto-Failover / Info Banner */}
-      {failoverBanner && (
+      {/* Auto-Failover / Paid Standby Prompt Banner */}
+      {(failoverBanner || paidStandbyOffer) && (
         <div
           style={{
             padding: '6px 16px',
@@ -1329,18 +2085,42 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 8
+            gap: 8,
+            flexWrap: 'wrap'
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 220 }}>
             <Zap size={13} />
-            <span>{failoverBanner}</span>
+            <span>
+              {paidStandbyOffer
+                ? 'Free Gemini quota hit — Paid key is protected on standby.'
+                : failoverBanner}
+            </span>
           </div>
-          {onDismissFailover && (
-            <button className="m3-icon-btn" style={{ width: 22, height: 22 }} onClick={onDismissFailover}>
-              <X size={12} />
-            </button>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {paidStandbyOffer && onSwitchGeminiKey && (
+              <button
+                className="m3-btn m3-btn-filled"
+                style={{ height: 26, fontSize: 11, padding: '0 10px' }}
+                disabled={switchingGeminiKey}
+                onClick={() => onSwitchGeminiKey(paidStandbyOffer.paidKeyId)}
+              >
+                {switchingGeminiKey ? 'Switching...' : `Switch to Paid (${paidStandbyOffer.paidLabel})`}
+              </button>
+            )}
+            {(onDismissFailover || onDismissPaidStandbyOffer) && (
+              <button
+                className="m3-icon-btn"
+                style={{ width: 22, height: 22 }}
+                onClick={() => {
+                  onDismissFailover?.();
+                  onDismissPaidStandbyOffer?.();
+                }}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1378,7 +2158,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         style={{
           flex: 1,
           overflowY: 'auto',
-          padding: '20px 24px',
+          padding: '16px 20px',
           position: 'relative'
         }}
       >
@@ -1390,7 +2170,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             margin: '0 auto',
             display: 'flex',
             flexDirection: 'column',
-            gap: 16
+            gap: 6
           }}
         >
         {visibleMessages.length === 0 ? (
@@ -1496,12 +2276,14 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           visibleMessages.map((msg, msgIdx) => {
             if (msg.type === 'user') {
               const display = msg.metadata?.displayPrompt || msg.text || '';
-              const isSearchHit =
-                chatSearchQuery.trim() &&
-                display.toLowerCase().includes(chatSearchQuery.toLowerCase());
+              const isSearchHit = chatSearchMatchIds.includes(msg.id);
+              const isActiveSearchHit =
+                chatSearchMatchIds.length > 0 &&
+                chatSearchMatchIds[Math.min(chatSearchIdx, chatSearchMatchIds.length - 1)] === msg.id;
               return (
                 <div
                   key={msg.id}
+                  data-msg-id={msg.id}
                   data-testid="chat-user-message"
                   className="ag-hover-reveal-target"
                   style={{ alignSelf: 'flex-end', maxWidth: '78%', position: 'relative' }}
@@ -1545,13 +2327,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     style={{
                       background: 'var(--md-sys-color-surface-container)',
                       color: 'var(--md-sys-color-on-surface)',
-                      border: isSearchHit
+                      border: isActiveSearchHit
                         ? '2px solid var(--md-sys-color-primary)'
-                        : '1px solid var(--md-sys-color-outline-variant)',
-                      padding: '10px 15px',
-                      borderRadius: 14,
-                      fontSize: 13.5,
-                      lineHeight: 1.55
+                        : isSearchHit
+                          ? '1.5px solid var(--md-sys-color-primary)'
+                          : '1px solid var(--md-sys-color-outline-variant)',
+                      padding: '8px 12px',
+                      borderRadius: 12,
+                      fontSize: 13,
+                      lineHeight: 1.5
                     }}
                   >
                     <div style={{ whiteSpace: 'pre-wrap' }}>{display}</div>
@@ -1569,21 +2353,21 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       display: 'flex',
                       justifyContent: 'flex-end',
                       alignItems: 'center',
-                      gap: 4,
-                      marginTop: 4,
-                      height: 24
+                      gap: 3,
+                      marginTop: 2,
+                      height: 20
                     }}
                   >
                     <button
                       className="m3-chip"
-                      style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      style={{ height: 20, fontSize: 10.5, padding: '0 7px' }}
                       onClick={() => copyMessageText(msg.id, display)}
                     >
                       <Copy size={11} /> {copiedMsgId === msg.id ? 'Copied' : 'Copy'}
                     </button>
                     <button
                       className="m3-chip"
-                      style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      style={{ height: 20, fontSize: 10.5, padding: '0 7px' }}
                       onClick={() => {
                         onChangeDraft(display);
                         textareaRef.current?.focus();
@@ -1663,12 +2447,17 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         className="m3-btn m3-btn-filled"
                         style={{ height: 29, fontSize: 11.5, padding: '0 12px' }}
                         onClick={() => {
-                          onSwitchToLocalModel();
+                          const pickedLocalKey = onSwitchToLocalModel();
                           const lastUser = [...visibleMessages]
                             .slice(0, msgIdx)
                             .reverse()
                             .find((u) => u.type === 'user');
-                          if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '');
+                          if (lastUser) {
+                            onSend(
+                              lastUser.metadata?.displayPrompt || lastUser.text || '',
+                              typeof pickedLocalKey === 'string' ? pickedLocalKey : undefined
+                            );
+                          }
                         }}
                       >
                         Use Local PC Model
@@ -1746,13 +2535,23 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             const activity = summarizeTurnActivity(msg, project?.path);
             const isTurnOpen = Boolean(expandedTurns[msg.id]);
             const isThinkingOpen = Boolean(expandedReason[msg.id]);
+            const isAssistHit = chatSearchMatchIds.includes(msg.id);
+            const isAssistActiveHit =
+              chatSearchMatchIds.length > 0 &&
+              chatSearchMatchIds[Math.min(chatSearchIdx, chatSearchMatchIds.length - 1)] === msg.id;
 
             return (
-              <div key={msg.id} className="ag-assistant-turn ag-hover-reveal-target">
+              <div
+                key={msg.id}
+                data-msg-id={msg.id}
+                className={`ag-assistant-turn ag-hover-reveal-target ${
+                  isAssistActiveHit ? 'ag-search-hit-active' : isAssistHit ? 'ag-search-hit' : ''
+                }`}
+              >
                 {/* Antigravity Collapsed Turn Activity Layer (Default Collapsed) */}
                 {activity.hasActivity && (
-                  <div style={{ marginBottom: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ marginBottom: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <button
                         data-testid="turn-activity-toggle"
                         className="ag-turn-activity-btn"
@@ -1972,7 +2771,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                             style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
                             disabled={isBusy}
                             onClick={() => {
-                              const lastUser = [...visibleMessages].reverse().find((m) => m.type === 'user');
+                              const lastUser = [...visibleMessages]
+                                .slice(0, msgIdx)
+                                .reverse()
+                                .find((m) => m.type === 'user');
                               const prompt = lastUser?.metadata?.displayPrompt || lastUser?.text || '';
                               if (prompt) {
                                 (onRetryWithCloud || onSend)(prompt);
@@ -2006,23 +2808,62 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         <ReactMarkdown
                           remarkPlugins={[remarkGfm]}
                           components={{
+                            a: ({ href, children }) => (
+                              <a
+                                href={href}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  const rawHref = String(href || '').trim();
+                                  if (/^https?:\/\//i.test(rawHref)) {
+                                    window.gravityAPI.openExternal(rawHref);
+                                  } else if (/^file:\/\//i.test(rawHref) && onOpenFileInRightPanel) {
+                                    const decoded = decodeURIComponent(rawHref.replace(/^file:\/\/\/?/i, ''));
+                                    const hashMatch = decoded.match(/^(.+?)#L(\d+)(?:-L?(\d+))?$/i);
+                                    if (hashMatch) {
+                                      onOpenFileInRightPanel(
+                                        hashMatch[1],
+                                        Number(hashMatch[2]),
+                                        hashMatch[3] ? Number(hashMatch[3]) : undefined
+                                      );
+                                    } else {
+                                      onOpenFileInRightPanel(decoded);
+                                    }
+                                  }
+                                }}
+                                style={{ color: 'var(--md-sys-color-primary)', cursor: 'pointer' }}
+                              >
+                                {children}
+                              </a>
+                            ),
                             pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
                             code: ({ children, className }) => {
                               const raw = String(children || '').trim();
-                              const looksLikeFile =
+                              const fileMatch =
                                 !className &&
                                 onOpenFileInRightPanel &&
-                                /\.(tsx?|jsx?|cjs|mjs|css|json|md|png|jpg|jpeg)$/i.test(raw) &&
-                                !raw.includes(' ');
-                              if (looksLikeFile) {
-                                const badge = getFileBadgeMeta(raw);
+                                !raw.includes(' ')
+                                  ? raw.match(/^(.+?\.(?:tsx?|jsx?|cjs|mjs|css|scss|json|md|html|py|ts|png|jpg|jpeg|webp|gif|svg))(?::(\d+)(?::\d+)?(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)?$/i)
+                                  : null;
+                              if (fileMatch) {
+                                const cleanPath = fileMatch[1];
+                                const startLn = fileMatch[2]
+                                  ? Number(fileMatch[2])
+                                  : fileMatch[4]
+                                    ? Number(fileMatch[4])
+                                    : undefined;
+                                const endLn = fileMatch[3]
+                                  ? Number(fileMatch[3])
+                                  : fileMatch[5]
+                                    ? Number(fileMatch[5])
+                                    : undefined;
+                                const badge = getFileBadgeMeta(cleanPath);
                                 return (
                                   <code
                                     onClick={() => {
-                                      if (/\.(png|jpg|jpeg|webp|gif|svg)$/i.test(raw)) {
-                                        onOpenImageInRightPanel?.(raw, raw);
+                                      if (/\.(png|jpg|jpeg|webp|gif|svg)$/i.test(cleanPath)) {
+                                        onOpenImageInRightPanel?.(cleanPath, cleanPath);
                                       } else {
-                                        onOpenFileInRightPanel(raw);
+                                        onOpenFileInRightPanel!(cleanPath, startLn, endLn);
                                       }
                                     }}
                                     style={{
@@ -2032,7 +2873,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                       alignItems: 'center',
                                       gap: 4
                                     }}
-                                    title={`Open ${raw} in right workbench`}
+                                    title={`Open ${cleanPath} in right workbench`}
                                   >
                                     <span style={{ fontSize: 9.5, fontWeight: 700, color: badge.color }}>{badge.label}</span>
                                     <span>{children}</span>
@@ -2061,16 +2902,16 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 4,
-                    marginTop: 6,
-                    height: 24,
+                    gap: 3,
+                    marginTop: 3,
+                    height: 20,
                     opacity: combinedText ? undefined : 0,
                     pointerEvents: combinedText ? undefined : 'none'
                   }}
                 >
                   <button
                     className="m3-icon-btn"
-                    style={{ width: 24, height: 24 }}
+                    style={{ width: 20, height: 20 }}
                     title="Copy reply"
                     onClick={() => copyMessageText(msg.id, combinedText)}
                   >
@@ -2078,7 +2919,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   </button>
                   <button
                     className="m3-icon-btn"
-                    style={{ width: 24, height: 24 }}
+                    style={{ width: 20, height: 20 }}
                     title="Quote in composer"
                     onClick={() => quoteMessageText(combinedText)}
                   >
@@ -2087,7 +2928,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   {onAskSideQuestion && (
                     <button
                       className="m3-icon-btn"
-                      style={{ width: 24, height: 24 }}
+                      style={{ width: 20, height: 20 }}
                       title="Ask side question from this reply"
                       onClick={() => onAskSideQuestion(combinedText.slice(0, 320))}
                     >
@@ -2097,7 +2938,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   {'speechSynthesis' in window && (
                     <button
                       className="m3-icon-btn"
-                      style={{ width: 24, height: 24 }}
+                      style={{ width: 20, height: 20 }}
                       title="Read aloud"
                       onClick={() => {
                         window.speechSynthesis.cancel();
@@ -2112,7 +2953,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   {onForkFromMessage && (
                     <button
                       className="m3-icon-btn"
-                      style={{ width: 24, height: 24 }}
+                      style={{ width: 20, height: 20 }}
                       title="Branch new chat from here"
                       onClick={() => onForkFromMessage(combinedText)}
                     >
@@ -2121,18 +2962,25 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   )}
                   <button
                     className="m3-icon-btn"
-                    style={{ width: 24, height: 24 }}
+                    style={{ width: 20, height: 20 }}
                     title="Retry"
                     onClick={() => {
-                      const lastUser = [...visibleMessages].reverse().find((m) => m.type === 'user');
+                      const lastUser = [...visibleMessages]
+                        .slice(0, msgIdx)
+                        .reverse()
+                        .find((m) => m.type === 'user');
                       if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '');
                     }}
                   >
                     <RotateCcw size={12} />
                   </button>
                   {msg.time?.completed && (
-                    <span style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.65, marginLeft: 4 }}>
+                    <span style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.72, marginLeft: 4 }}>
                       {msg.model?.id ? `${msg.model.id} · ` : ''}
+                      {(() => {
+                        const t = estimateMessageTokens(msg);
+                        return t.total > 0 ? `${t.exact ? '' : '~'}${formatTokenCount(t.total)} tok · ` : '';
+                      })()}
                       {new Date(msg.time.completed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </span>
                   )}
@@ -2172,6 +3020,22 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   {busySeconds < 60
                     ? `${busySeconds}s`
                     : `${Math.floor(busySeconds / 60)}m ${busySeconds % 60}s`}
+                </span>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontFamily: 'var(--md-font-mono)',
+                    padding: '1px 7px',
+                    borderRadius: 9999,
+                    background: 'var(--md-sys-color-surface-container)',
+                    color: 'var(--md-sys-color-on-surface-variant)',
+                    maxWidth: 180,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  {activeOrchStepModel}
                 </span>
                 {stepsTotalCount > 0 && (
                   <span className={`ag-steps-pill ${orchDetailsOpen ? 'open' : ''}`}>
@@ -2286,6 +3150,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 placeholder="Optional note or tweak before building..."
                 value={planFeedback}
                 onChange={(e) => setPlanFeedback(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    onRespondPlanApproval(true, planFeedback);
+                    setPlanFeedback('');
+                  } else if (e.key === 'Escape') {
+                    e.currentTarget.blur();
+                  }
+                }}
               />
               <button
                 className="m3-btn m3-btn-filled"
@@ -2438,36 +3311,45 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
       )}
 
       {/* Bottom Files Changed Bar + Minimal Curved Composer */}
-      <div style={{ padding: '4px 20px 14px', flexShrink: 0, position: 'relative' }}>
-        <div style={{ maxWidth: 800, width: '100%', margin: '0 auto', position: 'relative', display: 'flex', flexDirection: 'column', gap: 7 }}>
+      <div style={{ padding: '2px 16px 10px', flexShrink: 0, position: 'relative' }}>
+        <div
+          ref={composerAreaRef}
+          style={{ maxWidth: 800, width: '100%', margin: '0 auto', position: 'relative', display: 'flex', flexDirection: 'column', gap: 6 }}
+        >
           {/* Files Changed Summary Bar + Review Button */}
           {(changedSummary.files.length > 0 || (verification && verification.checks.length > 0)) && (
             <div className="ag-files-changed-bar" data-testid="files-changed-bar">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <button
-                  onClick={() => setFilesBarExpanded((v) => !v)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    border: 'none',
-                    background: 'transparent',
-                    color: 'var(--md-sys-color-on-surface)',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    padding: 0
-                  }}
-                >
-                  <span>{changedSummary.files.length} file{changedSummary.files.length === 1 ? '' : 's'} changed</span>
-                  {(changedSummary.totalAdd > 0 || changedSummary.totalDel > 0) && (
-                    <span style={{ fontFamily: 'var(--md-font-mono)', fontSize: 11.5 }}>
-                      <span style={{ color: '#16a34a' }}>+{changedSummary.totalAdd}</span>{' '}
-                      <span style={{ color: '#dc2626' }}>-{changedSummary.totalDel}</span>
-                    </span>
-                  )}
-                  {filesBarExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                </button>
+                {changedSummary.files.length > 0 ? (
+                  <button
+                    onClick={() => setFilesBarExpanded((v) => !v)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--md-sys-color-on-surface)',
+                      fontSize: 12,
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                      padding: 0
+                    }}
+                  >
+                    <span>{changedSummary.files.length} file{changedSummary.files.length === 1 ? '' : 's'} changed</span>
+                    {(changedSummary.totalAdd > 0 || changedSummary.totalDel > 0) && (
+                      <span style={{ fontFamily: 'var(--md-font-mono)', fontSize: 11.5 }}>
+                        <span style={{ color: '#16a34a' }}>+{changedSummary.totalAdd}</span>{' '}
+                        <span style={{ color: '#dc2626' }}>-{changedSummary.totalDel}</span>
+                      </span>
+                    )}
+                    {filesBarExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  </button>
+                ) : (
+                  <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                    Working tree clean
+                  </span>
+                )}
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   {verification && verification.checks.length > 0 && (
@@ -2532,6 +3414,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           {/* @ File Mention Menu */}
           {mentionMenuOpen && matchingFiles.length > 0 && (
             <div
+              ref={mentionListRef}
               className="m3-card"
               style={{
                 position: 'absolute',
@@ -2552,6 +3435,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               {matchingFiles.map((f, idx) => (
                 <button
                   key={f}
+                  data-mention-idx={idx}
                   onMouseEnter={() => setSelectedMentionIdx(idx)}
                   onClick={() => insertMention(f)}
                   style={{
@@ -2576,6 +3460,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           {/* Slash Command Menu */}
           {slashOpen && (
             <div
+              ref={slashListRef}
               className="m3-card"
               style={{
                 position: 'absolute',
@@ -2605,6 +3490,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               {matchingCommands.map((item, idx) => (
                 <button
                   key={item.cmd}
+                  data-slash-idx={idx}
                   onMouseEnter={() => setSelectedSlashIdx(idx)}
                   onClick={() => {
                     setSlashOpen(false);
@@ -2650,13 +3536,16 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
           {/* Quick Prompt Chips only when empty */}
           {visibleMessages.length === 0 && quickPrompts.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               {quickPrompts.map((qp) => (
                 <button
                   key={qp.id}
                   className="m3-chip"
                   style={{ height: 25, fontSize: 11.5, borderRadius: 9999 }}
-                  onClick={() => onChangeDraft(qp.prompt)}
+                  onClick={() => {
+                    onChangeDraft(qp.prompt);
+                    textareaRef.current?.focus();
+                  }}
                   title={qp.prompt}
                 >
                   {qp.label}
@@ -2686,8 +3575,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           )}
 
           {queuedMessages.length > 0 && (
-            <div
+            <details
               data-testid="queued-message-bar"
+              open
               style={{
                 padding: '6px 10px',
                 borderRadius: 12,
@@ -2695,12 +3585,21 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 border: '1px solid var(--md-sys-color-outline-variant)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 5
+                gap: 4
               }}
             >
-              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--md-sys-color-primary)' }}>
+              <summary
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: 'var(--md-sys-color-primary)',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                  listStyle: 'none'
+                }}
+              >
                 Queued next ({queuedMessages.length}) — sends automatically when AI finishes
-              </div>
+              </summary>
               {queuedMessages.map((q) => (
                 <div
                   key={q.id}
@@ -2750,7 +3649,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   </div>
                 </div>
               ))}
-            </div>
+            </details>
           )}
 
           {/* Minimal Antigravity Composer */}
@@ -2760,7 +3659,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               e.preventDefault();
               setComposerDragOver(true);
             }}
-            onDragLeave={() => setComposerDragOver(false)}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+              setComposerDragOver(false);
+            }}
             onDrop={(e) => {
               e.preventDefault();
               setComposerDragOver(false);
@@ -2768,8 +3670,22 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               const img = files.find((f) => f.type.startsWith('image/'));
               if (img) {
                 readDroppedOrPastedImage(img);
-              } else if (files[0]) {
-                onChangeDraft(`${draftText}${draftText.trim() ? ' ' : ''}@${files[0].name} `);
+              } else if (files.length > 0) {
+                const projNorm = (project?.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+                const tags = files
+                  .filter((f) => !f.type.startsWith('image/'))
+                  .map((f) => {
+                    const rawP = String((f as any).path || '').replace(/\\/g, '/');
+                    const rel =
+                      projNorm && rawP.toLowerCase().startsWith(projNorm + '/')
+                        ? rawP.slice(projNorm.length + 1)
+                        : f.name;
+                    return `@${rel}`;
+                  });
+                if (tags.length > 0) {
+                  onChangeDraft(`${draftText}${draftText.trim() ? ' ' : ''}${tags.join(' ')} `);
+                  textareaRef.current?.focus();
+                }
               }
             }}
           >
@@ -2822,17 +3738,17 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               placeholder="Ask anything, @ to mention, / for actions"
               style={{
                 width: '100%',
-                minHeight: 44,
-                maxHeight: 220,
+                minHeight: 40,
+                maxHeight: 200,
                 border: 'none',
                 background: 'transparent',
                 color: 'var(--md-sys-color-on-surface)',
                 fontFamily: 'var(--md-font-sans)',
-                fontSize: 14,
+                fontSize: 13,
                 resize: 'none',
                 outline: 'none',
-                lineHeight: 1.5,
-                padding: '4px 2px'
+                lineHeight: 1.4,
+                padding: '3px 2px'
               }}
             />
 
@@ -2872,11 +3788,14 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   className="m3-chip"
                   style={{ height: 27, border: 'none', background: 'transparent', fontSize: 12, padding: '0 8px' }}
                   onClick={onOpenModelPicker}
-                  title="Switch AI Model (Ctrl+K)"
+                  title="Choose the model for this chat and the default Build role (Ctrl+K)"
                 >
                   <Sparkles size={12} color="var(--md-sys-color-primary)" />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 190 }}>
-                    {selectedModel?.name || 'DeepSeek V4.1'}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 210 }}>
+                    {selectedModel?.name || 'Gemini 4 Neon'}
+                    {isBusy && liveModelKey && selectedModel?.key && liveModelKey !== selectedModel.key
+                      ? ` → ${shortLiveModelName}`
+                      : ''}
                   </span>
                   <ChevronDown size={12} />
                 </button>
@@ -2895,7 +3814,6 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       flexDirection: 'column',
                       gap: 2
                     }}
-                    onMouseLeave={() => setPlusMenuOpen(false)}
                   >
                     <button
                       className="ag-timeline-row"
@@ -2947,55 +3865,84 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   </div>
                 )}
 
-                {skillMenuOpen && (
-                  <div
-                    className="ag-popover"
-                    style={{
-                      position: 'absolute',
-                      bottom: 36,
-                      left: 0,
-                      width: 300,
-                      maxHeight: 240,
-                      overflowY: 'auto',
-                      padding: 8,
-                      zIndex: 75
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 6px' }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 600 }}>
-                        Pin Skills ({skills.length} available)
-                      </span>
-                      <button className="m3-icon-btn" style={{ width: 20, height: 20 }} onClick={() => setSkillMenuOpen(false)}>
-                        <X size={12} />
-                      </button>
-                    </div>
-                    {skills.slice(0, 30).map((sk) => {
-                      const active = attachedSkillIds.includes(sk.slug);
-                      return (
-                        <button
-                          key={sk.id}
-                          onClick={() => onToggleSkill(sk.slug)}
-                          style={{
-                            width: '100%',
-                            textAlign: 'left',
-                            padding: '6px 8px',
-                            borderRadius: 8,
-                            border: 'none',
-                            background: active ? 'var(--md-sys-color-secondary-container)' : 'transparent',
-                            color: 'var(--md-sys-color-on-surface)',
-                            cursor: 'pointer',
-                            fontSize: 12
-                          }}
-                        >
-                          <div style={{ fontWeight: 600 }}>
-                            {sk.name} <span style={{ fontSize: 10, opacity: 0.7 }}>({sk.sourceLabel})</span>
-                          </div>
-                          <div style={{ fontSize: 11, opacity: 0.78 }}>{sk.description}</div>
+                {skillMenuOpen && (() => {
+                  const sq = skillFilter.trim().toLowerCase();
+                  const sortedSkills = [...skills]
+                    .filter(
+                      (sk) =>
+                        !sq ||
+                        sk.name.toLowerCase().includes(sq) ||
+                        sk.slug.toLowerCase().includes(sq) ||
+                        sk.description.toLowerCase().includes(sq)
+                    )
+                    .sort((a, b) => {
+                      const aa = attachedSkillIds.includes(a.slug) ? 0 : 1;
+                      const ba = attachedSkillIds.includes(b.slug) ? 0 : 1;
+                      return aa - ba;
+                    });
+                  return (
+                    <div
+                      className="ag-popover"
+                      style={{
+                        position: 'absolute',
+                        bottom: 36,
+                        left: 0,
+                        width: 310,
+                        maxHeight: 280,
+                        overflowY: 'auto',
+                        padding: 8,
+                        zIndex: 75
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 6px' }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 600 }}>
+                          Pin Skills ({skills.length} available)
+                        </span>
+                        <button className="m3-icon-btn" style={{ width: 20, height: 20 }} onClick={() => setSkillMenuOpen(false)}>
+                          <X size={12} />
                         </button>
-                      );
-                    })}
-                  </div>
-                )}
+                      </div>
+                      <input
+                        className="m3-input"
+                        style={{ height: 26, fontSize: 11.5, marginBottom: 6, borderRadius: 8 }}
+                        placeholder="Filter skills..."
+                        value={skillFilter}
+                        onChange={(e) => setSkillFilter(e.target.value)}
+                      />
+                      {sortedSkills.length === 0 ? (
+                        <div style={{ padding: 10, fontSize: 11.5, textAlign: 'center', color: 'var(--md-sys-color-on-surface-variant)' }}>
+                          No skills match &ldquo;{skillFilter}&rdquo;.
+                        </div>
+                      ) : (
+                        sortedSkills.slice(0, 50).map((sk) => {
+                          const active = attachedSkillIds.includes(sk.slug);
+                          return (
+                            <button
+                              key={sk.id}
+                              onClick={() => onToggleSkill(sk.slug)}
+                              style={{
+                                width: '100%',
+                                textAlign: 'left',
+                                padding: '6px 8px',
+                                borderRadius: 8,
+                                border: 'none',
+                                background: active ? 'var(--md-sys-color-secondary-container)' : 'transparent',
+                                color: 'var(--md-sys-color-on-surface)',
+                                cursor: 'pointer',
+                                fontSize: 12
+                              }}
+                            >
+                              <div style={{ fontWeight: 600 }}>
+                                {sk.name} <span style={{ fontSize: 10, opacity: 0.7 }}>({sk.sourceLabel})</span>
+                              </div>
+                              <div style={{ fontSize: 11, opacity: 0.78 }}>{sk.description}</div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
@@ -3083,10 +4030,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       justifyContent: 'center'
                     }}
                     disabled={!draftText.trim() && !pendingAttachment}
-                    onClick={() => {
-                      userScrolledUpRef.current = false;
-                      onSend(draftText);
-                    }}
+                    onClick={submitCurrentDraft}
                     title="Send message"
                   >
                     <Send size={13} />

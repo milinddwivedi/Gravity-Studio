@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   clearSideAgents: (projectDir) => ipcRenderer.invoke('side-agents:clear', projectDir),
   spawnSideAgent: (payload) => ipcRenderer.invoke('side-agents:spawn', payload),
   messageSideAgent: (payload) => ipcRenderer.invoke('side-agents:message', payload),
+  stopSideAgent: (sideAgentId) => ipcRenderer.invoke('side-agents:stop', sideAgentId),
   listArtifacts: (projectDir) => ipcRenderer.invoke('artifacts:list', projectDir),
   saveArtifact: (payload) => ipcRenderer.invoke('artifacts:save', payload),
   deleteArtifact: (payload) => ipcRenderer.invoke('artifacts:delete', payload),
@@ -60,6 +61,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   createWorktree: (payload) => ipcRenderer.invoke('worktree:create', payload),
   getWorktreeDiff: (worktreePath) => ipcRenderer.invoke('worktree:diff', worktreePath),
   removeWorktree: (payload) => ipcRenderer.invoke('worktree:remove', payload),
+  applyWorktree: (payload) => ipcRenderer.invoke('worktree:apply', payload),
   getGitBranch: (projectDir) => ipcRenderer.invoke('git:branch', projectDir),
 
   // Skills
@@ -69,10 +71,12 @@ contextBridge.exposeInMainWorld('gravityAPI', {
 
   // Files
   listFiles: (dirPath) => ipcRenderer.invoke('files:list', dirPath),
+  indexWorkspaceFiles: (dirPath) => ipcRenderer.invoke('files:index', dirPath),
   readFile: (filePath) => ipcRenderer.invoke('files:read', filePath),
   readImageDataUrl: (filePath) => ipcRenderer.invoke('files:read-data-url', filePath),
   writeFile: (payload) => ipcRenderer.invoke('files:write', payload),
   createFile: (payload) => ipcRenderer.invoke('files:create', payload),
+  deleteFile: (payload) => ipcRenderer.invoke('files:delete', payload),
   revealFile: (targetPath) => ipcRenderer.invoke('files:reveal', targetPath),
 
   // Embedded Browser Capture & App/Plugins/Project Docs
@@ -94,6 +98,11 @@ contextBridge.exposeInMainWorld('gravityAPI', {
 
   // Cloud API Keys & Local Ollama Downloader
   connectProviderKey: (payload) => ipcRenderer.invoke('provider:connect-key', payload),
+  listGeminiKeys: () => ipcRenderer.invoke('gemini-keys:list'),
+  addGeminiKey: (payload) => ipcRenderer.invoke('gemini-keys:add', payload),
+  activateGeminiKey: (payload) => ipcRenderer.invoke('gemini-keys:activate', payload),
+  removeGeminiKey: (payload) => ipcRenderer.invoke('gemini-keys:remove', payload),
+  updateGeminiKeyPolicy: (payload) => ipcRenderer.invoke('gemini-keys:update-policy', payload),
   getLocalModelCatalog: () => ipcRenderer.invoke('ollama:catalog'),
   pullLocalModel: (tag) => ipcRenderer.invoke('ollama:pull', tag),
   cancelLocalModelPull: (tag) => ipcRenderer.invoke('ollama:cancel-pull', tag),

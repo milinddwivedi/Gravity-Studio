@@ -1,7 +1,7 @@
 {
   "version": "1.3.0",
   "referenceVersion": "Antigravity 44.9.1",
-  "updatedAt": "2026-12-16T00:35:00+05:30",
+  "updatedAt": "2026-12-18T12:27:16+05:30",
   "releaseDefects": {
     "P0": 0,
     "P1": 0,
@@ -14,10 +14,10 @@
       "category": "UI & Workspace",
       "name": "Antigravity Shell, Curves, Nested Project Tree, Drag & Drop & Version Menu",
       "reference": "Inter/clean surfaces, hairline 1px curved borders, nested project chats, drag-and-drop, project settings modal, version/update popover",
-      "current": "Editorial max-820px layout, .ag-composer-box curves (Crisp/Antigravity/Expressive), typography scale, collapsible left/right panels, window bounds persistence, draggable Projects & aligned nested Conversations, context menus, Project Settings (AGENTS.md/overrides), top-left Version & Check for Updates popover",
+      "current": "Editorial max-820px layout with compact 6px message gaps, 2px/4px assistant-turn vertical padding and 20px action rows, .ag-composer-box curves (Crisp/Antigravity/Expressive), typography scale, collapsible left/right panels, window bounds persistence, draggable Projects & aligned nested Conversations, context menus, Project Settings (AGENTS.md/overrides), top-left Version & Check for Updates popover",
       "status": "Working",
       "severity": "P1",
-      "evidence": "Verified in Electron E2E T-06: versionPopover=true, projectSettings=true, darkTheme=dark/emerald, commandPalette=true, terminalDrawer=true, consoleErrors=0",
+      "evidence": "Electron E2E T-06: versionPopover=true, projectSettings=true, darkTheme=dark/emerald, commandPalette=true, terminalDrawer=true, consoleErrors=0; light/dark screenshots 11 and 12 visually reviewed after the chat spacing change with no visible clipping or contrast regressions.",
       "missing": "",
       "testId": "T-06"
     },
@@ -38,12 +38,12 @@
       "category": "Accuracy & Agents",
       "name": "Automatic Smart Agent Router & Editorial Response Format",
       "reference": "Automatically selects the right specialist agent per prompt and replies in clear structured Antigravity style",
-      "current": "Default Auto (Smart Router) selects Browser QA, Material 3 Designer, Critic, Researcher, Perf Optimizer, Architect, or Coder automatically + collapsible tool/thought cards",
+      "current": "Auto (Smart Router) selects specialists automatically; manual specialist selection changes assistant focus without silently changing the composer-selected model + editorial responses with live orchestration progress and collapsible tool cards",
       "status": "Working",
       "severity": "P2",
-      "evidence": "Verified in T-07 (selectAutoAgent routing checks) & ChatCanvas.tsx build/UI checks",
+      "evidence": "T-07 selectAutoAgent routing checks passed; T-06 run-controls UI audit passed with zero console errors",
       "missing": "",
-      "testId": "T-07"
+      "testId": "T-06, T-07"
     },
     {
       "id": "AG-CONV-01",
@@ -62,10 +62,10 @@
       "category": "Conversation",
       "name": "@ Mentions & Message Actions",
       "reference": "@ file mentions, Copy, Quote, Edit/Resend, Retry",
-      "current": "@ file/folder picker (keyboard navigable) & clipboard image paste, / commands, Copy, Quote, Edit/Resend, Retry, Fork from message, Ctrl+F in-chat search, sticky Jump-to-Latest, language badges on code blocks, clickable file links",
+      "current": "@ file/folder picker (keyboard navigable) & clipboard image paste, / commands, Copy, Quote, Edit/Resend, Retry, Fork from message, Ctrl+F in-chat search, sticky Jump-to-Latest, language badges on code blocks, clickable file links; composer model remains independent of specialist selection; compact 6px message gaps, 2px/4px assistant-turn vertical padding and 20px action rows",
       "status": "Working",
       "severity": "P2",
-      "evidence": "Implemented in ChatCanvas.tsx + App.tsx; typecheck, Vite build (npm run verify) & 0-error UI audit pass",
+      "evidence": "T-02 npm.cmd run verify typecheck/build passed + T-06 hoverNoShift=true, run-controls fit and consoleErrors=0; light/dark screenshot audit found no visible clipping or contrast regressions. The requested live self-edit prompt was sent and awaited, but both local and alternate free-cloud routes returned ECONNREFUSED, so no agent edit or final response was produced.",
       "missing": "",
       "testId": "T-02, T-06"
     },
@@ -98,12 +98,12 @@
       "category": "Accuracy & Agents",
       "name": "Verification Gate + Full-Diff Independent Review",
       "reference": "Runs typecheck/build/tests, feeds real errors + full git diff to Reviewer",
-      "current": "Runs npm run typecheck & build, captures git diff, passes real outputs + diff to Independent Code Reviewer with auto-repair loop",
+      "current": "Runs real typecheck & build, captures git diff, passes outputs + diff to Independent Code Reviewer with auto-repair loop; workflow role models resolve independently, with Build following the chat model by default or using an explicit assignment",
       "status": "Working",
       "severity": "P1",
-      "evidence": "Verified live in T-02 & T-05 (Plan -> Build -> Verification Gate -> Review PASS)",
+      "evidence": "T-02 typecheck/build passed; T-05 Plan -> Build -> Verification Gate -> Review PASS; T-06 run-controls and telemetry bounds passed with consoleErrors=0",
       "missing": "",
-      "testId": "T-02, T-05"
+      "testId": "T-02, T-05, T-06"
     },
     {
       "id": "AG-ORCH-02",

@@ -1,4 +1,4 @@
-const { execFile, spawn } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -105,9 +105,54 @@ function writeOpenCodeConfig(cfg) {
   fs.writeFileSync(OPENCODE_CONFIG_PATH, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
 }
 
+const regEnvCache = new Map();
+
 function readWindowsUserEnv(name) {
   if (process.env[name]) return process.env[name];
-  return '';
+  if (regEnvCache.has(name)) return regEnvCache.get(name);
+  if (process.platform !== 'win32') return '';
+  try {
+    const out = execFileSync('reg', ['query', 'HKCU\\Environment', '/v', String(name)], {
+      windowsHide: true,
+      timeout: 1500,
+      encoding: 'utf8'
+    });
+    const m = String(out || '').match(/REG_(?:SZ|EXPAND_SZ)\s+(.+)$/im);
+    const val = m && m[1] ? m[1].trim() : '';
+    regEnvCache.set(name, val);
+    return val;
+  } catch {
+    regEnvCache.set(name, '');
+    return '';
+  }
+}
+
+function tokenizeCommand(rawCmd) {
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  const s = String(rawCmd || '').trim();
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
 }
 
 function getGitHubCliStatus() {
@@ -122,7 +167,7 @@ function getGitHubCliStatus() {
           resolve({ installed: false, loggedIn: false, username: '', summary: 'GitHub CLI not installed' });
           return;
         }
-        const userMatch = text.match(/Logged in to github\.com account\s+([^\s(]+)/i);
+        const userMatch = text.match(/Logged in to github\.com(?:\s+account|\s+as)\s+([^\s(]+)/i);
         const loggedIn = Boolean(userMatch) && !err;
         resolve({
           installed: true,
@@ -183,7 +228,7 @@ async function listPlugins() {
 
   const items = BUILTIN_PLUGINS.map((meta) => {
     const serverCfg = servers[meta.mcpServerName];
-    const mcpEnabled = Boolean(serverCfg);
+    const mcpEnabled = Boolean(serverCfg && serverCfg.enabled !== false);
     let connected = mcpEnabled;
     let accountLabel = '';
 
@@ -214,6 +259,7 @@ async function listPlugins() {
   const builtinNames = new Set(BUILTIN_PLUGINS.map((b) => b.mcpServerName));
   for (const [key, srv] of Object.entries(servers)) {
     if (builtinNames.has(key)) continue;
+    const isEnabled = srv?.enabled !== false;
     items.push({
       id: `custom:${key}`,
       name: key,
@@ -222,9 +268,9 @@ async function listPlugins() {
         srv?.type === 'remote'
           ? `Remote MCP endpoint: ${srv.url}`
           : `Local MCP command: ${(srv?.command || []).join(' ')}`,
-      connected: true,
+      connected: isEnabled,
       accountLabel: srv?.type === 'remote' ? 'Remote MCP' : 'Local MCP',
-      mcpEnabled: true,
+      mcpEnabled: isEnabled,
       mcpServerName: key,
       authType: 'mcp-only'
     });
@@ -325,10 +371,24 @@ async function togglePluginMcp(pluginId, enabled) {
   if (!cfg.mcp) cfg.mcp = {};
   if (!cfg.mcp.servers) cfg.mcp.servers = {};
 
-  const targetKey = pluginId.startsWith('custom:') ? pluginId.slice(7) : pluginId;
+  const isCustom = String(pluginId || '').startsWith('custom:');
+  const targetKey = isCustom ? pluginId.slice(7) : pluginId;
 
   if (!enabled) {
-    delete cfg.mcp.servers[targetKey];
+    if (isCustom && cfg.mcp.servers[targetKey]) {
+      cfg.mcp.servers[targetKey] = { ...cfg.mcp.servers[targetKey], enabled: false };
+    } else {
+      delete cfg.mcp.servers[targetKey];
+    }
+    writeOpenCodeConfig(cfg);
+    return { ok: true, ...(await listPlugins()) };
+  }
+
+  if (isCustom || (cfg.mcp.servers[targetKey] && !BUILTIN_PLUGINS.some((b) => b.id === targetKey))) {
+    if (!cfg.mcp.servers[targetKey]) {
+      return { ok: false, error: `Custom MCP "${targetKey}" not found.`, ...(await listPlugins()) };
+    }
+    cfg.mcp.servers[targetKey] = { ...cfg.mcp.servers[targetKey], enabled: true };
     writeOpenCodeConfig(cfg);
     return { ok: true, ...(await listPlugins()) };
   }
@@ -373,11 +433,11 @@ async function addCustomMcp({ name, type, url, command }) {
     if (!/^https?:\/\//i.test(cleanUrl)) {
       throw new Error('Remote MCP URL must start with http:// or https://');
     }
-    cfg.mcp.servers[slug] = { type: 'remote', url: cleanUrl };
+    cfg.mcp.servers[slug] = { type: 'remote', url: cleanUrl, enabled: true };
   } else {
-    const parts = String(command || '').trim().split(/\s+/).filter(Boolean);
+    const parts = tokenizeCommand(command);
     if (parts.length === 0) throw new Error('Local command cannot be empty');
-    cfg.mcp.servers[slug] = { type: 'local', command: parts };
+    cfg.mcp.servers[slug] = { type: 'local', command: parts, enabled: true };
   }
 
   writeOpenCodeConfig(cfg);
@@ -435,5 +495,6 @@ module.exports = {
   connectPluginToken,
   addCustomMcp,
   removeCustomMcp,
-  getRedactedConfigPreview
+  getRedactedConfigPreview,
+  tokenizeCommand
 };

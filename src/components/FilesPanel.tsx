@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AtSign,
   ChevronDown,
   ChevronRight,
   Copy,
+  ExternalLink,
   FileCode2,
   FilePlus2,
   Folder,
@@ -12,7 +13,8 @@ import {
   RefreshCw,
   Save,
   Search,
-  Send
+  Send,
+  Trash2
 } from 'lucide-react';
 import type { FileNode } from '../types';
 
@@ -21,7 +23,34 @@ interface FilesPanelProps {
   sessionID: string | null;
   targetFileToOpen?: { path: string; nonce: number } | null;
   onInsertMention?: (relPath: string) => void;
-  onNotify?: (msg: string) => void;
+  onOpenInTab?: (relPath: string) => void;
+  onWorkspaceFilesChanged?: () => void;
+  onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
+}
+
+function attachChildren(nodes: FileNode[], targetPath: string, children: FileNode[]): FileNode[] {
+  return nodes.map((n) => {
+    if (n.path === targetPath) return { ...n, children };
+    if (n.children) return { ...n, children: attachChildren(n.children, targetPath, children) };
+    return n;
+  });
+}
+
+function filterTreeNodes(nodes: FileNode[], q: string): FileNode[] {
+  if (!q) return nodes;
+  const out: FileNode[] = [];
+  for (const node of nodes) {
+    if (node.isDirectory) {
+      const nameMatches = node.name.toLowerCase().includes(q);
+      const childMatches = node.children ? filterTreeNodes(node.children, nameMatches ? '' : q) : [];
+      if (nameMatches || childMatches.length > 0) {
+        out.push({ ...node, children: childMatches });
+      }
+    } else if (node.name.toLowerCase().includes(q)) {
+      out.push(node);
+    }
+  }
+  return out;
 }
 
 function getFileTint(filename: string): string {
@@ -38,6 +67,8 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
   sessionID,
   targetFileToOpen,
   onInsertMention,
+  onOpenInTab,
+  onWorkspaceFilesChanged,
   onNotify
 }) => {
   const [subTab, setSubTab] = useState<'tree' | 'diffs'>('tree');
@@ -47,18 +78,34 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string>('');
   const [dirty, setDirty] = useState(false);
+  const [pendingSwitchPath, setPendingSwitchPath] = useState<string | null>(null);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [diffs, setDiffs] = useState<any[]>([]);
   const [gitDiff, setGitDiff] = useState<{ isGit: boolean; changedFiles: string[]; fullDiff: string } | null>(null);
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFileName, setNewFileName] = useState('');
+  const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
+  const [checkpointBusy, setCheckpointBusy] = useState(false);
+  const openSeqRef = useRef(0);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
+  }, []);
 
   const loadFiles = async () => {
-    if (!projectPath) return;
+    if (!projectPath) {
+      setTree([]);
+      return;
+    }
     try {
       const nodes = await window.gravityAPI.listFiles(projectPath);
-      setTree(nodes);
-    } catch {}
+      setTree(Array.isArray(nodes) ? nodes : []);
+    } catch (err: any) {
+      onNotify?.(err?.message || 'Failed to load files', 'info');
+    }
   };
 
   const loadDiffs = async () => {
@@ -76,26 +123,43 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
 
   useEffect(() => {
     loadFiles();
+    loadDiffs();
     setSelectedPath(null);
     setFileContent('');
+    setDirty(false);
+    setPendingSwitchPath(null);
   }, [projectPath]);
 
   useEffect(() => {
     if (subTab === 'diffs') loadDiffs();
   }, [subTab, sessionID, projectPath]);
 
-  const openFile = async (filePath: string) => {
+  const performOpenFile = async (filePath: string) => {
+    const seq = ++openSeqRef.current;
     setSaveMsg(null);
+    setPendingSwitchPath(null);
+    setConfirmDeleteSelected(false);
     try {
       const content = await window.gravityAPI.readFile(filePath);
+      if (seq !== openSeqRef.current) return;
       setSelectedPath(filePath);
       setFileContent(content);
       setDirty(false);
     } catch (err: any) {
+      if (seq !== openSeqRef.current) return;
       setSelectedPath(filePath);
       setFileContent(`Cannot preview this file: ${err?.message || 'Binary or too large'}`);
+      onNotify?.(err?.message || 'Could not preview file', 'error');
       setDirty(false);
     }
+  };
+
+  const openFile = async (filePath: string) => {
+    if (dirty && selectedPath && selectedPath !== filePath) {
+      setPendingSwitchPath(filePath);
+      return;
+    }
+    await performOpenFile(filePath);
   };
 
   // Open file clicked from Markdown chat link
@@ -114,38 +178,81 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
 
   const handleSave = async () => {
     if (!selectedPath) return;
-    await window.gravityAPI.writeFile({ filePath: selectedPath, content: fileContent });
-    setDirty(false);
-    setSaveMsg('Saved!');
-    onNotify?.(`Saved ${selectedPath.split(/[\\/]/).pop()}`);
-    setTimeout(() => setSaveMsg(null), 2000);
+    try {
+      await window.gravityAPI.writeFile({ filePath: selectedPath, content: fileContent });
+      setDirty(false);
+      setSaveMsg('Saved!');
+      onNotify?.(`Saved ${selectedPath.split(/[\\/]/).pop()}`, 'success');
+      onWorkspaceFilesChanged?.();
+      loadDiffs();
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => setSaveMsg(null), 2000);
+      return true;
+    } catch (err: any) {
+      setSaveMsg(err?.message || 'Save failed');
+      onNotify?.(err?.message || 'Could not save file', 'error');
+      return false;
+    }
+  };
+
+  const handleDeleteSelectedFile = async () => {
+    if (!selectedPath || !projectPath) return;
+    try {
+      await window.gravityAPI.deleteFile({ projectDir: projectPath, filePath: selectedPath });
+      const deletedName = selectedPath.split(/[\\/]/).pop() || selectedPath;
+      setSelectedPath(null);
+      setFileContent('');
+      setDirty(false);
+      setConfirmDeleteSelected(false);
+      await loadFiles();
+      onWorkspaceFilesChanged?.();
+      loadDiffs();
+      onNotify?.(`Deleted ${deletedName}`, 'info');
+    } catch (err: any) {
+      setConfirmDeleteSelected(false);
+      onNotify?.(err?.message || 'Could not delete file', 'error');
+    }
   };
 
   const handleCreateFile = async () => {
-    if (!newFileName.trim() || !projectPath) return;
+    const clean = newFileName.trim();
+    if (!clean || !projectPath) return;
+    if (/^[\\/]/.test(clean) || /[<>:"|?*\x00-\x1f]/.test(clean)) {
+      onNotify?.('Invalid file name or path.', 'error');
+      return;
+    }
     try {
       const createdPath = await window.gravityAPI.createFile({
         dirPath: projectPath,
-        relativePath: newFileName.trim(),
+        relativePath: clean,
         initialContent: ''
       });
       setCreatingFile(false);
       setNewFileName('');
       await loadFiles();
-      await openFile(createdPath);
-      onNotify?.(`Created ${newFileName.trim()}`);
+      onWorkspaceFilesChanged?.();
+      await performOpenFile(createdPath);
+      onNotify?.(`Created ${clean}`, 'success');
     } catch (err: any) {
       setSaveMsg(err?.message || 'Could not create file');
+      onNotify?.(err?.message || 'Could not create file', 'error');
     }
   };
 
   const handleCheckpoint = async () => {
-    if (!projectPath) return;
-    const res = await window.gravityAPI.createGitCheckpoint({
-      projectDir: projectPath,
-      label: 'manual'
-    });
-    onNotify?.(res?.message || 'Git checkpoint checked.');
+    if (!projectPath || checkpointBusy) return;
+    setCheckpointBusy(true);
+    try {
+      const res = await window.gravityAPI.createGitCheckpoint({
+        projectDir: projectPath,
+        label: 'manual'
+      });
+      onNotify?.(res?.message || 'Git checkpoint checked.', res?.ok ? 'success' : 'error');
+    } catch (err: any) {
+      onNotify?.(err?.message || 'Could not save Git checkpoint', 'error');
+    } finally {
+      setCheckpointBusy(false);
+    }
   };
 
   const relPathOf = (fullPath: string) =>
@@ -154,6 +261,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
       : fullPath;
 
   const q = filterText.trim().toLowerCase();
+  const visibleTree = filterTreeNodes(tree, q);
 
   const renderNodes = (nodes: FileNode[], depth = 0) =>
     nodes.map((node) => {
@@ -167,8 +275,10 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
                 const nextOpen = !isOpen;
                 setExpanded((prev) => ({ ...prev, [node.path]: nextOpen }));
                 if (nextOpen && !node.children) {
-                  node.children = await window.gravityAPI.listFiles(node.path);
-                  setTree((t) => [...t]);
+                  try {
+                    const kids = await window.gravityAPI.listFiles(node.path);
+                    setTree((t) => attachChildren(t, node.path, Array.isArray(kids) ? kids : []));
+                  } catch {}
                 }
               }}
               style={{
@@ -252,6 +362,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
           <button
             className="m3-icon-btn"
             style={{ width: 28, height: 28 }}
+            disabled={!projectPath}
             onClick={() => setCreatingFile((v) => !v)}
             title="New File in Project"
           >
@@ -260,6 +371,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
           <button
             className="m3-icon-btn"
             style={{ width: 28, height: 28 }}
+            disabled={!projectPath}
             onClick={subTab === 'tree' ? loadFiles : loadDiffs}
             title="Refresh"
           >
@@ -277,11 +389,16 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
             value={newFileName}
             onChange={(e) => setNewFileName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') handleCreateFile();
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleCreateFile();
               else if (e.key === 'Escape') setCreatingFile(false);
             }}
           />
-          <button className="m3-btn m3-btn-filled" style={{ height: 30, fontSize: 12, padding: '0 10px' }} onClick={handleCreateFile}>
+          <button
+            className="m3-btn m3-btn-filled"
+            style={{ height: 30, fontSize: 12, padding: '0 10px' }}
+            disabled={!newFileName.trim() || !projectPath}
+            onClick={handleCreateFile}
+          >
             Create
           </button>
         </div>
@@ -313,8 +430,61 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
             className="m3-card"
             style={{ flex: selectedPath ? '0 0 175px' : 1, overflowY: 'auto', padding: 6 }}
           >
-            {renderNodes(tree)}
+            {visibleTree.length === 0 ? (
+              <div style={{ padding: 14, textAlign: 'center', fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                {q ? `No files match "${filterText}".` : 'No files found in this folder.'}
+              </div>
+            ) : (
+              renderNodes(visibleTree)
+            )}
           </div>
+
+          {pendingSwitchPath && (
+            <div
+              style={{
+                padding: '7px 10px',
+                borderRadius: 10,
+                background: 'var(--md-sys-color-secondary-container)',
+                color: 'var(--md-sys-color-on-secondary-container)',
+                fontSize: 11.5,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                flexWrap: 'wrap'
+              }}
+            >
+              <span>Save changes before switching files?</span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  className="m3-btn m3-btn-filled"
+                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                  onClick={async () => {
+                    const ok = await handleSave();
+                    if (ok && pendingSwitchPath) await performOpenFile(pendingSwitchPath);
+                  }}
+                >
+                  Save &amp; Switch
+                </button>
+                <button
+                  className="m3-chip"
+                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                  onClick={() => {
+                    if (pendingSwitchPath) performOpenFile(pendingSwitchPath);
+                  }}
+                >
+                  Discard
+                </button>
+                <button
+                  className="m3-btn m3-btn-text"
+                  style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                  onClick={() => setPendingSwitchPath(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
 
           {selectedPath && (
             <div className="m3-card" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
@@ -339,10 +509,20 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
                   }}
                   title={selectedPath}
                 >
-                  {selectedPath.split(/[\\/]/).pop()} · {lineCount} lines
+                  {selectedPath.split(/[\\/]/).pop()} · {lineCount} lines{dirty ? ' •' : ''}
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                   {saveMsg && <span style={{ fontSize: 11, color: 'var(--md-sys-color-tertiary)' }}>{saveMsg}</span>}
+                  {onOpenInTab && (
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 25, height: 25 }}
+                      onClick={() => onOpenInTab(relPathOf(selectedPath))}
+                      title="Open in full numbered File tab"
+                    >
+                      <ExternalLink size={12} />
+                    </button>
+                  )}
                   {onInsertMention && (
                     <button
                       className="m3-icon-btn"
@@ -367,11 +547,46 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
                   <button
                     className="m3-icon-btn"
                     style={{ width: 25, height: 25 }}
+                    onClick={() => performOpenFile(selectedPath)}
+                    title="Reload from disk"
+                  >
+                    <RefreshCw size={12} />
+                  </button>
+                  <button
+                    className="m3-icon-btn"
+                    style={{ width: 25, height: 25 }}
                     onClick={() => window.gravityAPI.revealFile(selectedPath)}
                     title="Reveal in Windows Explorer"
                   >
                     <FolderOpen size={12} />
                   </button>
+                  {confirmDeleteSelected ? (
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                      <button
+                        className="m3-btn"
+                        style={{ height: 24, padding: '0 7px', fontSize: 10.5, background: 'var(--md-sys-color-error)', color: 'var(--md-sys-color-on-error)' }}
+                        onClick={handleDeleteSelectedFile}
+                      >
+                        Delete
+                      </button>
+                      <button
+                        className="m3-btn m3-btn-text"
+                        style={{ height: 24, padding: '0 5px', fontSize: 10.5 }}
+                        onClick={() => setConfirmDeleteSelected(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      className="m3-icon-btn"
+                      style={{ width: 25, height: 25 }}
+                      onClick={() => setConfirmDeleteSelected(true)}
+                      title="Delete file from project"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
                   <button
                     className="m3-btn m3-btn-filled"
                     style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
@@ -393,6 +608,16 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
                   if (e.ctrlKey && e.key.toLowerCase() === 's') {
                     e.preventDefault();
                     if (dirty) handleSave();
+                  } else if (e.key === 'Tab' && !e.shiftKey) {
+                    e.preventDefault();
+                    const el = e.currentTarget;
+                    const s = el.selectionStart;
+                    const end = el.selectionEnd;
+                    setFileContent(fileContent.slice(0, s) + '  ' + fileContent.slice(end));
+                    setDirty(true);
+                    requestAnimationFrame(() => {
+                      el.selectionStart = el.selectionEnd = s + 2;
+                    });
                   }
                 }}
                 style={{
@@ -415,14 +640,33 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
       ) : (
         <div className="m3-card" style={{ flex: 1, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
           {gitDiff?.isGit && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5 }}>
                 <GitBranch size={13} color="var(--md-sys-color-primary)" />
                 {gitDiff.changedFiles.length} uncommitted change(s)
               </span>
-              <button className="m3-btn m3-btn-tonal" style={{ height: 26, fontSize: 11.5, padding: '0 10px' }} onClick={handleCheckpoint}>
-                Save Git Checkpoint
-              </button>
+              <div style={{ display: 'flex', gap: 5 }}>
+                {gitDiff.fullDiff && (
+                  <button
+                    className="m3-chip"
+                    style={{ height: 26, fontSize: 11, padding: '0 9px' }}
+                    onClick={() => {
+                      navigator.clipboard.writeText(gitDiff.fullDiff).catch(() => {});
+                      onNotify?.('Copied Git diff', 'success');
+                    }}
+                  >
+                    <Copy size={11} /> Copy Diff
+                  </button>
+                )}
+                <button
+                  className="m3-btn m3-btn-tonal"
+                  style={{ height: 26, fontSize: 11.5, padding: '0 10px' }}
+                  disabled={checkpointBusy}
+                  onClick={handleCheckpoint}
+                >
+                  {checkpointBusy ? 'Saving...' : 'Save Git Checkpoint'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -438,15 +682,18 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
               }}
             >
               {gitDiff.fullDiff.split(/\r?\n/).map((line, i) => {
-                const cls = line.startsWith('+') && !line.startsWith('+++')
-                  ? 'ag-diff-add'
-                  : line.startsWith('-') && !line.startsWith('---')
-                    ? 'ag-diff-del'
-                    : line.startsWith('@@')
-                      ? 'ag-diff-hunk'
-                      : '';
+                const isBanner = /^===\s*(?:STAGED|UNSTAGED)\s+DIFF\s*===$/.test(line.trim());
+                const cls = isBanner
+                  ? 'ag-diff-hunk'
+                  : line.startsWith('+') && !line.startsWith('+++')
+                    ? 'ag-diff-add'
+                    : line.startsWith('-') && !line.startsWith('---')
+                      ? 'ag-diff-del'
+                      : line.startsWith('@@')
+                        ? 'ag-diff-hunk'
+                        : '';
                 return (
-                  <div key={i} className={cls}>
+                  <div key={i} className={cls} style={isBanner ? { marginTop: 6, marginBottom: 4 } : undefined}>
                     {line || ' '}
                   </div>
                 );
