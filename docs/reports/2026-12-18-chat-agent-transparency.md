@@ -42,3 +42,17 @@ Implemented the observed P0–P2 chat and workflow gaps for `AG-CONV-02`, `AG-OR
 - Tool-level activity depends on OpenCode returning structured tool parts. If a provider exposes no tool events, Gravity Studio can show general waiting/progress status but cannot name the hidden action.
 - Restart recovery was tested by launching a fresh Electron process with persisted in-progress records. It does not automatically resume interrupted work; the user can review the saved changes and choose “Continue from saved work.”
 - The full regression suite exercises real providers, so its live-model section can take several minutes or reach the configured no-progress timeout when the provider is slow or unavailable.
+
+## Follow-up Fixes & Live Ollama Verification (2026-12-19)
+
+- **Side-agent follow-up cancellation & activity (`electron/orchestrator.cjs`):** `messageSideAgent` now wires `onActivity`, `onModelChange`, and `onProgress` callbacks and records stopped follow-ups and running activities as `cancelled` (not `error`).
+- **Mid-verification / mid-review cancellation & persona preservation (`electron/orchestrator.cjs`):** Added `runState.cancelled` checks immediately after `verifier.runVerificationGate(...)` and after the reviewer `runChildAgent(...)` call so stopping during verification or review exits cleanly as `cancelled` without overwriting state or launching repair passes. Repair-pass metadata now uses `resolvedAgent` so auto-routed persona metadata is preserved.
+- **Timeout/stall session cleanup (`electron/opencodeBridge.cjs`):** `waitForTurnCompletion` now calls `interruptSession(sessionID)` before throwing stall/timeout errors, preventing dangling turns inside OpenCode.
+- **Registry stderr cleanup (`electron/integrations.cjs`):** `readWindowsUserEnv` now silences `reg query` stderr (`stdio: ['ignore', 'pipe', 'ignore']`), eliminating missing-key error output during `T-07`.
+- **Vite vendor chunk splitting (`vite.config.ts`):** Added `manualChunks` (`vendor-react`, `vendor-markdown`, `vendor-icons`). Main bundle dropped from `837.41 kB` to `399.86 kB` (`dist/assets/index-Ig1x1wRZ.js`), clearing the 500 kB advisory warning.
+- **Extended regression coverage (`scripts/run_regression_suite.mjs`):** `T-15` now also asserts `interruptSession` is invoked on timeout and that cancelling a `messageSideAgent` follow-up marks both the agent and running activity as `cancelled`.
+- **Verification results:**
+  - `npm.cmd run verify`: passed with zero TypeScript errors and zero Vite warnings (`index-Ig1x1wRZ.js 399.86 kB`, `vendor-react 223.23 kB`, `vendor-markdown 167.96 kB`, `vendor-icons 43.95 kB`).
+  - `node scripts/run_regression_suite.mjs --quick`: `passed=13, failed=0, skipped=2` (with zero `reg query` stderr errors).
+  - Live local Ollama smoke test (`ollama/qwen2.5-coder:3b` via `OpencodeBridge`): `ok: true`, returned `"OLLAMA_LIVE_OK"` in `39.8s`.
+  - Direct Electron UI E2E audit (`--audit-screenshots`) on the vendor-split build: `consoleErrors=0`, `dynamicComposer` (including narrow `composerControls` bounds), `hoverAndFriendlyError`, `runControlsAndTelemetry`, and `rightPanelEndToEnd` all passed (`agentActivityRecovery` requires `T-06`'s seeded fixture file and is not run by raw `--audit-screenshots`).

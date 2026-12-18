@@ -115,7 +115,8 @@ function readWindowsUserEnv(name) {
     const out = execFileSync('reg', ['query', 'HKCU\\Environment', '/v', String(name)], {
       windowsHide: true,
       timeout: 1500,
-      encoding: 'utf8'
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
     });
     const m = String(out || '').match(/REG_(?:SZ|EXPAND_SZ)\s+(.+)$/im);
     const val = m && m[1] ? m[1].trim() : '';

@@ -1019,10 +1019,12 @@ class OpencodeBridge {
 
       const idleForMs = Date.now() - lastProgressAt;
       if (activeToolCount === 0 && idleForMs >= idleWaitMs) {
+        await this.interruptSession(sessionID).catch(() => {});
         throw new Error(`The model stopped making progress after ${Math.ceil(idleForMs / 60_000)} minutes. The request is still safe to retry.`);
       }
       await new Promise((r) => setTimeout(r, 700));
     }
+    await this.interruptSession(sessionID).catch(() => {});
     throw new Error(`The model did not finish within ${opts.maxWaitLabel || Math.ceil(timeoutMs / 60_000) + ' minutes'}. The request is still safe to retry.`);
   }
 

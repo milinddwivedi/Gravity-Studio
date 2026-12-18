@@ -555,8 +555,10 @@ async function main() {
       }
 
       const timeoutBridge = new OpencodeBridge({ cwd: appRoot });
+      let timeoutInterrupted = false;
       timeoutBridge.getMessages = async () => [];
       timeoutBridge.getPermissions = async () => [];
+      timeoutBridge.interruptSession = async () => { timeoutInterrupted = true; return { ok: true }; };
       let timeoutMessage = '';
       try {
         await timeoutBridge.waitForTurnCompletion('timeout-test', new Set(), 1, { idleWaitMs: 10000, maxWaitLabel: 'test window' });
@@ -564,6 +566,40 @@ async function main() {
         timeoutMessage = String(error?.message || error);
       }
       if (!/did not finish within/i.test(timeoutMessage)) throw new Error(`Timeout did not report a usable reason: ${timeoutMessage}`);
+      if (!timeoutInterrupted) throw new Error('Timeout did not interrupt the stalled OpenCode session');
+
+      // Follow-up cancellation must also mark status='cancelled' and keep activity updates
+      const followupSavedAgents = store.loadSideAgents();
+      try {
+        let resolveFollowup;
+        const followupBridge = {
+          interruptSession: async () => ({ ok: true }),
+          sendPromptAndWait: async ({ onActivity }) => {
+            onActivity?.({ id: 'fu-act-1', title: 'Reading package.json', status: 'running', target: 'package.json', startedAt: Date.now(), updatedAt: Date.now() });
+            return await new Promise((resolve) => { resolveFollowup = resolve; });
+          }
+        };
+        const fuOrch = new GravityOrchestrator({ bridge: followupBridge, store });
+        fuOrch.upsertSideAgent({
+          id: 'followup-cancel-test', parentSessionID: 'fu-parent', projectDir: appRoot,
+          role: 'Research', agentName: 'Followup Agent', sessionID: 'fu-child',
+          model: 'test/model', status: 'done', prompt: 'Inspect', summary: 'Done', fullOutput: 'Done',
+          turns: [{ role: 'user', text: 'Inspect', createdAt: Date.now() }], createdAt: Date.now(), completedAt: Date.now()
+        });
+        const fuPromise = fuOrch.messageSideAgent({ sideAgentId: 'followup-cancel-test', text: 'Check package.json too' });
+        await new Promise((r) => setTimeout(r, 25));
+        fuOrch.stopSideAgent('followup-cancel-test');
+        resolveFollowup?.({ ok: false, aborted: true, messages: [] });
+        const fuDone = await fuPromise;
+        if (fuDone?.status !== 'cancelled') {
+          throw new Error(`Follow-up cancellation should be 'cancelled', got ${fuDone?.status}`);
+        }
+        if (!(fuDone?.activities || []).some((a) => a.id === 'fu-act-1' && a.status === 'cancelled')) {
+          throw new Error(`Follow-up running activity was not marked cancelled: ${JSON.stringify(fuDone?.activities)}`);
+        }
+      } finally {
+        store.saveSideAgents(followupSavedAgents);
+      }
 
       const savedRuns = store.loadOrchestrationRuns();
       const savedAgents = store.loadSideAgents();
