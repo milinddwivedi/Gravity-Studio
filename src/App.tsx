@@ -63,9 +63,11 @@ declare global {
       openTerminal?: (open: boolean) => void;
       verifyOptimisticMessage?: (text: string) => { pass: boolean; visibleCount: number };
       verifyDedupeAndQueue?: () => { ok: boolean };
+      verifyBrokenReplyDisclosure?: () => { ready: boolean };
       verifyHoverAndErrorCollapse?: () => { ok: boolean };
       verifyAntigravityWorkbench?: () => { ok: boolean };
       verifyRunActivityAndStatus?: (recoveryRunId: string, reviewRunId: string) => Promise<{ ready: boolean; recoveredRunStage?: string; childAgentStatus?: string }>;
+      verifyProviderHealth?: () => Promise<{ localReachable: boolean; localModelCount: number }>;
     };
   }
 }
@@ -591,6 +593,43 @@ export default function App() {
     }
   }, [refreshGitSummary, refreshWorkspaceFiles]);
 
+  // Keep provider indicators tied to the live services, including after Ollama
+  // starts or stops while Gravity Studio remains open.
+  useEffect(() => {
+    let disposed = false;
+    let checking = false;
+    const refreshProviderStatus = async () => {
+      if (disposed || checking || !window.gravityAPI?.getStatus) return;
+      checking = true;
+      try {
+        const next = await window.gravityAPI.getStatus();
+        if (!disposed && next) setStatus(next);
+      } catch {
+        if (!disposed) {
+          setStatus((previous) => ({
+            ...previous,
+            engine: { ok: false, error: 'Could not check the model service.' },
+            ollama: { ok: false, models: [], error: 'Could not check the local model service.' }
+          }));
+        }
+      } finally {
+        checking = false;
+      }
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void refreshProviderStatus();
+    };
+    const interval = window.setInterval(() => void refreshProviderStatus(), 15000);
+    window.addEventListener('focus', refreshProviderStatus);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      disposed = true;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshProviderStatus);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, []);
+
   const refreshSessions = useCallback(async (projectDir?: string) => {
     if (!projectDir) return;
     try {
@@ -1004,6 +1043,35 @@ export default function App() {
         setQueuedMessages([{ id: 'q-audit-1', text: 'Now also verify database cleanup' }]);
         return { ok: true };
       },
+      verifyBrokenReplyDisclosure: () => {
+        const now = Date.now();
+        const sid = `audit-broken-replies-${now}`;
+        const prompt = 'Change the empty-chat heading to "What would you like to build?"';
+        const sample: SessionMessage[] = [
+          { id: `broken-user-${now}`, type: 'user', text: prompt, metadata: { displayPrompt: prompt } },
+          {
+            id: `broken-tool-${now}`,
+            type: 'assistant',
+            model: { providerID: 'ollama', id: 'qwen2.5-coder:3b' },
+            time: { created: now - 2000, completed: now - 1000 },
+            content: [{ type: 'text', text: '{"name":"edit","arguments":{"path":"src/App.tsx","oldString":"What shall we build next?","newString":"What would you like to build?"}}' }]
+          },
+          {
+            id: `broken-limit-${now}`,
+            type: 'assistant',
+            model: { providerID: 'google', id: 'gemini-4-neon' },
+            time: { created: now - 900, completed: now },
+            content: [{ type: 'text', text: "I'm sorry, but I cannot proceed with your request at the moment due to the rate limit error. Please upgrade your tier on AI Studio to use this service." }]
+          }
+        ];
+        skipSessionLoadRef.current = sid;
+        setActiveSessionId(sid);
+        lastMsgSigRef.current = msgSignature(sample);
+        setMessages(sample);
+        setBusySessions({});
+        setQueuedMessages([]);
+        return { ready: true };
+      },
       verifyHoverAndErrorCollapse: () => {
         const sid = 'audit-errors-' + Date.now();
         skipSessionLoadRef.current = sid;
@@ -1146,6 +1214,14 @@ export default function App() {
           ready: recoveredRun.stage === 'interrupted' && recoveredRun.steps.some((step) => step.status === 'interrupted') && reviewRun.stage === 'done_with_issues' && reviewRun.reviewVerdict === 'NEEDS_ATTENTION' && childAgent?.status === 'interrupted',
           recoveredRunStage: recoveredRun.stage,
           childAgentStatus: childAgent?.status
+        };
+      },
+      verifyProviderHealth: async () => {
+        const liveStatus = await window.gravityAPI.getStatus();
+        setStatus(liveStatus);
+        return {
+          localReachable: Boolean(liveStatus?.ollama?.ok),
+          localModelCount: Array.isArray(liveStatus?.ollama?.models) ? liveStatus.ollama.models.length : 0
         };
       }
     };
@@ -2384,6 +2460,7 @@ export default function App() {
         }
         engineReady={status.engine.ok}
         ollamaReady={status.ollama.ok}
+        ollamaModelCount={status.ollama.models.length}
         terminalOpen={terminalOpen}
         onToggleTerminal={() => setTerminalOpen((v) => !v)}
         onOpenShortcuts={() => setShortcutsOpen(true)}

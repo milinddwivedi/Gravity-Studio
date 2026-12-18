@@ -383,36 +383,36 @@ class OpencodeBridge {
   }
 
   async getStatus() {
-    let engine = { ok: false };
-    try {
-      const info = await this.request('GET', '/api/info', null, 3000);
-      engine = { ok: true, version: info.version, port: this.port };
-    } catch (e) {
-      engine = { ok: false, error: e.message };
-    }
-
-    let ollama = { ok: false, models: [] };
-    try {
-      const res = await fetch('http://127.0.0.1:11434/api/tags', {
-        signal: AbortSignal.timeout(2500)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        ollama = {
-          ok: true,
-          models: (json.models || []).map((m) => m.name)
-        };
-      }
-    } catch (e) {
-      ollama = { ok: false, models: [], error: e.message };
-    }
-
-    let mcp = [];
-    try {
-      const m = await this.request('GET', '/api/mcp', null, 3000);
-      mcp = m?.data || m || [];
-    } catch {}
-
+    const [engine, ollama, mcp] = await Promise.all([
+      (async () => {
+        try {
+          const info = await this.request('GET', '/api/info', null, 3000);
+          return { ok: true, version: info.version, port: this.port };
+        } catch (e) {
+          return { ok: false, error: e.message };
+        }
+      })(),
+      (async () => {
+        try {
+          const res = await fetch('http://127.0.0.1:11434/api/tags', {
+            signal: AbortSignal.timeout(2500)
+          });
+          if (!res.ok) return { ok: false, models: [], error: `Ollama returned HTTP ${res.status}.` };
+          const json = await res.json();
+          return { ok: true, models: (json.models || []).map((m) => m.name) };
+        } catch (e) {
+          return { ok: false, models: [], error: e.message };
+        }
+      })(),
+      (async () => {
+        try {
+          const m = await this.request('GET', '/api/mcp', null, 3000);
+          return m?.data || m || [];
+        } catch {
+          return [];
+        }
+      })()
+    ]);
     return { engine, ollama, mcp };
   }
 
@@ -1195,14 +1195,20 @@ class OpencodeBridge {
               Array.isArray(result.assistant.content) &&
               result.assistant.content.some((p) => p.type === 'tool')
           );
-          const brokenAgentReply =
-            !hasToolParts && isBrokenAgentReplyText(extractAssistantText(result.assistant));
+          const brokenReplyReason = !hasToolParts
+            ? classifyBrokenAgentReplyText(extractAssistantText(result.assistant))
+            : null;
+          const brokenAgentReply = Boolean(brokenReplyReason);
           if (result.error || !result.hasOutput || brokenAgentReply) {
-            const errForCooldown = result.error || (brokenAgentReply ? 'broken_agent_reply' : 'empty_response');
+            const errForCooldown = result.error || (brokenReplyReason === 'provider_limit_refusal'
+              ? { type: 'provider.free-limit', status: 429, message: 'Provider returned a rate-limit refusal.' }
+              : brokenAgentReply ? 'broken_agent_reply' : 'empty_response');
             this.markModelUnhealthy(candidateKey, getCooldownForError(errForCooldown));
             lastError = new Error(
-              brokenAgentReply
-                ? 'Model returned unexecuted tool JSON or chatbot refusal without tool execution'
+              brokenReplyReason === 'provider_limit_refusal'
+                ? 'The provider is temporarily rate-limiting requests. Choose another model or try again later.'
+                : brokenAgentReply
+                  ? 'The model suggested a workspace action in text but did not execute it.'
                 : result.error
                   ? JSON.stringify(result.error)
                   : 'Model returned an empty response'
@@ -1271,7 +1277,8 @@ class OpencodeBridge {
                 error: lastError.message,
                 messages: result.messages,
                 model: candidate,
-                rawToolJson: brokenAgentReply
+                rawToolJson: brokenReplyReason === 'tool_json' || brokenReplyReason === 'embedded_tool_json',
+                brokenReplyReason: brokenReplyReason || undefined
               };
             }
             continue;
@@ -1419,10 +1426,19 @@ function isRawToolCallJsonText(text) {
   }
 }
 
-function isBrokenAgentReplyText(text) {
+function isProviderLimitRefusalText(text) {
+  const raw = String(text || '').trim();
+  const apologetic = /^(?:i'm sorry|sorry|unfortunately)\b/i.test(raw);
+  const refusal = /\b(?:cannot|can't|unable to|couldn't)\b/i.test(raw);
+  const limit = /\b(?:rate limit|quota|resource[_\s-]?exhausted|too many requests|429)\b/i.test(raw);
+  const upgradeOrWait = /\b(?:please upgrade|upgrade your (?:tier|plan)|try again later|wait for (?:the )?(?:limit|quota))\b/i.test(raw);
+  return limit && ((apologetic && refusal) || upgradeOrWait);
+}
+
+function classifyBrokenAgentReplyText(text) {
   const raw = String(text || '');
-  if (!raw.trim()) return false;
-  if (isRawToolCallJsonText(raw)) return true;
+  if (!raw.trim()) return null;
+  if (isRawToolCallJsonText(raw)) return 'tool_json';
 
   // Embedded JSON tool-call block inside markdown prose
   const codeBlockRe = /```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```/g;
@@ -1438,7 +1454,7 @@ function isBrokenAgentReplyText(text) {
         /^(read|edit|write|bash|grep|glob|ls|list|patch|shell|run|webfetch)$/i.test(parsed.name.trim()) &&
         (parsed.arguments !== undefined || parsed.parameters !== undefined)
       ) {
-        return true;
+        return 'embedded_tool_json';
       }
     } catch {}
   }
@@ -1449,10 +1465,15 @@ function isBrokenAgentReplyText(text) {
       raw
     )
   ) {
-    return true;
+    return 'false_refusal';
   }
 
-  return false;
+  if (isProviderLimitRefusalText(raw)) return 'provider_limit_refusal';
+  return null;
+}
+
+function isBrokenAgentReplyText(text) {
+  return Boolean(classifyBrokenAgentReplyText(text));
 }
 
 function extractAssistantText(assistantMsg) {
@@ -1537,6 +1558,8 @@ module.exports = {
   resolveOpencodeCli,
   parseModelRef,
   extractAssistantText,
+  classifyBrokenAgentReplyText,
+  isProviderLimitRefusalText,
   isRawToolCallJsonText,
   isBrokenAgentReplyText,
   isAbortedError,

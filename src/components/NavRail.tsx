@@ -22,6 +22,7 @@ interface NavRailProps {
   onToggleTheme: () => void;
   engineReady: boolean;
   ollamaReady: boolean;
+  ollamaModelCount?: number;
   terminalOpen?: boolean;
   onToggleTerminal?: () => void;
   onOpenShortcuts?: () => void;
@@ -45,6 +46,7 @@ export const NavRail: React.FC<NavRailProps> = ({
   onToggleTheme,
   engineReady,
   ollamaReady,
+  ollamaModelCount = 0,
   terminalOpen,
   onToggleTerminal,
   onOpenShortcuts
@@ -92,6 +94,12 @@ export const NavRail: React.FC<NavRailProps> = ({
       <div style={{ flex: 1 }} />
 
       <div
+        data-testid="local-provider-health"
+        data-state={ollamaReady ? 'ready' : 'offline'}
+        role="group"
+        aria-label={ollamaReady
+          ? `Local model service available${ollamaModelCount > 0 ? `, ${ollamaModelCount} models found` : ', no installed models found'}`
+          : 'Local model service not responding. Start Ollama to use local models.'}
         style={{
           display: 'flex',
           flexDirection: 'column',
@@ -103,7 +111,9 @@ export const NavRail: React.FC<NavRailProps> = ({
           width: 58,
           marginBottom: 4
         }}
-        title={`Cloud Engine: ${engineReady ? 'Online' : 'Starting'} | Offline GPU: ${ollamaReady ? 'Ready' : 'Offline'}`}
+        title={`Cloud model service: ${engineReady ? 'Available' : 'Not connected'}. ${ollamaReady
+          ? `Local model service: Available${ollamaModelCount > 0 ? `; ${ollamaModelCount} model${ollamaModelCount === 1 ? '' : 's'} found` : '; no installed models found'}.`
+          : 'Local model service: Not responding. Start Ollama, then try again.'}`}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10 }}>
           <span

@@ -17,6 +17,8 @@ const {
 } = require('../electron/orchestrator.cjs');
 const {
   OpencodeBridge,
+  classifyBrokenAgentReplyText,
+  isProviderLimitRefusalText,
   isRawToolCallJsonText,
   isBrokenAgentReplyText,
   isAbortedError,
@@ -38,11 +40,14 @@ const isQuick = process.argv.includes('--quick');
 
 function runElectronAudit(auditIds = {}) {
   return new Promise((resolve) => {
-    const winExe = path.join(appRoot, 'node_modules', 'electron', 'dist', 'electron.exe');
+    // The audit may run from a Git worktree without its own node_modules folder.
+    // Resolve Electron through Node's normal package lookup so the shared install works.
+    const electronPackageDir = path.dirname(require.resolve('electron/package.json'));
+    const winExe = path.join(electronPackageDir, 'dist', 'electron.exe');
     const electronBin =
       process.platform === 'win32' && fs.existsSync(winExe)
         ? winExe
-        : path.join(appRoot, 'node_modules', '.bin', 'electron');
+        : path.join(path.dirname(electronPackageDir), '.bin', 'electron');
     const args = ['.', '--audit-screenshots'];
     if (auditIds.recoveryRunId) args.push(`--audit-recovery-run=${auditIds.recoveryRunId}`);
     if (auditIds.reviewRunId) args.push(`--audit-review-run=${auditIds.reviewRunId}`);
@@ -266,8 +271,34 @@ async function main() {
       ) {
         throw new Error('Expected false chatbot refusal to be detected');
       }
+      const quotaRefusal = "I'm sorry, but I cannot proceed with your request at the moment due to the rate limit error. Please upgrade your tier on AI Studio to use this service.";
+      if (classifyBrokenAgentReplyText(quotaRefusal) !== 'provider_limit_refusal' || !isProviderLimitRefusalText(quotaRefusal)) {
+        throw new Error('Expected plain-text provider rate-limit refusal to be classified as a failure');
+      }
+      if (classifyBrokenAgentReplyText('A rate limit is a request cap that resets every hour.') !== null) {
+        throw new Error('Do not classify ordinary explanations of rate limits as provider failures');
+      }
       if (isBrokenAgentReplyText('Done! I edited `database.py` to remove queued recordings and verified tests pass.')) {
         throw new Error('Did not expect normal completed summary to be flagged broken');
+      }
+
+      const quotaBridge = new OpencodeBridge({ cwd: appRoot });
+      quotaBridge.getMessages = async () => [];
+      quotaBridge.sendPrompt = async () => ({ ok: true });
+      quotaBridge.waitForTurnCompletion = async () => ({
+        messages: [{ id: 'quota-reply', type: 'assistant', content: [{ type: 'text', text: quotaRefusal }] }],
+        assistant: { id: 'quota-reply', type: 'assistant', content: [{ type: 'text', text: quotaRefusal }] },
+        hasOutput: true,
+        error: null
+      });
+      const quotaResult = await quotaBridge.sendPromptAndWait({
+        sessionID: 'quota-refusal-test',
+        text: 'Make a small code change.',
+        model: 'google/gemini-4-neon',
+        autoFailover: false
+      });
+      if (quotaResult.ok || quotaResult.brokenReplyReason !== 'provider_limit_refusal' || !/rate-limit/i.test(quotaResult.error || '')) {
+        throw new Error(`Provider rate-limit reply was incorrectly reported as a successful answer: ${JSON.stringify(quotaResult)}`);
       }
 
       const events = [];
@@ -389,7 +420,7 @@ async function main() {
         throw new Error(`cancelRun did not cleanly stop run/children: interrupted=${JSON.stringify(interrupted)}`);
       }
 
-      return `rawToolJson=ok, cooldownSkip=ok, retryTag=ok, childIsolated=ok, cancelStopsChildren=${interrupted.length}`;
+      return `rawToolJson=ok, quotaReply=reported-as-failure, cooldownSkip=ok, retryTag=ok, childIsolated=ok, cancelStopsChildren=${interrupted.length}`;
     })
   );
 
@@ -877,6 +908,12 @@ async function main() {
         if (!e2e.agentActivityRecovery?.pass) {
           throw new Error(`Run status or child-agent activity is not visible in chat (light/dark): ${JSON.stringify(e2e.agentActivityRecovery)}`);
         }
+        if (!e2e.providerHealth?.pass) {
+          throw new Error(`Local model health indicator does not match live service status: ${JSON.stringify(e2e.providerHealth)}`);
+        }
+        if (!e2e.brokenReplyDisclosure?.pass) {
+          throw new Error(`Failed tool calls or provider limits are not clearly disclosed in chat: ${JSON.stringify(e2e.brokenReplyDisclosure)}`);
+        }
         if (!e2e.multiTabBrowser?.pass) {
           throw new Error(`multiTabBrowser failed: ${JSON.stringify(e2e.multiTabBrowser)}`);
         }
@@ -919,7 +956,7 @@ async function main() {
         if (!e2e.rightPanelEndToEnd?.pass) {
           throw new Error(`rightPanelEndToEnd failed: ${JSON.stringify(e2e.rightPanelEndToEnd)}`);
         }
-        return `consoleErrors=0, composerControls=non-overlapping, recoveredRun=${e2e.agentActivityRecovery.recoveredRunStage}, recoveredChildAgent=${e2e.agentActivityRecovery.childAgentStatus}, chatRunActivity=visible(light+dark), versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, workbench=ok(tl=${e2e.antigravityWorkbench.timelineExpanded}), runControlsTelemetry=ok, rightPanelE2E=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
+        return `consoleErrors=0, composerControls=non-overlapping, recoveredRun=${e2e.agentActivityRecovery.recoveredRunStage}, recoveredChildAgent=${e2e.agentActivityRecovery.childAgentStatus}, chatRunActivity=visible(light+dark), localHealth=${e2e.providerHealth.uiState} matches backend, modelFailures=plain-language+expandable, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, workbench=ok(tl=${e2e.antigravityWorkbench.timelineExpanded}), runControlsTelemetry=ok, rightPanelE2E=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
       })
     );
   }
@@ -1169,6 +1206,36 @@ async function main() {
         if (scoreGoogleCodingModel(bad) >= 0 || ranked.includes(bad)) throw new Error(`Non-coding model not excluded: ${bad}`);
       }
       return `top=${ranked.slice(0, 3).join('>')}, future=${future[0]}, mediaExcluded=ok`;
+    })
+  );
+
+  tests.push(
+    await runCase('T-16', 'Live local-provider health reporting', async () => {
+      const bridge = new OpencodeBridge({ cwd: appRoot });
+      bridge.request = async (_method, apiPath) => {
+        if (apiPath === '/api/info') return { version: 'test-opencode' };
+        if (apiPath === '/api/mcp') return [];
+        throw new Error(`Unexpected status request: ${apiPath}`);
+      };
+      const realFetch = global.fetch;
+      try {
+        global.fetch = async (url) => {
+          if (!String(url).includes('127.0.0.1:11434/api/tags')) throw new Error(`Unexpected health URL: ${url}`);
+          return { ok: true, json: async () => ({ models: [{ name: 'qwen3:8b' }] }) };
+        };
+        const online = await bridge.getStatus();
+        if (!online.ollama.ok || online.ollama.models[0] !== 'qwen3:8b') {
+          throw new Error(`Reachable Ollama was not reported accurately: ${JSON.stringify(online.ollama)}`);
+        }
+        global.fetch = async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:11434'); };
+        const offline = await bridge.getStatus();
+        if (offline.ollama.ok || offline.ollama.models.length !== 0 || !/ECONNREFUSED/.test(offline.ollama.error || '')) {
+          throw new Error(`Disconnected Ollama was not reported accurately: ${JSON.stringify(offline.ollama)}`);
+        }
+        return 'online catalog and ECONNREFUSED both reported accurately';
+      } finally {
+        global.fetch = realFetch;
+      }
     })
   );
 

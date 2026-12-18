@@ -861,6 +861,95 @@ async function runVisualAudit(win) {
       dark: darkRunActivity,
       pass: Boolean(auditReady?.ready && lightRunActivity.pass && darkRunActivity.pass)
     };
+
+    const providerHealth = await win.webContents.executeJavaScript(
+      'window.__gravityAudit && window.__gravityAudit.verifyProviderHealth && window.__gravityAudit.verifyProviderHealth()'
+    );
+    await settle(250);
+    const providerHealthUi = await win.webContents.executeJavaScript(`(() => {
+      const status = document.querySelector('[data-testid="local-provider-health"]');
+      return {
+        state: status?.getAttribute('data-state') || '',
+        label: status?.getAttribute('aria-label') || '',
+        title: status?.getAttribute('title') || ''
+      };
+    })()`);
+    uiE2eResults.providerHealth = {
+      backendReachable: Boolean(providerHealth?.localReachable),
+      backendModelCount: Number(providerHealth?.localModelCount || 0),
+      uiState: providerHealthUi?.state || '',
+      uiExplainsUnavailable: /not responding|available/i.test(`${providerHealthUi?.label || ''} ${providerHealthUi?.title || ''}`),
+      pass: Boolean(
+        providerHealth && providerHealthUi &&
+        providerHealthUi.state === (providerHealth.localReachable ? 'ready' : 'offline') &&
+        /local model service/i.test(`${providerHealthUi.label || ''} ${providerHealthUi.title || ''}`) &&
+        /not responding|available/i.test(`${providerHealthUi.label || ''} ${providerHealthUi.title || ''}`)
+      )
+    };
+
+    const brokenReplyAudit = await win.webContents.executeJavaScript(
+      'window.__gravityAudit && window.__gravityAudit.verifyBrokenReplyDisclosure && window.__gravityAudit.verifyBrokenReplyDisclosure()'
+    );
+    await settle(300);
+    const inspectBrokenReply = () => win.webContents.executeJavaScript(`(() => {
+      const cards = Array.from(document.querySelectorAll('[data-testid="raw-tool-json-notice"]'));
+      const raw = cards.find((card) => card.innerText.includes('requested project action was not carried out'));
+      const quota = cards.find((card) => card.innerText.includes('current request limit'));
+      const toggle = raw?.querySelector('[data-testid="raw-tool-json-details-toggle"]');
+      const details = raw?.querySelector('[data-testid="raw-tool-json-details"]');
+      return {
+        cardCount: cards.length,
+        rawCardVisible: Boolean(raw && raw.getBoundingClientRect().height > 0),
+        quotaCardVisible: Boolean(quota && quota.getBoundingClientRect().height > 0),
+        rawCardText: raw?.innerText || '',
+        quotaCardText: quota?.innerText || '',
+        rawShownByDefault: Boolean(details),
+        rawToggleText: toggle?.innerText || '',
+        rawToggleExpanded: toggle?.getAttribute('aria-expanded') || 'false',
+        rawDetailsText: details?.innerText || ''
+      };
+    })()`);
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue')`);
+    await settle(250);
+    const brokenReplyLight = await inspectBrokenReply();
+    await snap('18-model-recovery-light.png');
+    const expandDetails = await win.webContents.executeJavaScript(`(() => {
+      const card = Array.from(document.querySelectorAll('[data-testid="raw-tool-json-notice"]'))
+        .find((item) => item.innerText.includes('requested project action was not carried out'));
+      card?.querySelector('[data-testid="raw-tool-json-details-toggle"]')?.click();
+      return Boolean(card);
+    })()`);
+    await settle(150);
+    const expandedReplyDetails = await inspectBrokenReply();
+    const detailsExpandWorked = Boolean(
+      expandDetails && expandedReplyDetails.rawToggleExpanded === 'true' &&
+      expandedReplyDetails.rawDetailsText.includes('"name":"edit"')
+    );
+    await win.webContents.executeJavaScript(`(() => {
+      const card = Array.from(document.querySelectorAll('[data-testid="raw-tool-json-notice"]'))
+        .find((item) => item.innerText.includes('requested project action was not carried out'));
+      card?.querySelector('[data-testid="raw-tool-json-details-toggle"]')?.click();
+    })()`);
+    await settle(150);
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald')`);
+    await settle(250);
+    const brokenReplyDark = await inspectBrokenReply();
+    await snap('19-model-recovery-dark.png');
+    uiE2eResults.brokenReplyDisclosure = {
+      ready: Boolean(brokenReplyAudit?.ready),
+      light: brokenReplyLight,
+      dark: brokenReplyDark,
+      detailsExpandWorked,
+      pass: Boolean(
+        brokenReplyAudit?.ready &&
+        [brokenReplyLight, brokenReplyDark].every((check) =>
+          check.rawCardVisible && check.quotaCardVisible &&
+          !check.rawCardText.includes('"arguments"') &&
+          check.quotaCardText.toLowerCase().includes('choose another model') &&
+          !check.rawShownByDefault && check.rawToggleExpanded === 'false'
+        ) && detailsExpandWorked
+      )
+    };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;

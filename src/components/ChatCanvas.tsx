@@ -231,6 +231,14 @@ function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: str
     return { isBroken: true, reason: 'false_refusal' };
   }
 
+  const apologetic = /^(?:i'm sorry|sorry|unfortunately)\b/i.test(raw.trim());
+  const refusal = /\b(?:cannot|can't|unable to|couldn't)\b/i.test(raw);
+  const providerLimit = /\b(?:rate limit|quota|resource[_\s-]?exhausted|too many requests|429)\b/i.test(raw);
+  const upgradeOrWait = /\b(?:please upgrade|upgrade your (?:tier|plan)|try again later|wait for (?:the )?(?:limit|quota))\b/i.test(raw);
+  if (providerLimit && ((apologetic && refusal) || upgradeOrWait)) {
+    return { isBroken: true, reason: 'provider_limit_refusal' };
+  }
+
   return { isBroken: false };
 }
 
@@ -2832,6 +2840,11 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   const brokenCheck =
                     toolParts.length === 0 && combinedText ? detectBrokenAgentReply(combinedText) : { isBroken: false };
                   if (brokenCheck.isBroken) {
+                    const failureModelKey = msg.model?.providerID && msg.model?.id
+                      ? `${msg.model.providerID}/${msg.model.id}`
+                      : '';
+                    const failureModelName = models.find((model) => model.key === failureModelKey)?.name || msg.model?.id || 'Selected model';
+                    const techOpen = Boolean(expandedErrorTech[msg.id]);
                     return (
                       <div
                         data-testid="raw-tool-json-notice"
@@ -2848,50 +2861,66 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                          <span>
-                            {brokenCheck.reason === 'false_refusal' ? (
-                              <>
-                                <strong>{msg.model?.id || 'Fallback model'}</strong> answered like a plain text chatbot without using workspace tools.
-                              </>
-                            ) : (
-                              <>
-                                <strong>{msg.model?.id || 'Fallback model'}</strong> printed raw tool JSON (<code>{brokenCheck.toolName}</code>) instead of executing it.
-                              </>
-                            )}
-                          </span>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <strong>{brokenCheck.reason === 'provider_limit_refusal' ? 'The model provider reached its current request limit.' : 'The requested project action was not carried out.'}</strong>
+                            <span style={{ lineHeight: 1.45 }}>
+                              {brokenCheck.reason === 'provider_limit_refusal'
+                                ? 'This provider could not answer because it is temporarily limiting requests. Your message is saved; choose another model or try again later.'
+                                : brokenCheck.reason === 'false_refusal'
+                                  ? `${failureModelName} replied with advice instead of using project tools. Gravity Studio could not confirm the requested work.`
+                                  : `${failureModelName} suggested an action in its reply but did not run it. Gravity Studio could not confirm a completed change.`}
+                            </span>
+                          </div>
                           <button
                             className="m3-btn m3-btn-tonal"
                             style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
                             disabled={isBusy}
                             onClick={() => {
+                              if (brokenCheck.reason === 'provider_limit_refusal') {
+                                onOpenModelPicker();
+                                return;
+                              }
                               const lastUser = [...visibleMessages]
                                 .slice(0, msgIdx)
                                 .reverse()
                                 .find((m) => m.type === 'user');
                               const prompt = lastUser?.metadata?.displayPrompt || lastUser?.text || '';
                               if (prompt) {
-                                (onRetryWithCloud || onSend)(prompt);
+                                if (onRetryWithCloud) onRetryWithCloud(prompt);
+                                else onOpenModelPicker();
                               }
                             }}
                           >
-                            <RotateCcw size={12} /> Retry with Cloud Model
+                            <RotateCcw size={12} /> {brokenCheck.reason === 'provider_limit_refusal' ? 'Choose another model' : 'Try with Gemini / cloud'}
                           </button>
                         </div>
-                        <pre
-                          style={{
-                            margin: 0,
-                            padding: '6px 8px',
-                            borderRadius: 8,
-                            background: 'rgba(0,0,0,0.08)',
-                            fontSize: 11,
-                            fontFamily: 'var(--md-font-mono)',
-                            overflowX: 'auto',
-                            maxHeight: 160,
-                            whiteSpace: 'pre-wrap'
-                          }}
+                        <button
+                          data-testid="raw-tool-json-details-toggle"
+                          className="m3-chip"
+                          style={{ alignSelf: 'flex-start', height: 25, fontSize: 10.5, padding: '0 8px' }}
+                          aria-expanded={techOpen}
+                          onClick={() => setExpandedErrorTech((previous) => ({ ...previous, [msg.id]: !previous[msg.id] }))}
                         >
-                          {combinedText}
-                        </pre>
+                          {techOpen ? 'Hide technical details' : 'Show technical details'}
+                        </button>
+                        {techOpen && (
+                          <pre
+                            data-testid="raw-tool-json-details"
+                            style={{
+                              margin: 0,
+                              padding: '6px 8px',
+                              borderRadius: 8,
+                              background: 'rgba(0,0,0,0.08)',
+                              fontSize: 11,
+                              fontFamily: 'var(--md-font-mono)',
+                              overflowX: 'auto',
+                              maxHeight: 160,
+                              whiteSpace: 'pre-wrap'
+                            }}
+                          >
+                            {combinedText}
+                          </pre>
+                        )}
                       </div>
                     );
                   }
