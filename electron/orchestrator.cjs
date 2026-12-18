@@ -16,6 +16,17 @@ function belongsToProject(record, projectDir) {
   return recDir.startsWith(wtPrefix);
 }
 
+function classifyReviewResult(reviewResult, verificationPassed = true) {
+  const text = String(reviewResult?.fullOutput || '').trim();
+  if (!verificationPassed) return { verdict: 'NEEDS_ATTENTION', passed: false, explicitFix: false, summary: 'The verification checks still report issues.' };
+  if (reviewResult?.status !== 'done' || !text || /\(No text output\)/i.test(text)) {
+    return { verdict: 'NEEDS_ATTENTION', passed: false, explicitFix: false, summary: String(reviewResult?.error || text || 'The reviewer did not return a usable report.').slice(0, 1000) };
+  }
+  if (/VERDICT:\s*FIX_REQUIRED\b/i.test(text)) return { verdict: 'FIX_REQUIRED', passed: false, explicitFix: true, summary: 'The independent reviewer found changes that need repair.' };
+  if (/VERDICT:\s*PASS\b/i.test(text)) return { verdict: 'PASS', passed: true, explicitFix: false, summary: 'The independent reviewer found no blocking issues.' };
+  return { verdict: 'NEEDS_ATTENTION', passed: false, explicitFix: false, summary: 'The reviewer did not return a clear PASS or FIX_REQUIRED result.' };
+}
+
 const DESTRUCTIVE_PATTERN =
   /\b(rm\s+-rf|remove-item.*-recurse|rmdir\s+\/s|del\s+\/s|format\s+|git\s+push\s+--force|git\s+reset\s+--hard|drop\s+table|truncate\s+table)\b/i;
 
@@ -206,10 +217,64 @@ class GravityOrchestrator {
     this.store = store;
     this.onEvent = typeof onEvent === 'function' ? onEvent : () => {};
     this.sideAgents = this.store.loadSideAgents();
+    this.runHistory = typeof this.store.loadOrchestrationRuns === 'function'
+      ? this.store.loadOrchestrationRuns()
+      : [];
+    const now = Date.now();
+    let recoveredSideAgents = false;
+    this.sideAgents = this.sideAgents.map((agent) => {
+      if (!agent || agent.status !== 'running') return agent;
+      recoveredSideAgents = true;
+      return {
+        ...agent,
+        status: 'interrupted',
+        summary: 'Gravity Studio closed before this agent finished. Review its completed activity before continuing.',
+        activities: (agent.activities || []).map((activity) =>
+          activity.status === 'running' ? { ...activity, status: 'interrupted', updatedAt: now, completedAt: now } : activity
+        ),
+        completedAt: now
+      };
+    });
+    if (recoveredSideAgents) this.store.saveSideAgents(this.sideAgents);
+    let recoveredRuns = false;
+    this.runHistory = this.runHistory.map((run) => {
+      if (!run || !run.runId || run.completedAt || ['done', 'done_with_issues', 'error', 'cancelled', 'interrupted'].includes(run.stage)) {
+        return run;
+      }
+      recoveredRuns = true;
+      return {
+        ...run,
+        stage: 'interrupted',
+        focusText: 'Gravity Studio closed before this task finished. Completed changes are preserved; review them before continuing.',
+        steps: (run.steps || []).map((step) =>
+          step.status === 'in_progress' ? { ...step, status: 'interrupted' } : step
+        ),
+        completedAt: now
+      };
+    });
+    if (recoveredRuns && typeof this.store.saveOrchestrationRuns === 'function') {
+      this.store.saveOrchestrationRuns(this.runHistory);
+    }
     this.activeRuns = new Map();
     this.approvalWaiters = new Map();
     this.runningSideAgents = new Map();
     this.activePermissionPolicy = 'auto';
+  }
+
+  persistRunStatus(status) {
+    if (!status?.runId) return status;
+    if (typeof this.store.upsertOrchestrationRun === 'function') {
+      this.store.upsertOrchestrationRun(status);
+    }
+    const index = this.runHistory.findIndex((run) => run.runId === status.runId);
+    if (index < 0) this.runHistory.unshift(status);
+    else this.runHistory[index] = { ...this.runHistory[index], ...status };
+    this.runHistory = this.runHistory.slice(0, 100);
+    return status;
+  }
+
+  listOrchestrationRuns(projectDir) {
+    return this.runHistory.filter((run) => !projectDir || belongsToProject(run, projectDir));
   }
 
   emit(payload) {
@@ -249,7 +314,7 @@ class GravityOrchestrator {
           : prevTurns;
       this.upsertSideAgent({
         id: sideAgentId,
-        status: 'error',
+        status: 'cancelled',
         summary: 'Stopped by user',
         ...(stoppedTurns.length > 0 ? { turns: stoppedTurns } : {}),
         completedAt: Date.now()
@@ -324,7 +389,7 @@ class GravityOrchestrator {
           if (existing && existing.status === 'running') {
             this.upsertSideAgent({
               id: saId,
-              status: 'error',
+              status: 'cancelled',
               summary: 'Stopped by user',
               completedAt: Date.now()
             });
@@ -332,14 +397,14 @@ class GravityOrchestrator {
         }
       }
       const nextSteps = Array.isArray(run.steps)
-        ? run.steps.map((s) => (s.status === 'in_progress' ? { ...s, status: 'error' } : s))
+        ? run.steps.map((s) => (s.status === 'in_progress' ? { ...s, status: 'cancelled' } : s))
         : [];
       run.steps = nextSteps;
-      this.emit({
-        type: 'orchestration-status',
-        status: {
+      const status = this.persistRunStatus({
           runId,
           sessionID: run.sessionID,
+          projectDir: run.projectDir,
+          userPrompt: run.userPrompt,
           mode: run.mode,
           effort: run.effort,
           permissionPreset: run.permissionPreset,
@@ -348,10 +413,13 @@ class GravityOrchestrator {
           steps: nextSteps,
           activeSkills: run.activeSkillChips,
           autoRoutedAgent: run.autoRoutedAgent,
+          reviewVerdict: run.reviewVerdict,
+          reviewSummary: run.reviewSummary,
+          verificationSummary: run.verificationSummary,
           startedAt: run.startedAt,
           completedAt: Date.now()
-        }
       });
+      this.emit({ type: 'orchestration-status', status });
       return true;
     }
     return false;
@@ -380,11 +448,12 @@ class GravityOrchestrator {
         role,
         agentName,
         model,
-        status: 'error',
+        status: 'cancelled',
         prompt: displayPrompt || prompt,
         summary: 'Stopped by user',
         fullOutput: '',
         createdAt: Date.now(),
+        startedAt: Date.now(),
         completedAt: Date.now()
       };
     }
@@ -410,6 +479,9 @@ class GravityOrchestrator {
       fullOutput: '',
       turns: initialTurns,
       createdAt: Date.now(),
+      startedAt: Date.now(),
+      activities: [],
+      lastActivityAt: Date.now(),
       completedAt: null
     });
 
@@ -429,7 +501,7 @@ class GravityOrchestrator {
         return this.upsertSideAgent({
           id,
           sessionID: childSession.id,
-          status: 'error',
+          status: 'cancelled',
           summary: 'Stopped by user',
           turns: [...initialTurns, { role: 'assistant', text: 'Stopped by user.', createdAt: Date.now() }],
           completedAt: Date.now()
@@ -444,22 +516,72 @@ class GravityOrchestrator {
         timeoutMs,
         isChildSession: true,
         emitSessionUpdates: false,
-        isCancelled: () => Boolean(runState?.cancelled || saCtrl.cancelled)
+        isCancelled: () => Boolean(runState?.cancelled || saCtrl.cancelled),
+        onActivity: (activity) => {
+          const current = this.sideAgents.find((item) => item.id === id);
+          const previous = Array.isArray(current?.activities) ? current.activities : [];
+          const existingIndex = previous.findIndex((item) => item.id === activity.id);
+          const activities = [...previous];
+          if (existingIndex < 0) activities.push(activity);
+          else activities[existingIndex] = { ...activities[existingIndex], ...activity };
+          this.upsertSideAgent({
+            id,
+            activities: activities.slice(-40),
+            lastActivityAt: activity.updatedAt || Date.now()
+          });
+        },
+        onProgress: (progress) => {
+          this.upsertSideAgent({
+            id,
+            progress: {
+              model: String(progress.model || model),
+              elapsedMs: Number(progress.elapsedMs || 0),
+              sinceLastProgressMs: Number(progress.sinceLastProgressMs || 0),
+              hasOutput: Boolean(progress.hasOutput),
+              activeToolCount: Number(progress.activeToolCount || 0),
+              maxWaitMs: Number(progress.maxWaitMs || 0),
+              idleWaitMs: Number(progress.idleWaitMs || 0)
+            },
+            lastActivityAt: Date.now()
+          });
+        },
+        onModelChange: ({ model: activeModel, previousModel }) => {
+          const updates = { id, model: activeModel, lastActivityAt: Date.now() };
+          if (previousModel && previousModel !== activeModel) {
+            const current = this.sideAgents.find((item) => item.id === id);
+            const activities = Array.isArray(current?.activities) ? current.activities : [];
+            const switchActivity = {
+              id: `model-switch-${Date.now()}`,
+              title: `Switched to ${activeModel.split('/').pop()} after the previous model could not finish`,
+              status: 'done',
+              technicalDetails: `${previousModel} -> ${activeModel}`,
+              startedAt: Date.now(),
+              updatedAt: Date.now(),
+              completedAt: Date.now()
+            };
+            updates.activities = [...activities, switchActivity].slice(-40);
+          }
+          this.upsertSideAgent(updates);
+        }
       });
 
       if (runState?.cancelled || saCtrl.cancelled || res.aborted) {
         return this.upsertSideAgent({
           id,
           sessionID: childSession.id,
-          status: 'error',
+          status: 'cancelled',
           summary: 'Stopped by user',
           turns: [...initialTurns, { role: 'assistant', text: 'Stopped by user.', createdAt: Date.now() }],
           completedAt: Date.now()
         });
       }
 
-      const fullOutput = extractAssistantText(res.assistant) || '(No text output)';
-      const summary = fullOutput.replace(/\s+/g, ' ').slice(0, 180);
+      const responseText = extractAssistantText(res.assistant).trim();
+      const failureReason = !res.ok
+        ? String(res.error?.message || res.error || 'The agent did not return a usable result.')
+        : '';
+      const fullOutput = responseText || (failureReason ? `I could not finish this agent task. ${failureReason}` : '(No text output)');
+      const summary = fullOutput.replace(/\s+/g, ' ').slice(0, 220);
       const usedModel = res.model ? `${res.model.providerID}/${res.model.id}` : model;
 
       return this.upsertSideAgent({
@@ -468,6 +590,7 @@ class GravityOrchestrator {
         model: usedModel,
         status: res.ok ? 'done' : 'error',
         summary,
+        ...(failureReason ? { error: failureReason } : { error: undefined }),
         fullOutput,
         turns: [...initialTurns, { role: 'assistant', text: fullOutput, createdAt: Date.now() }],
         completedAt: Date.now()
@@ -477,8 +600,9 @@ class GravityOrchestrator {
       const errText = stopped ? 'Stopped by user' : `Error: ${err.message}`;
       return this.upsertSideAgent({
         id,
-        status: 'error',
+        status: stopped ? 'cancelled' : 'error',
         summary: stopped ? 'Stopped by user' : err.message,
+        ...(!stopped ? { error: err.message } : { error: undefined }),
         fullOutput: errText,
         turns: [...initialTurns, { role: 'assistant', text: errText, createdAt: Date.now() }],
         completedAt: Date.now()
@@ -687,6 +811,8 @@ class GravityOrchestrator {
     const runState = {
       runId,
       sessionID,
+      projectDir,
+      userPrompt,
       startedAt,
       cancelled: false,
       childSessionIDs: new Set(),
@@ -696,19 +822,22 @@ class GravityOrchestrator {
       effort,
       permissionPreset,
       activeSkillChips,
-      autoRoutedAgent
+      autoRoutedAgent,
+      reviewVerdict: null,
+      reviewSummary: '',
+      verificationSummary: null
     };
     this.activeRuns.set(runId, runState);
     this.activePermissionPolicy = permissionPreset;
 
     const emitStatus = (stage, focusText, steps) => {
       runState.steps = Array.isArray(steps) ? steps : [];
-      const isTerminal = stage === 'done' || stage === 'error' || stage === 'cancelled';
-      this.emit({
-        type: 'orchestration-status',
-        status: {
+      const isTerminal = ['done', 'done_with_issues', 'error', 'cancelled', 'interrupted'].includes(stage);
+      const status = this.persistRunStatus({
           runId,
           sessionID,
+          projectDir,
+          userPrompt,
           mode,
           effort,
           permissionPreset,
@@ -717,10 +846,13 @@ class GravityOrchestrator {
           steps: runState.steps,
           activeSkills: activeSkillChips,
           autoRoutedAgent,
+          reviewVerdict: runState.reviewVerdict,
+          reviewSummary: runState.reviewSummary,
+          verificationSummary: runState.verificationSummary,
           startedAt,
           ...(isTerminal ? { completedAt: Date.now() } : {})
-        }
       });
+      this.emit({ type: 'orchestration-status', status });
     };
 
     const explicitReadOnly = isExplicitReadOnlyPrompt(userPrompt);
@@ -728,6 +860,8 @@ class GravityOrchestrator {
       hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
       isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
     });
+
+    emitStatus('starting', 'Getting your request ready...', []);
 
     try {
       // HARD-GATED /grill MODE: Strictly read-only alignment questions, no edits!
@@ -764,12 +898,12 @@ class GravityOrchestrator {
           }
         });
         if (res.aborted || runState.cancelled) {
-          steps[0].status = 'error';
+          steps[0].status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
           return { ok: false, cancelled: true, runId, messages: res.messages };
         }
         steps[0].status = res.ok ? 'done' : 'error';
-        emitStatus('done', 'Waiting for your answers before coding', steps);
+        emitStatus(res.ok ? 'done' : 'error', res.ok ? 'Waiting for your answers before coding' : (res.error || 'The model could not complete the interview'), steps);
         this.store.recordTelemetry({
           totalRuns: 1,
           successfulRuns: res.ok ? 1 : 0,
@@ -816,7 +950,7 @@ class GravityOrchestrator {
         });
 
         if (ansRes.aborted || runState.cancelled) {
-          steps[0].status = 'error';
+          steps[0].status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
           return { ok: false, cancelled: true, runId, messages: ansRes.messages };
         }
@@ -898,7 +1032,7 @@ class GravityOrchestrator {
         });
 
         if (res.aborted || runState.cancelled) {
-          steps[0].status = 'error';
+          steps[0].status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
           return { ok: false, cancelled: true, runId, messages: res.messages };
         }
@@ -930,7 +1064,7 @@ class GravityOrchestrator {
             }
           });
           if (enforceRes.aborted || runState.cancelled) {
-            steps[0].status = 'error';
+            steps[0].status = 'cancelled';
             emitStatus('cancelled', 'Stopped by user', steps);
             return { ok: false, cancelled: true, runId, messages: enforceRes.messages };
           }
@@ -948,18 +1082,30 @@ class GravityOrchestrator {
         emitStatus('verifying', 'Running Auto-Check (build & tests)...', steps);
 
         const verification = await verifier.runVerificationGate(projectDir, effort);
+        runState.verificationSummary = {
+          ok: Boolean(verification.ok),
+          summary: String(verification.summary || ''),
+          checks: (verification.checks || []).map((check) => ({
+            name: String(check.name || check.command || 'Check'),
+            ok: Boolean(check.ok),
+            summary: check.ok ? 'Passed' : String(check.output || check.summary || 'Needs attention').slice(0, 240)
+          })),
+          changedFiles: verification.gitDiff?.changedFiles || [],
+          timestamp: verification.timestamp || Date.now()
+        };
         this.emit({ type: 'verification-result', sessionID, verification });
         steps[1].status = verification.ok ? 'done' : 'error';
 
+        const fastSuccess = Boolean(res.ok && verification.ok);
         emitStatus(
-          'done',
-          verification.ok ? 'Done & checks passed' : 'Finished with build warnings',
+          fastSuccess ? 'done' : 'done_with_issues',
+          fastSuccess ? 'Done & checks passed' : 'Finished with build warnings',
           steps
         );
         this.store.recordTelemetry({
           totalRuns: 1,
-          successfulRuns: res.ok && verification.ok ? 1 : 0,
-          failedRuns: res.ok && verification.ok ? 0 : 1,
+          successfulRuns: fastSuccess ? 1 : 0,
+          failedRuns: fastSuccess ? 0 : 1,
           verificationPasses: verification.ok ? 1 : 0,
           verificationFailures: verification.ok ? 0 : 1,
           failovers: res.failedOverFrom ? 1 : 0
@@ -1213,7 +1359,7 @@ class GravityOrchestrator {
       });
 
       if (buildRes.aborted || runState.cancelled) {
-        steps[buildIdx].status = 'error';
+        steps[buildIdx].status = 'cancelled';
         emitStatus('cancelled', 'Stopped by user', steps);
         return { ok: false, cancelled: true, runId, messages: buildRes.messages };
       }
@@ -1246,7 +1392,7 @@ class GravityOrchestrator {
           }
         });
         if (retryRes.aborted || runState.cancelled) {
-          steps[buildIdx].status = 'error';
+          steps[buildIdx].status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
           return { ok: false, cancelled: true, runId, messages: retryRes.messages };
         }
@@ -1285,6 +1431,17 @@ class GravityOrchestrator {
         emitStatus('verifying', 'Running Auto-Check (build & tests)...', steps);
 
         verification = await verifier.runVerificationGate(projectDir, effort);
+        runState.verificationSummary = {
+          ok: Boolean(verification.ok),
+          summary: String(verification.summary || ''),
+          checks: (verification.checks || []).map((check) => ({
+            name: String(check.name || check.command || 'Check'),
+            ok: Boolean(check.ok),
+            summary: check.ok ? 'Passed' : String(check.output || check.summary || 'Needs attention').slice(0, 240)
+          })),
+          changedFiles: verification.gitDiff?.changedFiles || [],
+          timestamp: verification.timestamp || Date.now()
+        };
         this.emit({ type: 'verification-result', sessionID, verification });
         steps[verifyIdx].status = verification.ok ? 'done' : 'error';
 
@@ -1336,17 +1493,31 @@ class GravityOrchestrator {
         });
 
         reviewText = reviewResult.fullOutput || '';
-        const explicitFix = /VERDICT:\s*FIX_REQUIRED/i.test(reviewText);
         const failedGate = !verification.ok;
-        steps[reviewIdx].status = !failedGate && !explicitFix ? 'done' : 'error';
+        const reviewAssessment = classifyReviewResult(reviewResult, verification.ok);
+        const explicitFix = reviewAssessment.explicitFix;
+        const explicitPass = reviewAssessment.verdict === 'PASS';
+        const reviewerFailed = reviewAssessment.verdict === 'NEEDS_ATTENTION';
+        steps[reviewIdx].status = !failedGate && explicitPass ? 'done' : 'error';
 
-        if (!failedGate && !explicitFix) {
+        if (!failedGate && explicitPass) {
           verdict = autoFixCount > 0 ? 'FIX_REQUIRED -> FIXED & VERIFIED' : 'PASS';
+          runState.reviewVerdict = verdict;
+          runState.reviewSummary = reviewAssessment.summary;
+          break;
+        }
+
+        if (!failedGate && (reviewerFailed || (!explicitFix && !explicitPass))) {
+          verdict = 'NEEDS_ATTENTION';
+          runState.reviewVerdict = verdict;
+          runState.reviewSummary = reviewAssessment.summary;
           break;
         }
 
         if (round === maxRepairRounds) {
           verdict = 'NEEDS_ATTENTION';
+          runState.reviewVerdict = verdict;
+          runState.reviewSummary = reviewAssessment.summary || 'The reviewer or verification gate still needs attention.';
           break;
         }
 
@@ -1383,7 +1554,7 @@ class GravityOrchestrator {
           }
         });
         if (fixRes?.aborted || runState.cancelled) {
-          fixStep.status = 'error';
+          fixStep.status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
           return { ok: false, cancelled: true, runId, messages: fixRes?.messages || currentMessages };
         }
@@ -1406,7 +1577,8 @@ class GravityOrchestrator {
         this.emit({ type: 'artifact-created', projectDir, artifact: summaryArtifact });
       }
 
-      const overallSuccess = Boolean(buildRes.ok && (verification ? verification.ok : true));
+      const reviewerPassed = verdict === 'PASS' || verdict === 'FIX_REQUIRED -> FIXED & VERIFIED';
+      const overallSuccess = Boolean(buildRes.ok && verification?.ok && reviewerPassed);
       this.store.recordTelemetry({
         totalRuns: 1,
         successfulRuns: overallSuccess ? 1 : 0,
@@ -1418,10 +1590,12 @@ class GravityOrchestrator {
       });
 
       emitStatus(
-        'done',
+        overallSuccess ? 'done' : 'done_with_issues',
         overallSuccess
           ? `Verified & complete (${verdict})`
-          : 'Finished with remaining verification issues',
+          : verdict === 'NEEDS_ATTENTION'
+            ? `Finished, but the independent review needs attention (${verdict})`
+            : 'Finished with remaining verification issues',
         steps
       );
 
@@ -1458,6 +1632,7 @@ module.exports = {
   selectAutoAgent,
   classifyUserIntent,
   looksLikeManualDelegation,
+  classifyReviewResult,
   ANTIGRAVITY_STYLE_GUIDE,
   AUTONOMOUS_EXECUTION_MANDATE
 };

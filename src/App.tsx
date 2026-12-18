@@ -65,6 +65,7 @@ declare global {
       verifyDedupeAndQueue?: () => { ok: boolean };
       verifyHoverAndErrorCollapse?: () => { ok: boolean };
       verifyAntigravityWorkbench?: () => { ok: boolean };
+      verifyRunActivityAndStatus?: (recoveryRunId: string, reviewRunId: string) => Promise<{ ready: boolean; recoveredRunStage?: string; childAgentStatus?: string }>;
     };
   }
 }
@@ -547,13 +548,14 @@ export default function App() {
 
   const refreshEngineData = useCallback(async (projectDir?: string) => {
     try {
-      const [st, modRes, sk, sa, arts, vaultState] = await Promise.all([
+      const [st, modRes, sk, sa, arts, vaultState, savedRuns] = await Promise.all([
         window.gravityAPI.getStatus(),
         window.gravityAPI.listModels(projectDir),
         window.gravityAPI.listSkills(projectDir),
         window.gravityAPI.listSideAgents(projectDir),
         projectDir ? window.gravityAPI.listArtifacts(projectDir) : Promise.resolve([]),
-        window.gravityAPI.listGeminiKeys ? window.gravityAPI.listGeminiKeys().catch(() => null) : Promise.resolve(null)
+        window.gravityAPI.listGeminiKeys ? window.gravityAPI.listGeminiKeys().catch(() => null) : Promise.resolve(null),
+        window.gravityAPI.listOrchestrationRuns ? window.gravityAPI.listOrchestrationRuns(projectDir).catch(() => []) : Promise.resolve([])
       ]);
       setStatus(st);
       if (vaultState) setGeminiVault(vaultState);
@@ -568,6 +570,17 @@ export default function App() {
       }
       if (Array.isArray(sk)) setSkills(sk);
       if (Array.isArray(sa)) setSideAgents(sa);
+      if (Array.isArray(savedRuns)) {
+        setOrchestrationBySession((prev) => {
+          const next = { ...prev };
+          for (const run of savedRuns) {
+            if (run?.sessionID && (!next[run.sessionID] || Number(run.startedAt || 0) >= Number(next[run.sessionID].startedAt || 0))) {
+              next[run.sessionID] = run;
+            }
+          }
+          return next;
+        });
+      }
       if (Array.isArray(arts)) setArtifacts(arts);
       if (projectDir) {
         refreshWorkspaceFiles(projectDir);
@@ -726,7 +739,6 @@ export default function App() {
           });
         } else if (evt.type === 'plan-approval-needed') {
           setPlanApproval(evt.approval || null);
-          setRightTab('plan');
         } else if (evt.type === 'artifact-created' && evt.artifact) {
           setArtifacts((prev) => [evt.artifact, ...prev.filter((a) => a.id !== evt.artifact.id)]);
         } else if (evt.type === 'ollama-pull-progress' && evt.tag) {
@@ -1093,6 +1105,48 @@ export default function App() {
         setBusySessions({});
         setQueuedMessages([]);
         return { ok: true };
+      },
+      verifyRunActivityAndStatus: async (recoveryRunId, reviewRunId) => {
+        const projectDir = activeProjectRef.current?.path;
+        const [runs, agents] = await Promise.all([
+          window.gravityAPI.listOrchestrationRuns(projectDir || undefined),
+          window.gravityAPI.listSideAgents(projectDir || undefined)
+        ]);
+        const savedRuns = Array.isArray(runs) ? runs as OrchestrationStatus[] : [];
+        const savedAgents = Array.isArray(agents) ? agents as SideAgentRecord[] : [];
+        const recoveredRun = savedRuns.find((run) => run.runId === recoveryRunId);
+        const reviewRun = savedRuns.find((run) => run.runId === reviewRunId);
+        if (!recoveredRun || !reviewRun) return { ready: false };
+        const sid = reviewRun.sessionID;
+        const now = Date.now();
+        const prompt = reviewRun.userPrompt || 'Review this saved task.';
+        skipSessionLoadRef.current = sid;
+        setActiveNav('chats');
+        setActiveSessionId(sid);
+        const sample: SessionMessage[] = [{
+          id: `activity-audit-user-${now}`,
+          type: 'user',
+          text: prompt,
+          metadata: { displayPrompt: prompt }
+        }];
+        lastMsgSigRef.current = msgSignature(sample);
+        setMessages(sample);
+        setBusySessions({});
+        setVerification(null);
+        setGitDiffSummary({ files: [], totalAdd: 0, totalDel: 0 });
+        setQueuedMessages([]);
+        setOrchestrationBySession((prev) => ({
+          ...prev,
+          [recoveredRun.sessionID]: recoveredRun,
+          [sid]: reviewRun
+        }));
+        setSideAgents(savedAgents);
+        const childAgent = savedAgents.find((agent) => agent.parentSessionID === sid);
+        return {
+          ready: recoveredRun.stage === 'interrupted' && recoveredRun.steps.some((step) => step.status === 'interrupted') && reviewRun.stage === 'done_with_issues' && reviewRun.reviewVerdict === 'NEEDS_ATTENTION' && childAgent?.status === 'interrupted',
+          recoveredRunStage: recoveredRun.stage,
+          childAgentStatus: childAgent?.status
+        };
       }
     };
   }, [mergeWithOptimistic]);
@@ -1689,12 +1743,12 @@ export default function App() {
         return {
           ...prev,
           [sid]: {
-            ...cur,
+              ...cur,
             stage: 'cancelled',
             focusText: 'Stopped by user',
             completedAt: Date.now(),
-            steps: (cur.steps || []).map((s) =>
-              s.status === 'in_progress' ? { ...s, status: 'error' } : s
+              steps: (cur.steps || []).map((s) =>
+              s.status === 'in_progress' ? { ...s, status: 'cancelled' } : s
             )
           }
         };
@@ -2585,6 +2639,7 @@ export default function App() {
                 updateSettings({ voiceReadAloud: !(studioState?.settings.voiceReadAloud ?? false) })
               }
               sideAgents={sideAgents}
+              activeSessionId={activeSessionId || undefined}
               enterToSend={studioState?.settings.enterToSend ?? true}
               onForkFromMessage={(prompt) => {
                 handleNewChat().then(() => setDraftText(prompt));

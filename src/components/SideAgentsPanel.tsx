@@ -48,7 +48,7 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
   );
   const [taskText, setTaskText] = useState('');
   const [useWorktree, setUseWorktree] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'done' | 'error'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'done' | 'error' | 'cancelled' | 'interrupted'>('all');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [followups, setFollowups] = useState<Record<string, string>>({});
   const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
@@ -293,7 +293,7 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
       {/* Filter & Clear Controls */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', gap: 4 }}>
-          {(['all', 'running', 'done', 'error'] as const).map((st) => (
+          {(['all', 'running', 'done', 'error', 'cancelled', 'interrupted'] as const).map((st) => (
             <button
               key={st}
               className={`m3-chip ${statusFilter === st ? 'active' : ''}`}
@@ -368,7 +368,10 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
             const followText = followups[sa.id] || '';
             const secs =
               sa.completedAt && sa.createdAt
-                ? `${((sa.completedAt - sa.createdAt) / 1000).toFixed(1)}s`
+                ? (() => {
+                    const total = Math.max(1, Math.round((sa.completedAt! - sa.createdAt) / 1000));
+                    return total >= 3600 ? `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m` : total >= 60 ? `${Math.floor(total / 60)}m ${total % 60}s` : `${total}s`;
+                  })()
                 : null;
             return (
               <div key={sa.id} className="m3-card" style={{ padding: 12 }}>
@@ -386,10 +389,17 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                       <Loader2 size={14} className="pulse-dot" color="var(--md-sys-color-primary)" />
                     ) : sa.status === 'error' ? (
                       <XCircle size={14} color="var(--md-sys-color-error)" />
+                    ) : sa.status === 'cancelled' ? (
+                      <Square size={12} color="var(--md-sys-color-on-surface-variant)" />
+                    ) : sa.status === 'interrupted' ? (
+                      <Square size={12} color="var(--md-sys-color-error)" />
                     ) : (
                       <CheckCircle2 size={14} color="var(--md-sys-color-tertiary)" />
                     )}
                     <span style={{ fontWeight: 600, fontSize: 13 }}>{sa.agentName}</span>
+                    <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      {sa.status === 'running' ? 'Working' : sa.status === 'done' ? 'Finished' : sa.status === 'cancelled' ? 'Stopped' : sa.status === 'interrupted' ? 'Interrupted when app closed' : 'Needs attention'}
+                    </span>
                     {secs && (
                       <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
                         · {secs}
@@ -420,6 +430,17 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                 >
                   {sa.prompt}
                 </div>
+                {sa.status === 'running' && (
+                  <div style={{ fontSize: 11, color: 'var(--md-sys-color-primary)', marginBottom: 8 }}>
+                    {sa.activities?.[sa.activities.length - 1]?.title || sa.summary || 'Starting the task'}
+                    {sa.progress?.elapsedMs ? ` · working for ${Math.floor(sa.progress.elapsedMs / 60000)}m ${Math.floor((sa.progress.elapsedMs % 60000) / 1000)}s` : ''}
+                  </div>
+                )}
+                {sa.error && (
+                  <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-error)', marginBottom: 8 }}>
+                    Could not finish: {sa.error}
+                  </div>
+                )}
 
                 {sa.worktreePath && (
                   <div
@@ -487,6 +508,23 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
 
                 {isOpen && (
                   <div style={{ marginTop: 10 }}>
+                    {sa.activities?.length ? (
+                      <div style={{ marginBottom: 8, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <div style={{ fontSize: 11, fontWeight: 650 }}>What this agent did</div>
+                        {sa.activities.slice(-8).map((activity) => (
+                          <details key={activity.id} style={{ fontSize: 11.5 }}>
+                            <summary style={{ cursor: 'pointer' }}>
+                              {activity.status === 'error' ? 'Needs attention' : activity.status === 'running' ? 'In progress' : activity.status === 'interrupted' ? 'Interrupted when app closed' : 'Completed'}: {activity.title}
+                            </summary>
+                            <div style={{ margin: '5px 0 0 14px', color: 'var(--md-sys-color-on-surface-variant)' }}>
+                              {activity.target && <div>File or page: {activity.target}</div>}
+                              {activity.result && <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 140, overflow: 'auto' }}>{activity.result}</pre>}
+                              {activity.technicalDetails && <details><summary style={{ cursor: 'pointer' }}>Technical details</summary><pre style={{ whiteSpace: 'pre-wrap', maxHeight: 140, overflow: 'auto' }}>{activity.technicalDetails}</pre></details>}
+                            </div>
+                          </details>
+                        ))}
+                      </div>
+                    ) : null}
                     <div
                       className="md-prose"
                       style={{

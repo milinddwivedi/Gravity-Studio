@@ -184,6 +184,15 @@ async function runVisualAudit(win) {
     const h30 = await measureLine(30);
     await snap('01-expanded-composer.png');
     const hCleared = await measureLine(0);
+    const composerControls = await win.webContents.executeJavaScript(`(() => {
+      const composer = document.querySelector('[data-testid="chat-composer"]');
+      const model = document.querySelector('[data-testid="chat-model-picker-btn"]');
+      const right = document.querySelector('[data-testid="chat-composer-right-controls"]');
+      if (!composer || !model || !right) return null;
+      const box = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; };
+      const composerBox = box(composer), modelBox = box(model), rightBox = box(right);
+      return { composer: composerBox, model: modelBox, right: rightBox, pass: modelBox.right <= rightBox.left + 1 && rightBox.right <= composerBox.right + 1 };
+    })()`);
 
     uiE2eResults.dynamicComposer = {
       h1,
@@ -192,6 +201,7 @@ async function runVisualAudit(win) {
       h10,
       h30,
       hCleared,
+      composerControls,
       pass: Boolean(
         h1 &&
           h2 &&
@@ -204,7 +214,8 @@ async function runVisualAudit(win) {
           h30.clientHeight <= 225 &&
           h30.scrollHeight > h30.clientHeight &&
           hCleared.clientHeight <= 52 &&
-          h1.clientWidth === h10.clientWidth
+          h1.clientWidth === h10.clientWidth &&
+          composerControls?.pass
       )
     };
 
@@ -814,6 +825,42 @@ async function runVisualAudit(win) {
           browserDidNotHijackCtrlL
       )
     };
+
+    const auditRecoveryRunId = process.argv.find((arg) => arg.startsWith('--audit-recovery-run='))?.slice('--audit-recovery-run='.length) || '';
+    const auditReviewRunId = process.argv.find((arg) => arg.startsWith('--audit-review-run='))?.slice('--audit-review-run='.length) || '';
+    const auditReady = await win.webContents.executeJavaScript(
+      `window.__gravityAudit && window.__gravityAudit.verifyRunActivityAndStatus && window.__gravityAudit.verifyRunActivityAndStatus(${JSON.stringify(auditRecoveryRunId)}, ${JSON.stringify(auditReviewRunId)})`
+    );
+    await settle(450);
+    const inspectRunActivity = () => win.webContents.executeJavaScript(`(() => {
+      const run = document.querySelector('[data-testid="run-summary-card"]');
+      const agent = document.querySelector('[aria-label="Agent activity"]');
+      const runText = run?.innerText || '';
+      const agentText = agent?.innerText || '';
+      return {
+        runCardVisible: Boolean(run && run.getBoundingClientRect().height > 0),
+        reviewerWarningVisible: runText.toLowerCase().includes('needs attention') && runText.toLowerCase().includes('reviewer:'),
+        agentProgressVisible: agentText.includes('Research helper') && agentText.includes('Reading src/App.tsx'),
+        agentInterruptionVisible: agentText.includes('Interrupted when app closed'),
+        pass: Boolean(run && runText.toLowerCase().includes('needs attention') && runText.toLowerCase().includes('reviewer:') && agentText.includes('Research helper') && agentText.includes('Reading src/App.tsx') && agentText.includes('Interrupted when app closed'))
+      };
+    })()`);
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue')`);
+    await settle(250);
+    const lightRunActivity = await inspectRunActivity();
+    await snap('16-run-progress-review-card-light.png');
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald')`);
+    await settle(250);
+    const darkRunActivity = await inspectRunActivity();
+    await snap('17-run-progress-review-card-dark.png');
+    uiE2eResults.agentActivityRecovery = {
+      auditReady: Boolean(auditReady?.ready),
+      recoveredRunStage: auditReady?.recoveredRunStage || null,
+      childAgentStatus: auditReady?.childAgentStatus || null,
+      light: lightRunActivity,
+      dark: darkRunActivity,
+      pass: Boolean(auditReady?.ready && lightRunActivity.pass && darkRunActivity.pass)
+    };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;
@@ -855,6 +902,9 @@ function registerIpc() {
     orchestrator.resolvePlanApproval(runId, { approved, feedback })
   );
   ipcMain.handle('orchestrator:cancel', async (_e, runId) => orchestrator.cancelRun(runId));
+  ipcMain.handle('orchestrator:list-runs', async (_e, projectDir) =>
+    orchestrator.listOrchestrationRuns(projectDir)
+  );
   ipcMain.handle('side-agents:list', async (_e, projectDir) =>
     orchestrator.listSideAgents(projectDir)
   );

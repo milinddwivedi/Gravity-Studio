@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   runOrchestratedTask: (payload) => ipcRenderer.invoke('orchestrator:run', payload),
   approvePlan: (payload) => ipcRenderer.invoke('orchestrator:approve-plan', payload),
   cancelOrchestration: (runId) => ipcRenderer.invoke('orchestrator:cancel', runId),
+  listOrchestrationRuns: (projectDir) => ipcRenderer.invoke('orchestrator:list-runs', projectDir),
   listSideAgents: (projectDir) => ipcRenderer.invoke('side-agents:list', projectDir),
   clearSideAgents: (projectDir) => ipcRenderer.invoke('side-agents:clear', projectDir),
   spawnSideAgent: (payload) => ipcRenderer.invoke('side-agents:spawn', payload),

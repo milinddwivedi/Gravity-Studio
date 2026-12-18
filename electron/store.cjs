@@ -7,6 +7,7 @@ const WORKSPACE_ROOT = path.resolve(APP_ROOT, '..');
 const DATA_DIR = path.join(APP_ROOT, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'studio-state.json');
 const SIDE_AGENTS_FILE = path.join(DATA_DIR, 'side-agents.json');
+const ORCHESTRATION_RUNS_FILE = path.join(DATA_DIR, 'orchestration-runs.json');
 const PARITY_FILE = path.join(DATA_DIR, 'parity-matrix.json');
 const TELEMETRY_FILE = path.join(DATA_DIR, 'telemetry.json');
 const TEST_RESULTS_FILE = path.join(DATA_DIR, 'test-results.json');
@@ -459,6 +460,26 @@ class StudioStore {
   saveSideAgents(list) {
     const clean = Array.isArray(list) ? list.slice(0, 60) : [];
     return this.saveJsonSafe(SIDE_AGENTS_FILE, clean);
+  }
+
+  loadOrchestrationRuns() {
+    const list = this.loadJsonSafe(ORCHESTRATION_RUNS_FILE, []);
+    return Array.isArray(list) ? list : [];
+  }
+
+  saveOrchestrationRuns(list) {
+    const clean = Array.isArray(list) ? list.slice(0, 100) : [];
+    return this.saveJsonSafe(ORCHESTRATION_RUNS_FILE, clean);
+  }
+
+  upsertOrchestrationRun(record) {
+    if (!record?.runId) return this.loadOrchestrationRuns();
+    const list = this.loadOrchestrationRuns();
+    const index = list.findIndex((item) => item.runId === record.runId);
+    if (index < 0) list.unshift(record);
+    else list[index] = { ...list[index], ...record };
+    this.saveOrchestrationRuns(list);
+    return list[index < 0 ? 0 : index];
   }
 
   loadParityMatrix() {

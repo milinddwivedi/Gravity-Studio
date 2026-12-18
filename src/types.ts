@@ -318,13 +318,33 @@ export interface SpiralBackup {
 export interface OrchestrationStep {
   id: string;
   title: string;
-  status: 'pending' | 'in_progress' | 'done' | 'error';
+  status: 'pending' | 'in_progress' | 'done' | 'error' | 'cancelled' | 'interrupted';
   model: string;
+}
+
+export interface SideAgentActivity {
+  id: string;
+  title: string;
+  status: 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
+  target?: string;
+  technicalDetails?: string;
+  result?: string;
+  startedAt: number;
+  updatedAt: number;
+  completedAt?: number;
+}
+
+export interface OrchestrationCheckSummary {
+  name: string;
+  ok: boolean;
+  summary?: string;
 }
 
 export interface OrchestrationStatus {
   runId: string;
   sessionID: string;
+  projectDir?: string;
+  userPrompt?: string;
   mode: IntelligenceMode;
   effort?: EffortLevel;
   permissionPreset?: PermissionPreset;
@@ -333,6 +353,15 @@ export interface OrchestrationStatus {
   steps: OrchestrationStep[];
   activeSkills: Array<{ slug: string; name: string; autoMatched?: boolean }>;
   autoRoutedAgent?: { id: string; name: string; reason: string };
+  reviewVerdict?: string;
+  reviewSummary?: string;
+  verificationSummary?: {
+    ok: boolean;
+    summary: string;
+    checks: OrchestrationCheckSummary[];
+    changedFiles: string[];
+    timestamp: number;
+  };
   startedAt?: number;
   completedAt?: number;
 }
@@ -385,10 +414,15 @@ export interface SideAgentRecord {
   role: string;
   agentName: string;
   model: string;
-  status: 'running' | 'done' | 'error';
+  status: 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
   prompt: string;
   summary: string;
   fullOutput: string;
+  error?: string;
+  startedAt?: number;
+  activities?: SideAgentActivity[];
+  progress?: ModelProgress;
+  lastActivityAt?: number;
   turns?: SideAgentTurn[];
   createdAt: number;
   completedAt?: number | null;

@@ -142,6 +142,7 @@ interface ChatCanvasProps {
   onOpenTaskOutputInRightPanel?: (title: string, command?: string, output?: string, existingTaskId?: string) => void;
   onAskSideQuestion?: (selectedText: string) => void;
   sideAgents?: SideAgentRecord[];
+  activeSessionId?: string;
   backgroundTasks?: BackgroundTaskEntry[];
   gitDiffSummary?: { files: ChangedFileEntry[]; totalAdd: number; totalDel: number };
   enterToSend?: boolean;
@@ -350,6 +351,7 @@ function summarizeFriendlyErrors(errs: SessionMessage[]) {
 function explainOrchestrationFailure(status: OrchestrationStatus): string {
   const raw = String(status.focusText || '').toLowerCase();
   if (status.stage === 'cancelled') return 'You stopped this run. Any changes already made are still visible in Files.';
+  if (status.stage === 'interrupted') return 'Gravity Studio closed while this task was running. Changes already made are preserved; check them before continuing.';
   if (/timed out|timeout|stopped making progress|did not finish within/.test(raw)) {
     return 'The selected model stopped responding before it finished. Your request is still here; try again with a faster model or switch to Gemini.';
   }
@@ -359,7 +361,7 @@ function explainOrchestrationFailure(status: OrchestrationStatus): string {
   if (/permission|approval|denied/.test(raw)) {
     return 'The run needs an approval or permission before it can continue. Review the request above and approve it, or send a different instruction.';
   }
-  const failedStep = status.steps.find((step) => step.status === 'error');
+  const failedStep = status.steps.find((step) => step.status === 'error' || step.status === 'interrupted');
   return failedStep
     ? `The run stopped during “${failedStep.title}”. Open the details below to see the reason and choose a next step.`
     : 'The run stopped before it could confirm completion. Open the details below to see the reason.';
@@ -712,6 +714,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   onOpenTaskOutputInRightPanel,
   onAskSideQuestion,
   sideAgents = [],
+  activeSessionId,
   backgroundTasks = [],
   gitDiffSummary,
   enterToSend = true,
@@ -1371,7 +1374,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const stepsDoneCount = (orchestration?.steps || []).filter((s) => s.status === 'done').length;
   const stepsTotalCount = (orchestration?.steps || []).length;
   const runIsTerminal = Boolean(
-    orchestration?.completedAt && ['done', 'error', 'cancelled'].includes(orchestration.stage) && !isBusy
+    orchestration?.completedAt && ['done', 'done_with_issues', 'error', 'cancelled', 'interrupted'].includes(orchestration.stage) && !isBusy
   );
   const runVerification =
     verification &&
@@ -1381,15 +1384,25 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const runHasIssues = Boolean(
     orchestration &&
       (orchestration.stage === 'error' ||
+        orchestration.stage === 'done_with_issues' ||
+        orchestration.stage === 'interrupted' ||
         orchestration.stage === 'cancelled' ||
-        runVerification?.ok === false)
+        runVerification?.ok === false ||
+        orchestration.verificationSummary?.ok === false ||
+        orchestration.reviewVerdict === 'NEEDS_ATTENTION' ||
+        orchestration.steps.some((step) => step.status === 'error' || step.status === 'interrupted'))
+  );
+  const sessionSideAgents = sideAgents.filter((agent) =>
+    activeSessionId ? agent.parentSessionID === activeSessionId : false
   );
   const changedFileCount = Math.max(
     gitDiffSummary?.files.length || 0,
-    runVerification?.gitDiff?.changedFiles?.length || 0
+    runVerification?.gitDiff?.changedFiles?.length ||
+    orchestration?.verificationSummary?.changedFiles?.length || 0
   );
-  const successfulChecks = runVerification?.checks?.filter((check) => check.ok).length || 0;
-  const totalChecks = runVerification?.checks?.length || 0;
+  const successfulChecks = runVerification?.checks?.filter((check) => check.ok).length ??
+    orchestration?.verificationSummary?.checks?.filter((check) => check.ok).length ?? 0;
+  const totalChecks = runVerification?.checks?.length ?? orchestration?.verificationSummary?.checks?.length ?? 0;
   const runElapsedSeconds = orchestration?.startedAt && orchestration?.completedAt
     ? Math.max(1, Math.round((orchestration.completedAt - orchestration.startedAt) / 1000))
     : 0;
@@ -3183,6 +3196,55 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </div>
         )}
 
+        {sessionSideAgents.length > 0 && (
+          <section
+            aria-label="Agent activity"
+            className="m3-card"
+            style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 7 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 650 }}>
+              <Users size={13} />
+              Agent activity
+              <span style={{ color: 'var(--md-sys-color-on-surface-variant)', fontWeight: 450 }}>
+                {sessionSideAgents.some((agent) => agent.status === 'running')
+                  ? `${sessionSideAgents.filter((agent) => agent.status === 'running').length} working`
+                  : sessionSideAgents.some((agent) => agent.status === 'interrupted')
+                    ? `${sessionSideAgents.filter((agent) => agent.status === 'interrupted').length} interrupted`
+                    : `${sessionSideAgents.length} finished`}
+              </span>
+            </div>
+            {sessionSideAgents.map((agent) => {
+              const latest = agent.activities?.[agent.activities.length - 1];
+              const progress = agent.progress;
+              return (
+                <details key={agent.id} style={{ borderTop: '1px solid var(--md-sys-color-outline-variant)', paddingTop: 6 }}>
+                  <summary style={{ cursor: 'pointer', fontSize: 11.5, display: 'flex', gap: 6, alignItems: 'center' }}>
+                    {agent.status === 'running' ? <Loader2 size={12} className="pulse-dot" /> : agent.status === 'error' ? <ShieldAlert size={12} /> : agent.status === 'cancelled' || agent.status === 'interrupted' ? <Square size={11} /> : <CheckCircle2 size={12} />}
+                    <strong>{agent.agentName}</strong>
+                    <span style={{ color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      {agent.status === 'interrupted' ? `Interrupted when app closed · last activity: ${latest?.title || 'Unknown activity'}` : agent.status === 'running' ? latest?.title || 'Working on your request' : agent.status === 'done' ? 'Finished' : agent.status === 'cancelled' ? 'Stopped' : 'Needs attention'}
+                    </span>
+                    {progress?.elapsedMs ? <span style={{ marginLeft: 'auto', opacity: 0.7 }}>{Math.floor(progress.elapsedMs / 60000)}m {Math.floor((progress.elapsedMs % 60000) / 1000)}s</span> : null}
+                  </summary>
+                  <div style={{ margin: '6px 0 0 20px', display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                    <div>{agent.summary || agent.prompt}</div>
+                    {agent.error && <div style={{ color: 'var(--md-sys-color-error)' }}>What went wrong: {agent.error}</div>}
+                    {(agent.activities || []).slice(-5).map((activity) => (
+                      <details key={activity.id} style={{ paddingLeft: 6 }}>
+                        <summary style={{ cursor: 'pointer' }}>{activity.status === 'error' ? 'Could not complete' : activity.status === 'running' ? 'In progress' : activity.status === 'interrupted' ? 'Interrupted when app closed' : 'Completed'}: {activity.title}</summary>
+                        {activity.target && <div>File or page: {activity.target}</div>}
+                        {activity.result && <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 100, overflow: 'auto', margin: '4px 0' }}>{activity.result}</pre>}
+                        {activity.technicalDetails && <details><summary style={{ cursor: 'pointer' }}>Technical details</summary><pre style={{ whiteSpace: 'pre-wrap', maxHeight: 100, overflow: 'auto' }}>{activity.technicalDetails}</pre></details>}
+                      </details>
+                    ))}
+                    {agent.activities?.length ? null : <div>More detail will appear here as this agent uses project tools.</div>}
+                  </div>
+                </details>
+              );
+            })}
+          </section>
+        )}
+
         {runIsTerminal && orchestration && (
           <div
             data-testid="run-summary-card"
@@ -3206,10 +3268,12 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               <span>
                 {orchestration.stage === 'cancelled'
                   ? 'Run stopped'
+                  : orchestration.stage === 'interrupted'
+                    ? 'The app closed before this run finished'
                   : orchestration.stage === 'error'
                     ? 'I could not finish this run'
-                    : runVerification?.ok === false
-                      ? 'Changes are ready, but checks need attention'
+                    : orchestration.stage === 'done_with_issues' || runHasIssues
+                      ? 'The work finished, but it needs attention'
                       : orchestration.focusText.toLowerCase().includes('waiting for your answers')
                         ? 'I’m ready for your answers'
                         : 'Run complete'}
@@ -3229,6 +3293,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 {runVerification?.ok === false && runVerification.summary
                   ? ` Checks found an issue: ${runVerification.summary}`
                   : ''}
+                {orchestration.verificationSummary?.ok === false && orchestration.verificationSummary.summary
+                  ? ` Checks found an issue: ${orchestration.verificationSummary.summary}`
+                  : ''}
+                {orchestration.reviewSummary ? ` Reviewer: ${orchestration.reviewSummary}` : ''}
               </div>
             ) : (
               <div style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.9 }}>
@@ -3256,6 +3324,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               {!runHasIssues && changedFileCount > 0 && (
                 <button
                   className="m3-chip"
+                  data-testid="chat-model-picker-btn"
                   style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
                   onClick={() => {
                     onChangeDraft('Help me test the change you just made. Tell me what to click and what I should look for.');
@@ -3264,13 +3333,22 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   <Sparkles size={11} /> Help me test it
                 </button>
               )}
-              {runHasIssues && retryPrompt && (
+              {runHasIssues && retryPrompt && orchestration.stage !== 'interrupted' && (
                 <button
                   className="m3-chip"
                   style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
                   onClick={() => onSend(retryPrompt)}
                 >
-                  <RotateCcw size={11} /> Try again
+                  <RotateCcw size={11} /> {orchestration.stage === 'interrupted' ? 'Continue safely' : 'Try again'}
+                </button>
+              )}
+              {orchestration.stage === 'interrupted' && orchestration.userPrompt && (
+                <button
+                  className="m3-chip"
+                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                  onClick={() => onSend(`Continue this unfinished task safely. First inspect the saved run status and current project changes. Do not repeat completed work; continue from the first incomplete step and tell me what you find.\n\nOriginal request:\n${orchestration.userPrompt}`)}
+                >
+                  <RotateCcw size={11} /> Continue from saved work
                 </button>
               )}
               {runHasIssues && canRetryWithCloud && retryPrompt && (
@@ -3282,21 +3360,28 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   <Cloud size={11} /> Try Gemini
                 </button>
               )}
-              {runHasIssues && (
+              {(runHasIssues || totalChecks > 0 || Boolean(orchestration.reviewVerdict)) && (
                 <button
                   className="m3-chip"
                   style={{ height: 27, fontSize: 11, padding: '0 8px' }}
                   onClick={() => setRunSummaryDetailsOpen((value) => !value)}
                 >
                   {runSummaryDetailsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                  {runSummaryDetailsOpen ? 'Hide details' : 'Why it stopped'}
+                  {runSummaryDetailsOpen ? 'Hide details' : runHasIssues ? 'Review details' : 'Show check details'}
                 </button>
               )}
             </div>
 
-            {runSummaryDetailsOpen && runHasIssues && (
+            {runSummaryDetailsOpen && (runHasIssues || totalChecks > 0 || Boolean(orchestration.reviewVerdict)) && (
               <div className="ag-collapse-panel" style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11.5 }}>
                 <div>{orchestration.focusText}</div>
+                {orchestration.reviewSummary && <div>Review result: {orchestration.reviewSummary}</div>}
+                {(runVerification?.checks || orchestration.verificationSummary?.checks || []).map((check, index) => (
+                  <div key={`${check.name}-${index}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                    <span>{check.name}</span>
+                    <span style={{ color: check.ok ? 'var(--md-sys-color-tertiary)' : 'var(--md-sys-color-error)' }}>{check.ok ? 'Passed' : ('summary' in check ? check.summary : '') || 'Needs attention'}</span>
+                  </div>
+                ))}
                 {orchestration.steps.map((step) => (
                   <div key={step.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                     <span>{step.title}</span>
@@ -3993,10 +4078,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 gap: 6
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flex: '1 1 auto', overflow: 'hidden' }}>
                 <button
                   className="m3-icon-btn"
-                  style={{ width: 28, height: 28 }}
+                  style={{ width: 28, height: 28, flexShrink: 0 }}
                   onClick={() => {
                     setPlusMenuOpen((v) => !v);
                     setSkillMenuOpen(false);
@@ -4008,12 +4093,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
                 <button
                   className="m3-chip"
-                  style={{ height: 27, border: 'none', background: 'transparent', fontSize: 12, padding: '0 8px' }}
+                  data-testid="chat-model-picker-btn"
+                  style={{ height: 27, minWidth: 0, maxWidth: 'calc(100% - 32px)', flex: '1 1 auto', overflow: 'hidden', border: 'none', background: 'transparent', fontSize: 12, padding: '0 8px' }}
                   onClick={onOpenModelPicker}
                   title="Choose the model for this chat and the default Build role (Ctrl+K)"
                 >
                   <Sparkles size={12} color="var(--md-sys-color-primary)" />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 210 }}>
+                  <span style={{ minWidth: 0, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {selectedModel?.name || 'Gemini 4 Neon'}
                     {isBusy && liveModelKey && selectedModel?.key && liveModelKey !== selectedModel.key
                       ? ` → ${shortLiveModelName}`
@@ -4167,7 +4253,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 })()}
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+              <div data-testid="chat-composer-right-controls" style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                 <button
                   className="m3-chip"
                   style={{ height: 27, border: 'none', background: 'transparent', fontSize: 11.5, padding: '0 7px' }}

@@ -14,10 +14,10 @@
       "category": "UI & Workspace",
       "name": "Antigravity Shell, Curves, Nested Project Tree, Drag & Drop & Version Menu",
       "reference": "Inter/clean surfaces, hairline 1px curved borders, nested project chats, drag-and-drop, project settings modal, version/update popover",
-      "current": "Editorial max-820px layout with compact 6px message gaps, 2px/4px assistant-turn vertical padding and 20px action rows, .ag-composer-box curves (Crisp/Antigravity/Expressive), typography scale, collapsible left/right panels, window bounds persistence, draggable Projects & aligned nested Conversations, context menus, Project Settings (AGENTS.md/overrides), top-left Version & Check for Updates popover; Files is the default workbench tab, with old Team/Plan labels migrated to Agents/Artifacts",
+      "current": "Editorial max-820px layout with compact 6px message gaps, 2px/4px assistant-turn vertical padding and 20px action rows, .ag-composer-box curves (Crisp/Antigravity/Expressive), typography scale, collapsible left/right panels, window bounds persistence, draggable Projects & aligned nested Conversations, context menus, Project Settings (AGENTS.md/overrides), top-left Version & Check for Updates popover; Files is the default workbench tab, with old Team/Plan labels migrated to Agents/Artifacts; chat run and child-agent recovery states remain visible with reviewer/activity details",
       "status": "Working",
       "severity": "P1",
-      "evidence": "Electron E2E T-06: versionPopover=true, projectSettings=true, darkTheme=dark/emerald, commandPalette=true, terminalDrawer=true, consoleErrors=0; screenshots 11 (light) and 12 (dark) were visually reviewed; the saved self-workbench migrated from active tab-team to tab-files, and the Team/Plan labels migrated to Agents/Artifacts.",
+      "evidence": "Electron E2E T-06: initial shell checks passed with consoleErrors=0 and screenshots 11/12 reviewed; fresh-process recovery checks passed with screenshots 16 (light) and 17 (dark) reviewed. Saved unfinished run and child agent appeared as interrupted with reviewer warning and last child activity; narrow 362px chat composer controls did not overlap.",
       "missing": "",
       "testId": "T-06"
     },
@@ -38,12 +38,12 @@
       "category": "Accuracy & Agents",
       "name": "Automatic Smart Agent Router & Editorial Response Format",
       "reference": "Automatically selects the right specialist agent per prompt and replies in clear structured Antigravity style",
-      "current": "Auto (Smart Router) selects specialists automatically; manual specialist selection changes assistant focus without silently changing the composer-selected model + editorial responses with live orchestration progress, collapsible tool cards, and a persistent plain-language run summary in chat",
+      "current": "Auto (Smart Router) selects specialists automatically; manual specialist selection changes assistant focus without silently changing the composer-selected model + editorial responses with live orchestration progress, collapsible tool cards, child-agent activity/progress/model updates, and a persistent plain-language run summary in chat",
       "status": "Working",
       "severity": "P2",
-      "evidence": "T-07 selectAutoAgent routing checks passed; T-05 exercised the real Plan -> Build -> Verification -> Review path; T-06 UI audit passed with zero console errors",
+      "evidence": "T-07 selectAutoAgent routing checks passed. T-15 verified child activity, progress, and model-switch propagation. An earlier live T-05 Plan -> Build -> Verification -> Review completed with verification ok and reviewer NEEDS_ATTENTION; the run showed done_with_issues. T-06 light/dark recovery UI checks passed with consoleErrors=0.",
       "missing": "",
-      "testId": "T-06, T-07"
+      "testId": "T-05, T-06, T-07, T-15"
     },
     {
       "id": "AG-CONV-01",
@@ -62,12 +62,12 @@
       "category": "Conversation",
       "name": "@ Mentions & Message Actions",
       "reference": "@ file mentions, Copy, Quote, Edit/Resend, Retry",
-      "current": "@ file/folder picker (keyboard navigable) & clipboard image paste, / commands, Copy, Quote, Edit/Resend, Retry, Fork from message, Ctrl+F in-chat search, sticky Jump-to-Latest, language badges on code blocks, clickable file links; composer model remains independent of specialist selection; compact 6px message gaps, live model-wait guidance, persistent completion/error summaries, categorized error recovery, separate same-model/Gemini retry actions, and updated empty-chat headline",
+      "current": "@ file/folder picker (keyboard navigable) & clipboard image paste, / commands, Copy, Quote, Edit/Resend, Retry, Fork from message, Ctrl+F in-chat search, sticky Jump-to-Latest, language badges on code blocks, clickable file links; composer model remains independent of specialist selection; compact 6px message gaps, live model-wait guidance, persistent run/child activity and completion/error summaries, reviewer/verification details, categorized failure recovery, and separate same-model/Gemini retry actions",
       "status": "Working",
       "severity": "P2",
-      "evidence": "npm.cmd run verify passed; full regression T-01..T-14 passed 14/14, including T-06 consoleErrors=0 and the T-10 adaptive wait-policy assertions (15m small local, 45m 30B local, 8m cloud). Screenshots 11/12 were visually reviewed in light/dark. Prior local qwen2.5-coder:3b returned READY in Ollama and Gravity Studio; a foreground prompt with the updated UI could not be run because both desktop app windows were minimized during this session.",
+      "evidence": "npm.cmd run verify passed; final full T-01..T-15 regression passed 15/15; quick suite passed 13, failed 0, skipped 2. T-06 fresh Electron startup recovery showed reviewer warning and last child activity in light/dark (screenshots 16/17), no composer overlap at 362px, and consoleErrors=0. T-10 adaptive wait assertions and T-15 provider refusal/timeout messaging passed.",
       "missing": "",
-      "testId": "T-02, T-06, T-10"
+      "testId": "T-02, T-06, T-10, T-15"
     },
     {
       "id": "AG-CONV-03",
@@ -98,24 +98,24 @@
       "category": "Accuracy & Agents",
       "name": "Verification Gate + Full-Diff Independent Review",
       "reference": "Runs typecheck/build/tests, feeds real errors + full git diff to Reviewer",
-      "current": "Runs real typecheck & build, captures git diff, passes outputs + diff to Independent Code Reviewer with auto-repair loop; workflow role models resolve independently, with Build following the chat model by default or using an explicit assignment; progress and completion remain visible in chat",
+      "current": "Runs real typecheck & build, captures the diff, passes outputs + diff to Independent Code Reviewer with auto-repair loop; workflow role models resolve independently, with Build following the chat model by default or using an explicit assignment; run status, verification summary, reviewer verdict and explanation remain in chat; unclear review is never reported as a clean pass",
       "status": "Working",
       "severity": "P1",
-      "evidence": "T-02 typecheck/build passed; final T-05 read-only Plan -> Build -> Verification Gate completed with verification ok in 142s; reviewer returned NEEDS_ATTENTION (the harness deleted its temporary session before its note could be recorded); T-06 UI audit had consoleErrors=0",
+      "evidence": "T-02 typecheck/build passed. An earlier live T-05 read-only Plan -> Build -> Verify -> Review completed with verification ok; reviewer returned NEEDS_ATTENTION and the run ended done_with_issues. In the final T-05 run, configured Gemini fallback stopped making progress during /grill after 3 minutes; Gravity Studio surfaced the timeout and the integration check passed the error-reporting behavior, so later live Plan/Review steps were skipped. T-15 reviewer verdict handling passed; T-06 consoleErrors=0.",
       "missing": "",
-      "testId": "T-02, T-05, T-06"
+      "testId": "T-02, T-05, T-06, T-15"
     },
     {
       "id": "AG-ORCH-02",
       "category": "Accuracy & Agents",
       "name": "Persistent Parallel Side Agents",
       "reference": "Subagents persist across restarts and run independent child sessions",
-      "current": "Side agents run independent OpenCode child sessions and persist across restarts in data/side-agents.json",
+      "current": "Side agents run independent OpenCode child sessions and persist across restarts in data/side-agents.json; running child work is marked interrupted after app restart and its last activity is retained",
       "status": "Working",
       "severity": "P2",
-      "evidence": "Verified in T-04: persisted side agent reloaded cleanly by fresh StudioStore instance",
+      "evidence": "T-04 verified side-agent persistence through a fresh StudioStore instance. T-15 verified startup recovery marks unfinished runs and running child agents interrupted. T-06 launched a fresh Electron process, loaded saved run/child fixtures, and rendered interrupted status and last child activity in light/dark. Interrupted work is not auto-resumed.",
       "missing": "",
-      "testId": "T-04"
+      "testId": "T-04, T-06, T-15"
     },
     {
       "id": "AG-ORCH-03",
@@ -194,12 +194,12 @@
       "category": "Controls",
       "name": "Permission Presets (Review / Auto / Turbo)",
       "reference": "Selectable Review, Auto, Turbo modes with destructive safeguards",
-      "current": "Selectable Review / Auto / Turbo preset enforced in orchestrator.cjs with destructive command guardrails; waits scale by model size, show plain-language progress, and end with retry/switch-model recovery options",
+      "current": "Review / Auto / Turbo presets retain destructive-command guardrails; model-size-aware wait windows, plain-language wait progress, cancellation state, structured provider errors and retry/switch-model recovery are available",
       "status": "Working",
       "severity": "P2",
-      "evidence": "T-05 exercised the real multi-role workflow; T-10 verified adaptive model waits (local 15m–45m, cloud 8m) and cancellation guards; T-06 UI audit passed with zero console errors",
+      "evidence": "T-09 and T-12 verified cancellation for parent and child work; T-10 verified adaptive wait policy and cancellation guards; T-15 verified ECONNREFUSED and timeout explanations. The final live T-05 Gemini fallback timeout was surfaced after 3 minutes rather than shown as success. T-06 status UI passed with consoleErrors=0.",
       "missing": "",
-      "testId": "T-05, T-06"
+      "testId": "T-05, T-06, T-09, T-10, T-12, T-15"
     },
     {
       "id": "AG-QUAL-01",

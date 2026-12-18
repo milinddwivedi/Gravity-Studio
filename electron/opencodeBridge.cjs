@@ -103,6 +103,54 @@ function fingerprintMessages(messages, existingIds) {
     .join('\n');
 }
 
+function describeToolActivity(message, part, index = 0) {
+  const state = part?.state || {};
+  const input = state.input && typeof state.input === 'object' ? state.input : {};
+  const name = String(part?.name || 'tool').toLowerCase();
+  const target = String(input.filePath || input.path || input.pattern || input.url || '').trim();
+  const baseName = target.split(/[\\/]/).filter(Boolean).pop() || target;
+  const command = String(input.command || input.cmd || '').trim();
+  const description = String(input.description || '').trim();
+  const rawStatus = String(state.status || '').toLowerCase();
+  const status = state.error || /error|fail/.test(rawStatus)
+    ? 'error'
+    : /running|streaming|pending/.test(rawStatus)
+      ? 'running'
+      : 'done';
+  let title = description || '';
+  if (!title && /^(read|list|glob|find|grep|search)/.test(name)) {
+    title = /^(grep|search|find|glob)/.test(name)
+      ? `Searching the project${target ? ` for ${target}` : ''}`
+      : `Reading ${baseName || 'project files'}`;
+  } else if (!title && /^(edit|write|patch|create|delete)/.test(name)) {
+    title = `${name === 'create' || name === 'write' ? 'Creating' : name === 'delete' ? 'Removing' : 'Updating'} ${baseName || 'a project file'}`;
+  } else if (!title && /^(bash|shell|run|terminal)/.test(name)) {
+    title = command ? `Running a project check: ${command}` : 'Running a project command';
+  } else if (!title && /browser|playwright|web/.test(name)) {
+    title = target ? `Checking ${target}` : 'Checking a web page';
+  } else if (!title) {
+    title = `Using ${part?.name || 'a project tool'}`;
+  }
+  const rawOutput = typeof state.output === 'string'
+    ? state.output
+    : state.output
+      ? JSON.stringify(state.output)
+      : '';
+  const result = String(state.error || rawOutput || (status === 'done' ? 'Completed' : '')).slice(0, 1000);
+  const technicalDetails = command || JSON.stringify(input, null, 2).slice(0, 1600);
+  return {
+    id: `${message?.id || 'assistant'}:${part?.id || index}`,
+    title: String(title).slice(0, 180),
+    status,
+    target: target || undefined,
+    technicalDetails,
+    result,
+    startedAt: Number(state.time?.start || state.time?.created || Date.now()),
+    updatedAt: Date.now(),
+    ...(status === 'running' ? {} : { completedAt: Number(state.time?.end || Date.now()) })
+  };
+}
+
 class OpencodeBridge {
   constructor(options = {}) {
     this.cwd = options.cwd || process.cwd();
@@ -797,6 +845,7 @@ class OpencodeBridge {
     let lastProgressEventAt = 0;
     let finalCompletedAt = null;
     const idleWaitMs = Number(opts.idleWaitMs) > 0 ? Number(opts.idleWaitMs) : timeoutMs;
+    const lastToolStates = new Map();
 
     while (Date.now() - start < timeoutMs) {
       if (isCancelled && isCancelled()) {
@@ -830,6 +879,22 @@ class OpencodeBridge {
       const newAssistants = newMessages.filter((m) => m.type === 'assistant');
       const latest = newAssistants[newAssistants.length - 1];
       const hasIdleAfter = newMessages.some((m) => m.type === 'idle');
+      if (typeof opts.onActivity === 'function') {
+        for (const msg of newAssistants) {
+          for (let index = 0; index < (msg.content || []).length; index++) {
+            const part = msg.content[index];
+            if (part.type !== 'tool') continue;
+            const activity = describeToolActivity(msg, part, index);
+            const prior = lastToolStates.get(activity.id);
+            const signature = `${activity.status}|${activity.status === 'running' ? '' : activity.result || ''}`;
+            if (prior === signature) continue;
+            lastToolStates.set(activity.id, signature);
+            try {
+              opts.onActivity(activity);
+            } catch {}
+          }
+        }
+      }
       const activeToolCount = newAssistants.reduce(
         (count, msg) => count + (msg.content || []).filter((part) =>
           part.type === 'tool' && ['running', 'streaming'].includes(String(part.state?.status || '').toLowerCase())
@@ -839,7 +904,7 @@ class OpencodeBridge {
 
       if (Date.now() - lastProgressEventAt >= 15_000) {
         lastProgressEventAt = Date.now();
-        this.onEvent({
+        const progress = {
           type: 'model-progress',
           sessionID,
           isChildSession: Boolean(opts.isChildSession),
@@ -850,7 +915,13 @@ class OpencodeBridge {
           activeToolCount,
           maxWaitMs: timeoutMs,
           idleWaitMs
-        });
+        };
+        this.onEvent(progress);
+        if (typeof opts.onProgress === 'function') {
+          try {
+            opts.onProgress(progress);
+          } catch {}
+        }
       }
 
       // Guard: if the model invoked OpenCode's blocking interactive "question" tool,
@@ -966,7 +1037,10 @@ class OpencodeBridge {
     timeoutMs = null,
     isChildSession = false,
     emitSessionUpdates = !isChildSession,
-    isCancelled = null
+    isCancelled = null,
+    onActivity = null,
+    onProgress = null,
+    onModelChange = null
   }) {
     const currentModel = parseModelRef(model);
     const requestedTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : null;
@@ -1053,18 +1127,24 @@ class OpencodeBridge {
         try {
           const before = await this.getMessages(sessionID);
           const existingIds = new Set(before.map((m) => m.id));
-          if (i > 0 && lastAttemptedModelKey && lastAttemptedModelKey !== candidateKey) {
+          const previousModelKey = lastAttemptedModelKey;
+          if (i > 0 && previousModelKey && previousModelKey !== candidateKey) {
             await this.interruptSession(sessionID).catch(() => {});
             this.onEvent({
               type: 'failover-notice',
               sessionID,
               isChildSession: Boolean(isChildSession),
-              from: lastAttemptedModelKey,
+              from: previousModelKey,
               to: candidateKey,
               toLabel: candidate.label
             });
           }
           lastAttemptedModelKey = candidateKey;
+          if (typeof onModelChange === 'function') {
+            try {
+              onModelChange({ model: candidateKey, label: candidate.label, previousModel: previousModelKey });
+            } catch {}
+          }
           const effectiveText =
             candidate.providerID === 'ollama' && String(text || '').length > 16000
               ? `${String(text).slice(0, 4500)}\n\n...[condensed for local 32K context]...\n\n${String(text).slice(-10500)}`
@@ -1095,7 +1175,9 @@ class OpencodeBridge {
             idleWaitMs: waitPolicy.idleWaitMs,
             maxWaitLabel: waitPolicy.label,
             isChildSession,
-            modelKey: candidateKey
+            modelKey: candidateKey,
+            onActivity,
+            onProgress
           });
           if (isAbortedError(result.error) || (typeof isCancelled === 'function' && isCancelled())) {
             return {
@@ -1257,7 +1339,12 @@ class OpencodeBridge {
             }
           }
           if (!autoFailover || i === orderedCandidates.length - 1) {
-            throw err;
+            return {
+              ok: false,
+              error: err?.message || String(err),
+              messages: await this.getMessages(sessionID).catch(() => []),
+              model: candidate
+            };
           }
         }
       }

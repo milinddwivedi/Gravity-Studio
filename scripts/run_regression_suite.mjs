@@ -12,7 +12,8 @@ const {
   isDestructivePermission,
   selectAutoAgent,
   classifyUserIntent,
-  looksLikeManualDelegation
+  looksLikeManualDelegation,
+  classifyReviewResult
 } = require('../electron/orchestrator.cjs');
 const {
   OpencodeBridge,
@@ -35,14 +36,17 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
 const isQuick = process.argv.includes('--quick');
 
-function runElectronAudit() {
+function runElectronAudit(auditIds = {}) {
   return new Promise((resolve) => {
     const winExe = path.join(appRoot, 'node_modules', 'electron', 'dist', 'electron.exe');
     const electronBin =
       process.platform === 'win32' && fs.existsSync(winExe)
         ? winExe
         : path.join(appRoot, 'node_modules', '.bin', 'electron');
-    const child = spawn(electronBin, ['.', '--audit-screenshots'], {
+    const args = ['.', '--audit-screenshots'];
+    if (auditIds.recoveryRunId) args.push(`--audit-recovery-run=${auditIds.recoveryRunId}`);
+    if (auditIds.reviewRunId) args.push(`--audit-review-run=${auditIds.reviewRunId}`);
+    const child = spawn(electronBin, args, {
       cwd: appRoot,
       shell: false
     });
@@ -90,7 +94,9 @@ async function main() {
   const store = new StudioStore();
   const dataDir = path.join(appRoot, 'data');
   const telemetryPath = path.join(dataDir, 'telemetry.json');
+  const orchestrationRunsPath = path.join(dataDir, 'orchestration-runs.json');
   const prevTelemetry = fs.existsSync(telemetryPath) ? fs.readFileSync(telemetryPath, 'utf8') : null;
+  const prevOrchestrationRunsRaw = fs.existsSync(orchestrationRunsPath) ? fs.readFileSync(orchestrationRunsPath, 'utf8') : null;
   const prevSideAgents = store.loadSideAgents();
 
   const tests = [];
@@ -344,9 +350,15 @@ async function main() {
         }
       };
       const orchEvents = [];
+      const cancelTestStore = {
+        loadSideAgents: () => [],
+        saveSideAgents: () => [],
+        loadOrchestrationRuns: () => [],
+        upsertOrchestrationRun: () => null
+      };
       const orch = new GravityOrchestrator({
         bridge: mockBridge,
-        store,
+        store: cancelTestStore,
         onEvent: (e) => orchEvents.push(e)
       });
       orch.activeRuns.set('run-cancel-test', {
@@ -372,7 +384,7 @@ async function main() {
         !interrupted.includes('child-sid-1') ||
         !interrupted.includes('child-sid-2') ||
         cancelEvt?.status?.stage !== 'cancelled' ||
-        cancelEvt?.status?.steps.some((s) => s.status === 'in_progress')
+        cancelEvt?.status?.steps.some((s) => s.status === 'in_progress' || (s.id === 'research' && s.status !== 'cancelled'))
       ) {
         throw new Error(`cancelRun did not cleanly stop run/children: interrupted=${JSON.stringify(interrupted)}`);
       }
@@ -454,6 +466,129 @@ async function main() {
     })
   );
 
+  tests.push(
+    await runCase('T-15', 'Run Recovery, Reviewer Accuracy, Child Activity, Provider Disconnect & Timeout', async () => {
+      const pass = classifyReviewResult({ status: 'done', fullOutput: 'VERDICT: PASS' }, true);
+      const failedReview = classifyReviewResult({ status: 'error', error: 'Reviewer connection refused', fullOutput: '' }, true);
+      const unclearReview = classifyReviewResult({ status: 'done', fullOutput: 'Looks mostly fine.' }, true);
+      if (!pass.passed || failedReview.verdict !== 'NEEDS_ATTENTION' || unclearReview.verdict !== 'NEEDS_ATTENTION') {
+        throw new Error(`Reviewer verdict was not handled truthfully: ${JSON.stringify({ pass, failedReview, unclearReview })}`);
+      }
+
+      const childUpdates = [];
+      const childStore = {
+        loadSideAgents: () => [],
+        saveSideAgents: (list) => list,
+        loadOrchestrationRuns: () => [],
+        upsertOrchestrationRun: () => null
+      };
+      const childBridge = {
+        createSession: async () => ({ id: 'child-test-session' }),
+        interruptSession: async () => ({ ok: true }),
+        sendPromptAndWait: async (opts) => {
+          opts.onModelChange?.({ model: 'test/model-b', previousModel: 'test/model-a' });
+          opts.onActivity?.({ id: 'activity-read-1', title: 'Reading src/App.tsx', status: 'done', target: 'src/App.tsx', result: 'Read 20 lines', technicalDetails: 'read src/App.tsx', startedAt: Date.now(), updatedAt: Date.now(), completedAt: Date.now() });
+          opts.onProgress?.({ model: 'test/model-b', elapsedMs: 17000, sinceLastProgressMs: 1000, hasOutput: true, activeToolCount: 1, maxWaitMs: 60000, idleWaitMs: 30000 });
+          return { ok: true, assistant: { content: [{ type: 'text', text: 'The file contains the application shell.' }] }, model: { providerID: 'test', id: 'model-b' } };
+        }
+      };
+      const childOrchestrator = new GravityOrchestrator({ bridge: childBridge, store: childStore, onEvent: (event) => childUpdates.push(event) });
+      const child = await childOrchestrator.runChildAgent({
+        parentSessionID: 'parent-test-session', projectDir: appRoot, role: 'Research', agentName: 'Activity Test Agent', model: 'test/model-a', prompt: 'Inspect the app shell.'
+      });
+      if (child.status !== 'done' || !child.activities?.some((activity) => activity.id === 'activity-read-1') || child.progress?.elapsedMs !== 17000 || child.model !== 'test/model-b') {
+        throw new Error(`Child activity/progress was not saved: ${JSON.stringify(child)}`);
+      }
+      if (!childUpdates.some((event) => event.type === 'side-agent-updated' && event.sideAgent?.activities?.length)) {
+        throw new Error('Child activity was not emitted to the UI');
+      }
+
+      const activityBridge = new OpencodeBridge({ cwd: appRoot });
+      activityBridge.getMessages = async () => [
+        { id: 'assistant-tool-1', type: 'assistant', content: [{ type: 'tool', id: 'tool-1', name: 'read', state: { status: 'completed', input: { filePath: 'src/App.tsx' }, output: 'Read 20 lines', time: { start: 10, end: 20 } } }] },
+        { id: 'idle-tool-1', type: 'idle' }
+      ];
+      activityBridge.getPermissions = async () => [];
+      const observedActivities = [];
+      const observedProgress = [];
+      await activityBridge.waitForTurnCompletion('activity-poll-test', new Set(), 5000, {
+        onActivity: (activity) => observedActivities.push(activity),
+        onProgress: (progress) => observedProgress.push(progress),
+        modelKey: 'test/model'
+      });
+      if (!observedActivities.some((activity) => activity.target === 'src/App.tsx' && activity.status === 'done') || observedProgress.length === 0) {
+        throw new Error(`Bridge did not publish real tool activity/progress: ${JSON.stringify({ observedActivities, observedProgress })}`);
+      }
+
+      const failedChildOrchestrator = new GravityOrchestrator({
+        bridge: {
+          createSession: async () => ({ id: 'failed-child-session' }),
+          sendPromptAndWait: async () => ({ ok: false, error: 'ECONNREFUSED: Ollama is not running', assistant: null })
+        },
+        store: childStore
+      });
+      const failedChild = await failedChildOrchestrator.runChildAgent({
+        parentSessionID: 'parent-test-session', projectDir: appRoot, role: 'Review', agentName: 'Disconnected Reviewer', model: 'ollama/qwen2.5-coder:3b', prompt: 'Review the change.'
+      });
+      if (failedChild.status !== 'error' || !/Ollama is not running/.test(failedChild.error || '') || !/could not finish/i.test(failedChild.fullOutput)) {
+        throw new Error(`Child-agent failure reason was lost: ${JSON.stringify(failedChild)}`);
+      }
+
+      const cancelOrchestrator = new GravityOrchestrator({ bridge: { interruptSession: async () => ({ ok: true }) }, store: childStore });
+      cancelOrchestrator.upsertSideAgent({ id: 'cancel-child-test', status: 'running', agentName: 'Cancel Test', role: 'Research', model: 'test/model', prompt: 'test', summary: 'Working', fullOutput: '', createdAt: Date.now(), sessionID: 'cancel-session' });
+      cancelOrchestrator.runningSideAgents.set('cancel-child-test', { cancelled: false, sessionID: 'cancel-session' });
+      cancelOrchestrator.stopSideAgent('cancel-child-test');
+      if (cancelOrchestrator.listSideAgents(appRoot).find((agent) => agent.id === 'cancel-child-test')?.status !== 'cancelled') {
+        throw new Error('Stopping a child agent was recorded as an error instead of stopped');
+      }
+
+      const disconnectedBridge = new OpencodeBridge({ cwd: appRoot });
+      disconnectedBridge.getMessages = async () => [];
+      disconnectedBridge.getPermissions = async () => [];
+      disconnectedBridge.interruptSession = async () => ({ ok: true });
+      disconnectedBridge.sendPrompt = async () => { throw new Error('ECONNREFUSED: local model service is not running'); };
+      const disconnected = await disconnectedBridge.sendPromptAndWait({
+        sessionID: 'disconnect-test', text: 'hello', model: 'ollama/qwen2.5-coder:3b', autoFailover: false
+      });
+      if (disconnected.ok || !/ECONNREFUSED|connection refused/i.test(String(disconnected.error))) {
+        throw new Error(`Provider disconnect was not clearly returned: ${JSON.stringify(disconnected)}`);
+      }
+
+      const timeoutBridge = new OpencodeBridge({ cwd: appRoot });
+      timeoutBridge.getMessages = async () => [];
+      timeoutBridge.getPermissions = async () => [];
+      let timeoutMessage = '';
+      try {
+        await timeoutBridge.waitForTurnCompletion('timeout-test', new Set(), 1, { idleWaitMs: 10000, maxWaitLabel: 'test window' });
+      } catch (error) {
+        timeoutMessage = String(error?.message || error);
+      }
+      if (!/did not finish within/i.test(timeoutMessage)) throw new Error(`Timeout did not report a usable reason: ${timeoutMessage}`);
+
+      const savedRuns = store.loadOrchestrationRuns();
+      const savedAgents = store.loadSideAgents();
+      try {
+        store.upsertOrchestrationRun({ runId: 'restart-recovery-test', sessionID: 'restart-session', projectDir: appRoot, stage: 'building', focusText: 'Building', userPrompt: 'Make a safe test change', startedAt: Date.now(), steps: [{ id: 'build', title: 'Build', status: 'in_progress', model: 'test/model' }] });
+        store.saveSideAgents([
+          ...savedAgents,
+          { id: 'restart-agent-recovery-test', parentSessionID: 'restart-session', projectDir: appRoot, role: 'Research', agentName: 'Restart Recovery Agent', model: 'test/model', status: 'running', prompt: 'Inspect the project.', summary: 'Working', fullOutput: '', createdAt: Date.now(), startedAt: Date.now(), activities: [{ id: 'restart-activity', title: 'Reading src/App.tsx', status: 'running', target: 'src/App.tsx', startedAt: Date.now(), updatedAt: Date.now() }] }
+        ]);
+        const freshStore = new StudioStore();
+        const recovered = new GravityOrchestrator({ bridge: {}, store: freshStore });
+        const restored = recovered.listOrchestrationRuns(appRoot).find((run) => run.runId === 'restart-recovery-test');
+        const restoredAgent = recovered.listSideAgents(appRoot).find((agent) => agent.id === 'restart-agent-recovery-test');
+        if (restored?.stage !== 'interrupted' || restored.steps[0]?.status !== 'interrupted' || !/closed/i.test(restored.focusText) || restoredAgent?.status !== 'interrupted') {
+          throw new Error(`Unfinished run or child agent was not recovered after restart: ${JSON.stringify({ restored, restoredAgent })}`);
+        }
+      } finally {
+        store.saveOrchestrationRuns(savedRuns);
+        store.saveSideAgents(savedAgents);
+      }
+
+      return 'review=explicit-verdict-required, childActivity=visible+persisted, disconnect=ECONNREFUSED surfaced, timeout=actionable, restart=run+child-agent marked interrupted';
+    })
+  );
+
   if (isQuick) {
     tests.push({
       id: 'T-05',
@@ -501,11 +636,13 @@ async function main() {
             }
           }
         });
+        let finalRunStatus = null;
         orchestrator = new GravityOrchestrator({
           bridge,
           store,
           onEvent: (evt) => {
             if (evt.type === 'orchestration-status') {
+              finalRunStatus = evt.status;
               console.log(`   [T-05 stage] ${evt.status.stage}: ${evt.status.focusText}`);
             }
           }
@@ -536,7 +673,13 @@ async function main() {
               planner: 'opencode/deepseek-v4.1-flash-free'
             }
           });
-          if (!grillRes.ok) throw new Error('Read-only /grill turn failed');
+          if (!grillRes.ok) {
+            const surfacedFailure = String(finalRunStatus?.focusText || '');
+            if (finalRunStatus?.stage !== 'error' || !/timed out|timeout|stopped making progress|could not connect|ECONNREFUSED/i.test(surfacedFailure)) {
+              throw new Error(`Read-only /grill failed without a clear explanation in the run status: ${JSON.stringify(finalRunStatus)}`);
+            }
+            return `grill=provider delay explained in chat (${surfacedFailure}); live Plan/Review skipped because the configured provider did not answer`;
+          }
 
           console.log('   [T-05] Testing orchestrated Plan -> Verify -> Full-Diff Review...');
           const diffBefore = await verifier.getFullGitDiff(appRoot);
@@ -563,9 +706,15 @@ async function main() {
           if (orchRes.summaryArtifact?.id) createdArtifacts.push(orchRes.summaryArtifact.id);
 
           const diffAfter = await verifier.getFullGitDiff(appRoot);
-          if (!orchRes.ok) throw new Error('Orchestrated T-05 run failed');
           if (!orchRes.verification?.ok) {
             throw new Error('Orchestrator verification gate did not return ok=true');
+          }
+          if (orchRes.reviewVerdict === 'NEEDS_ATTENTION') {
+            if (orchRes.ok || finalRunStatus?.stage !== 'done_with_issues') {
+              throw new Error(`Reviewer needs attention but run status was not truthful: ok=${orchRes.ok}, stage=${finalRunStatus?.stage}`);
+            }
+          } else if (!orchRes.ok || !['PASS', 'FIX_REQUIRED -> FIXED & VERIFIED'].includes(orchRes.reviewVerdict)) {
+            throw new Error(`Expected a clear reviewer verdict and truthful result, got ok=${orchRes.ok}, verdict=${orchRes.reviewVerdict}`);
           }
           if (diffBefore.changedFiles.length !== diffAfter.changedFiles.length) {
             throw new Error('Read-only prompt modified workspace files unexpectedly');
@@ -593,14 +742,80 @@ async function main() {
     tests.push(
       await runCase('T-06', 'Electron UI E2E (Composer, Multi-Tab Browser, Parity Dashboard, 0 Console Errors)', async () => {
         const statePath = path.join(dataDir, 'studio-state.json');
+        const sideAgentsPath = path.join(dataDir, 'side-agents.json');
+        const orchestrationRunsPath = path.join(dataDir, 'orchestration-runs.json');
         const prevStateRaw = fs.existsSync(statePath) ? fs.readFileSync(statePath, 'utf8') : null;
+        const prevSideAgentsRaw = fs.existsSync(sideAgentsPath) ? fs.readFileSync(sideAgentsPath, 'utf8') : null;
+        const prevOrchestrationRunsRaw = fs.existsSync(orchestrationRunsPath) ? fs.readFileSync(orchestrationRunsPath, 'utf8') : null;
+        const auditNow = Date.now();
+        const recoveryRunId = `ui-recovery-${auditNow}`;
+        const recoverySessionId = `ui-recovery-session-${auditNow}`;
+        const reviewRunId = `ui-review-${auditNow}`;
+        const reviewSessionId = `ui-review-session-${auditNow}`;
+        const savedRuns = store.loadOrchestrationRuns();
+        const savedAgents = store.loadSideAgents();
+        store.saveOrchestrationRuns([
+          {
+            runId: recoveryRunId,
+            sessionID: recoverySessionId,
+            userPrompt: 'Inspect the saved work and continue the interrupted task.',
+            mode: 'orchestrated',
+            effort: 'standard',
+            permissionPreset: 'auto',
+            stage: 'building',
+            focusText: 'Updating a project file.',
+            steps: [{ id: 'build', title: 'Build', status: 'in_progress', model: 'test/local-model' }],
+            activeSkills: [],
+            startedAt: auditNow - 30000
+          },
+          {
+            runId: reviewRunId,
+            sessionID: reviewSessionId,
+            userPrompt: 'Review the saved task results.',
+            mode: 'orchestrated',
+            effort: 'standard',
+            permissionPreset: 'review',
+            stage: 'done_with_issues',
+            focusText: 'The work finished, but the independent review needs attention.',
+            steps: [{ id: 'review', title: 'Independent review', status: 'error', model: 'test/reviewer' }],
+            activeSkills: [],
+            reviewVerdict: 'NEEDS_ATTENTION',
+            reviewSummary: 'The reviewer did not return a clear result. Review the work before continuing.',
+            verificationSummary: { ok: true, summary: 'Build and type checks passed.', checks: [{ name: 'Typecheck', ok: true, summary: 'Passed' }], changedFiles: [], timestamp: auditNow },
+            startedAt: auditNow - 18000,
+            completedAt: auditNow - 1000
+          },
+          ...savedRuns
+        ]);
+        store.saveSideAgents([
+          {
+            id: `ui-agent-${auditNow}`,
+            parentSessionID: reviewSessionId,
+            role: 'Research',
+            agentName: 'Research helper',
+            model: 'test/local-model',
+            status: 'running',
+            prompt: 'Check the project files.',
+            summary: 'Checking the project files.',
+            fullOutput: '',
+            activities: [{ id: `ui-activity-${auditNow}`, title: 'Reading src/App.tsx', status: 'running', target: 'src/App.tsx', startedAt: auditNow - 5000, updatedAt: auditNow }],
+            progress: { model: 'test/local-model', elapsedMs: 5000, sinceLastProgressMs: 1000, hasOutput: false, activeToolCount: 1, maxWaitMs: 60000, idleWaitMs: 30000 },
+            createdAt: auditNow - 5000,
+            startedAt: auditNow - 5000
+          },
+          ...savedAgents
+        ]);
         let auditRes;
         try {
-          auditRes = await runElectronAudit();
+          auditRes = await runElectronAudit({ recoveryRunId, reviewRunId });
         } finally {
-          if (prevStateRaw !== null) {
-            fs.writeFileSync(statePath, prevStateRaw, 'utf8');
-          }
+          const restoreSnapshot = (filePath, raw) => {
+            if (raw !== null) fs.writeFileSync(filePath, raw, 'utf8');
+            else if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          };
+          restoreSnapshot(statePath, prevStateRaw);
+          restoreSnapshot(sideAgentsPath, prevSideAgentsRaw);
+          restoreSnapshot(orchestrationRunsPath, prevOrchestrationRunsRaw);
         }
         if (!auditRes.ok) {
           throw new Error(`Electron audit exited with ${auditRes.code}: ${auditRes.output.slice(-300)}`);
@@ -619,6 +834,12 @@ async function main() {
         }
         if (!e2e.dynamicComposer?.pass) {
           throw new Error(`dynamicComposer failed: ${JSON.stringify(e2e.dynamicComposer)}`);
+        }
+        if (!e2e.dynamicComposer.composerControls?.pass) {
+          throw new Error(`Composer controls overlap or clip: ${JSON.stringify(e2e.dynamicComposer.composerControls)}`);
+        }
+        if (!e2e.agentActivityRecovery?.pass) {
+          throw new Error(`Run status or child-agent activity is not visible in chat (light/dark): ${JSON.stringify(e2e.agentActivityRecovery)}`);
         }
         if (!e2e.multiTabBrowser?.pass) {
           throw new Error(`multiTabBrowser failed: ${JSON.stringify(e2e.multiTabBrowser)}`);
@@ -662,7 +883,7 @@ async function main() {
         if (!e2e.rightPanelEndToEnd?.pass) {
           throw new Error(`rightPanelEndToEnd failed: ${JSON.stringify(e2e.rightPanelEndToEnd)}`);
         }
-        return `consoleErrors=0, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, workbench=ok(tl=${e2e.antigravityWorkbench.timelineExpanded}), runControlsTelemetry=ok, rightPanelE2E=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
+        return `consoleErrors=0, composerControls=non-overlapping, recoveredRun=${e2e.agentActivityRecovery.recoveredRunStage}, recoveredChildAgent=${e2e.agentActivityRecovery.childAgentStatus}, chatRunActivity=visible(light+dark), versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, workbench=ok(tl=${e2e.antigravityWorkbench.timelineExpanded}), runControlsTelemetry=ok, rightPanelE2E=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
       })
     );
   }
@@ -746,8 +967,8 @@ async function main() {
         orch.stopSideAgent(runningEntry.id);
         if (resolveTurn) resolveTurn({ ok: false, aborted: true, messages: [] });
         const finished = await spawnedPromise;
-        if (finished.status !== 'error' || !/Stopped/i.test(finished.summary || '')) {
-          throw new Error(`Expected stopped side agent status=error, got ${JSON.stringify(finished)}`);
+        if (finished.status !== 'cancelled' || !/Stopped/i.test(finished.summary || '')) {
+          throw new Error(`Expected stopped side agent status=cancelled, got ${JSON.stringify(finished)}`);
         }
         if (saInterrupted.length === 0) {
           throw new Error('Expected stopSideAgent to interrupt child session');
@@ -919,6 +1140,12 @@ async function main() {
   const failedCount = tests.filter((t) => t.status === 'fail').length;
   const skippedCount = tests.filter((t) => t.status === 'skipped').length;
   const ok = failedCount === 0;
+
+  if (prevOrchestrationRunsRaw !== null) {
+    fs.writeFileSync(orchestrationRunsPath, prevOrchestrationRunsRaw, 'utf8');
+  } else if (fs.existsSync(orchestrationRunsPath)) {
+    fs.unlinkSync(orchestrationRunsPath);
+  }
 
   store.saveTestResults({
     runAt: Date.now(),
