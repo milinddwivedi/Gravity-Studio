@@ -348,7 +348,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0] || {
     id: 'tab-team',
     kind: 'team',
-    title: 'Team'
+    title: 'Agents'
   };
 
   // Workbench tab strip drag & context menu state
@@ -1231,15 +1231,15 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 },
                 {
                   id: 'team',
-                  label: 'Team & Side Agents',
+                  label: 'Agents & Side Agents',
                   Icon: Users,
-                  onClick: () => props.onOpenTab({ id: 'tab-team', kind: 'team', title: 'Team', closable: true })
+                  onClick: () => props.onOpenTab({ id: 'tab-team', kind: 'team', title: 'Agents', closable: true })
                 },
                 {
                   id: 'plan',
-                  label: 'Plan & Artifacts',
+                  label: 'Artifacts & Plans',
                   Icon: FileText,
-                  onClick: () => props.onOpenTab({ id: 'tab-plan', kind: 'plan', title: 'Plan', closable: true })
+                  onClick: () => props.onOpenTab({ id: 'tab-plan', kind: 'plan', title: 'Artifacts', closable: true })
                 },
                 {
                   id: 'notepad',

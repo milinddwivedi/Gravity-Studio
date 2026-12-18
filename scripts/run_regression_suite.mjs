@@ -20,6 +20,7 @@ const {
   isBrokenAgentReplyText,
   isAbortedError,
   getCooldownForError,
+  getModelWaitPolicy,
   scoreGoogleCodingModel,
   rankGoogleCodingModels
 } = require('../electron/opencodeBridge.cjs');
@@ -382,6 +383,16 @@ async function main() {
 
   tests.push(
     await runCase('T-10', 'Abort Stop Guard, 429 Cooldown, Smart Auto-Skills & Local Model Catalog', async () => {
+      const localSmallWait = getModelWaitPolicy('ollama/qwen2.5-coder:3b');
+      const localLargeWait = getModelWaitPolicy('ollama/qwen3-coder:30b');
+      const cloudWait = getModelWaitPolicy('google/gemini-2.5-flash');
+      const explicitWait = getModelWaitPolicy('ollama/qwen2.5-coder:3b', 5000);
+      if (localSmallWait.maxWaitMs <= 90000 || localLargeWait.maxWaitMs < 45 * 60_000) {
+        throw new Error(`Expected longer model-aware local waits, got ${JSON.stringify({ localSmallWait, localLargeWait })}`);
+      }
+      if (cloudWait.maxWaitMs !== 8 * 60_000 || explicitWait.maxWaitMs !== 5000) {
+        throw new Error(`Unexpected cloud or explicit wait policy: ${JSON.stringify({ cloudWait, explicitWait })}`);
+      }
       if (!isAbortedError({ type: 'aborted', message: 'Step interrupted' })) {
         throw new Error('Expected aborted error object to match isAbortedError');
       }
@@ -439,7 +450,7 @@ async function main() {
         throw new Error('Missing qwen3:8b or qwen3-coder:30b in local model catalog');
       }
 
-      return `abortStop=1attempt, cd429=${Math.round(cd429 / 60000)}m, falseSkills=0, localCatalog=${cat.catalog.length}(ram=${cat.totalRamGb}GB)`;
+      return `modelWaits=adaptive (local ${Math.round(localSmallWait.maxWaitMs / 60000)}m–${Math.round(localLargeWait.maxWaitMs / 60000)}m, cloud ${Math.round(cloudWait.maxWaitMs / 60000)}m), abortStop=1attempt, cd429=${Math.round(cd429 / 60000)}m, falseSkills=0, localCatalog=${cat.catalog.length}(ram=${cat.totalRamGb}GB)`;
     })
   );
 

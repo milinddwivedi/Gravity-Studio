@@ -26,6 +26,7 @@ import type {
   FileNode,
   GeminiVaultState,
   ModelInfo,
+  ModelProgress,
   NavSection,
   NoteItem,
   OrchestrationStatus,
@@ -143,8 +144,8 @@ function msgSignature(list: SessionMessage[]): string {
 }
 
 const STANDARD_TAB_LABELS: Record<RightTab, string> = {
-  team: 'Team',
-  plan: 'Plan',
+  team: 'Agents',
+  plan: 'Artifacts',
   notepad: 'Notes',
   browser: 'Browser',
   files: 'Files',
@@ -152,8 +153,8 @@ const STANDARD_TAB_LABELS: Record<RightTab, string> = {
 };
 
 const DEFAULT_WORKBENCH_TABS: WorkbenchTab[] = [
-  { id: 'tab-team', kind: 'team', title: 'Team', closable: true },
-  { id: 'tab-plan', kind: 'plan', title: 'Plan', closable: true },
+  { id: 'tab-files', kind: 'files', title: 'Files', closable: true },
+  { id: 'tab-plan', kind: 'plan', title: 'Artifacts', closable: true },
   { id: 'tab-browser', kind: 'browser', title: 'Browser', closable: true }
 ];
 
@@ -162,6 +163,37 @@ function sanitizeTabsForStorage(tabs: WorkbenchTab[]): WorkbenchTab[] {
     .filter((t) => t.kind !== 'launcher' && t.kind !== 'task' && !(t.kind === 'image' && t.imageDataUrl))
     .slice(0, 12);
   return cleaned.length > 0 ? cleaned : DEFAULT_WORKBENCH_TABS;
+}
+
+function restoreWorkbenchState(
+  saved: { tabs?: WorkbenchTab[]; activeTabId?: string } | null | undefined,
+  defaultRightTab?: RightTab
+): { tabs: WorkbenchTab[]; activeTabId: string } {
+  const savedTabs = Array.isArray(saved?.tabs) ? saved!.tabs! : [];
+  const isLegacyDefault =
+    savedTabs.length === 3 &&
+    savedTabs.some((tab) => tab.id === 'tab-team' && tab.kind === 'team') &&
+    savedTabs.some((tab) => tab.id === 'tab-plan' && tab.kind === 'plan') &&
+    savedTabs.some((tab) => tab.id === 'tab-browser' && tab.kind === 'browser');
+  const tabs = isLegacyDefault
+    ? DEFAULT_WORKBENCH_TABS
+    : savedTabs.length > 0
+      ? savedTabs.map((tab) => ({
+          ...tab,
+          title:
+            tab.kind === 'team' && tab.title === 'Team'
+              ? 'Agents'
+              : tab.kind === 'plan' && tab.title === 'Plan'
+                ? 'Artifacts'
+                : tab.title
+        }))
+      : DEFAULT_WORKBENCH_TABS;
+  const requestedTab = defaultRightTab === 'team' ? 'files' : defaultRightTab || 'files';
+  const preferredId = isLegacyDefault && saved?.activeTabId === 'tab-team'
+    ? 'tab-files'
+    : saved?.activeTabId || `tab-${requestedTab}`;
+  const activeTabId = tabs.some((tab) => tab.id === preferredId) ? preferredId : tabs[0]?.id || 'tab-files';
+  return { tabs, activeTabId };
 }
 
 function flattenProjectPaths(nodes: FileNode[], baseDir: string, out: string[] = []): string[] {
@@ -182,7 +214,7 @@ export default function App() {
   const [studioState, setStudioState] = useState<StudioState | null>(null);
   const [activeNav, setActiveNav] = useState<NavSection>('chats');
   const [workbenchTabs, setWorkbenchTabs] = useState<WorkbenchTab[]>(DEFAULT_WORKBENCH_TABS);
-  const [activeWorkbenchTabId, setActiveWorkbenchTabId] = useState<string>('tab-team');
+  const [activeWorkbenchTabId, setActiveWorkbenchTabId] = useState<string>('tab-files');
   const [workbenchMaximized, setWorkbenchMaximized] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1460
@@ -219,6 +251,7 @@ export default function App() {
   const [busySessions, setBusySessions] = useState<Record<string, boolean>>({});
   const [busySessionProjectMap, setBusySessionProjectMap] = useState<Record<string, string>>({});
   const [liveModelBySession, setLiveModelBySession] = useState<Record<string, string>>({});
+  const [modelProgressBySession, setModelProgressBySession] = useState<Record<string, ModelProgress>>({});
   const [failoverHistoryBySession, setFailoverHistoryBySession] = useState<
     Record<string, Array<{ from: string; to: string; at: number }>>
   >({});
@@ -578,15 +611,9 @@ export default function App() {
       const proj =
         st.projects.find((p) => p.id === st.activeProjectId) || st.projects[0];
       const savedWb = proj?.id ? st.settings.workbenchTabsByProject?.[proj.id] : null;
-      if (savedWb && Array.isArray(savedWb.tabs) && savedWb.tabs.length > 0) {
-        setWorkbenchTabs(savedWb.tabs);
-        setActiveWorkbenchTabId(savedWb.activeTabId || savedWb.tabs[0].id);
-      } else {
-        setWorkbenchTabs(DEFAULT_WORKBENCH_TABS);
-        setActiveWorkbenchTabId(
-          st.settings.defaultRightTab ? `tab-${st.settings.defaultRightTab}` : 'tab-team'
-        );
-      }
+      const initialWorkbench = restoreWorkbenchState(savedWb, st.settings.defaultRightTab);
+      setWorkbenchTabs(initialWorkbench.tabs);
+      setActiveWorkbenchTabId(initialWorkbench.activeTabId);
       await refreshEngineData(proj?.path);
       if (proj?.path) await refreshSessions(proj.path);
 
@@ -635,6 +662,28 @@ export default function App() {
           const sid = evt.sessionID || activeSessionIdRef.current;
           if (sid && evt.model) {
             setLiveModelBySession((prev) => ({ ...prev, [sid]: evt.model }));
+            setModelProgressBySession((prev) => {
+              if (!prev[sid]) return prev;
+              const next = { ...prev };
+              delete next[sid];
+              return next;
+            });
+          }
+        } else if (evt.type === 'model-progress' && !evt.isChildSession) {
+          const sid = evt.sessionID || activeSessionIdRef.current;
+          if (sid) {
+            setModelProgressBySession((prev) => ({
+              ...prev,
+              [sid]: {
+                model: String(evt.model || ''),
+                elapsedMs: Number(evt.elapsedMs || 0),
+                sinceLastProgressMs: Number(evt.sinceLastProgressMs || 0),
+                hasOutput: Boolean(evt.hasOutput),
+                activeToolCount: Number(evt.activeToolCount || 0),
+                maxWaitMs: Number(evt.maxWaitMs || 0),
+                idleWaitMs: Number(evt.idleWaitMs || 0)
+              }
+            }));
           }
         } else if (evt.type === 'verification-result') {
           const ver: VerificationResult | null = evt.verification || null;
@@ -1321,15 +1370,9 @@ export default function App() {
     setTerminalLastExit(null);
     const proj = studioState.projects.find((p) => p.id === projectId);
     const savedWb = studioState.settings.workbenchTabsByProject?.[projectId];
-    if (savedWb && Array.isArray(savedWb.tabs) && savedWb.tabs.length > 0) {
-      setWorkbenchTabs(savedWb.tabs);
-      setActiveWorkbenchTabId(savedWb.activeTabId || savedWb.tabs[0].id);
-    } else {
-      setWorkbenchTabs(DEFAULT_WORKBENCH_TABS);
-      setActiveWorkbenchTabId(
-        studioState.settings.defaultRightTab ? `tab-${studioState.settings.defaultRightTab}` : 'tab-team'
-      );
-    }
+    const nextWorkbench = restoreWorkbenchState(savedWb, studioState.settings.defaultRightTab);
+    setWorkbenchTabs(nextWorkbench.tabs);
+    setActiveWorkbenchTabId(nextWorkbench.activeTabId);
     await updateStudioState({ activeProjectId: projectId });
     setActiveNav('chats');
     if (proj?.path) {
@@ -1483,13 +1526,14 @@ export default function App() {
     await updateSettings({ sessionTitles: { ...cur, [sessionId]: title } });
   };
 
-  const handleSend = async (rawText: string) => {
+  const handleSend = async (rawText: string, overrideModelKey?: string) => {
     if (!activeProject || (activeSessionId && busySessions[activeSessionId])) return;
     const userPrompt = rawText.trim() || (pendingAttachment ? 'Please analyze this screenshot.' : '');
     if (!userPrompt) return;
 
     const isGrillTurn = grillNextTurn || /^\/grill\b/i.test(userPrompt);
     const cleanPrompt = userPrompt.replace(/^\/grill\s*/i, '').trim() || userPrompt;
+    const requestModelKey = overrideModelKey || selectedModelKey;
     setGrillNextTurn(false);
 
     setDraftText('');
@@ -1514,7 +1558,13 @@ export default function App() {
       cancelledBySessionRef.current[sessionId] = false;
       setBusySessions((prev) => ({ ...prev, [sessionId]: true }));
       setBusySessionProjectMap((prev) => ({ ...prev, [sessionId]: targetProjectId }));
-      setLiveModelBySession((prev) => ({ ...prev, [sessionId]: selectedModelKey }));
+      setLiveModelBySession((prev) => ({ ...prev, [sessionId]: requestModelKey }));
+      setModelProgressBySession((prev) => {
+        if (!prev[sessionId]) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
 
       const files = pendingAttachment
         ? [{ uri: pendingAttachment.dataUrl, name: pendingAttachment.label }]
@@ -1564,16 +1614,12 @@ export default function App() {
           ? studioState?.customAgents.find((a) => a.id === projOverrides.defaultAgentId) || activeAgent
           : activeAgent;
 
-      if (mode !== 'fast' && !isGrillTurn) {
-        setRightTab('plan');
-      }
-
       const res = await window.gravityAPI.runOrchestratedTask({
         sessionID: sessionId,
         projectDir: targetProjectDir,
         userPrompt: effectivePrompt,
         agent: resolvedAgent,
-        model: selectedModelKey,
+        model: requestModelKey,
         mode,
         effort,
         permissionPreset,
@@ -1617,6 +1663,12 @@ export default function App() {
           delete next[doneSid];
           return next;
         });
+        setModelProgressBySession((prev) => {
+          if (!prev[doneSid]) return prev;
+          const next = { ...prev };
+          delete next[doneSid];
+          return next;
+        });
       }
     }
   };
@@ -1640,6 +1692,7 @@ export default function App() {
             ...cur,
             stage: 'cancelled',
             focusText: 'Stopped by user',
+            completedAt: Date.now(),
             steps: (cur.steps || []).map((s) =>
               s.status === 'in_progress' ? { ...s, status: 'error' } : s
             )
@@ -2435,7 +2488,7 @@ export default function App() {
                 setModelPickerOpen(true);
               }}
               onOpenSettings={() => {
-                setSettingsInitialTab('team');
+                setSettingsInitialTab('accounts');
                 setSettingsOpen(true);
               }}
               geminiVault={geminiVault}
@@ -2473,23 +2526,25 @@ export default function App() {
               paidStandbyOffer={paidStandbyOffer}
               onDismissPaidStandbyOffer={() => setPaidStandbyOffer(null)}
               onSwitchToLocalModel={() => {
-                const localPick =
-                  models.find((m) => m.key === 'ollama/qwen3-coder:30b') ||
-                  models.find((m) => m.key === 'ollama/qwen3:14b') ||
-                  models.find((m) => m.key === 'ollama/qwen2.5-coder:14b') ||
-                  models.find((m) => m.key === 'ollama/qwen3:8b') ||
-                  models.find((m) => m.key === 'ollama/qwen2.5-coder:7b') ||
-                  models.find((m) => m.isOffline);
+                const modelSize = (key: string) =>
+                  Number(key.match(/(?:^|[:\-])(\d+(?:\.\d+)?)b(?:$|[-_])/i)?.[1] || 4);
+                const localPick = models
+                  .filter((m) => m.isOffline)
+                  .sort((a, b) => modelSize(a.key) - modelSize(b.key) || a.name.localeCompare(b.name))[0];
                 if (localPick) {
                   userPickedModelRef.current = true;
                   setSelectedModelKey(localPick.key);
                   notify(`Switched to local PC model: ${localPick.name}`, 'success');
+                  return localPick.key;
                 }
+                notify('No local models are available yet. Open Models to install one.', 'info');
+                return null;
               }}
               messages={messages}
               permissions={permissions}
               onReplyPermission={handleReplyPermission}
               orchestration={orchestration}
+              modelProgress={activeSessionId ? modelProgressBySession[activeSessionId] || null : null}
               verification={verification}
               planApproval={planApproval}
               onRespondPlanApproval={handleRespondPlanApproval}
@@ -2504,9 +2559,9 @@ export default function App() {
                 if (cloudPick) {
                   userPickedModelRef.current = true;
                   setSelectedModelKey(cloudPick.key);
+                  setFailoverBanner(null);
+                  handleSend(promptText, cloudPick.key);
                 }
-                setFailoverBanner(null);
-                handleSend(promptText);
               }}
               onInterrupt={handleInterrupt}
               quickPrompts={studioState?.settings.quickPrompts || []}

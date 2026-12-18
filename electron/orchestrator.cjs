@@ -368,7 +368,7 @@ class GravityOrchestrator {
     prompt,
     displayPrompt,
     autoFailover = true,
-    timeoutMs = 45000,
+    timeoutMs = null,
     runState = null
   }) {
     if (runState?.cancelled) {

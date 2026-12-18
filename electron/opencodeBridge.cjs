@@ -69,6 +69,40 @@ function parseModelRef(modelStr) {
   };
 }
 
+function getModelWaitPolicy(modelRef, requestedTimeoutMs) {
+  const model = parseModelRef(modelRef);
+  if (Number.isFinite(Number(requestedTimeoutMs)) && Number(requestedTimeoutMs) > 0) {
+    const timeoutMs = Number(requestedTimeoutMs);
+    return { maxWaitMs: timeoutMs, idleWaitMs: timeoutMs, label: `${Math.ceil(timeoutMs / 1000)} seconds` };
+  }
+
+  if (model.providerID !== 'ollama') {
+    return { maxWaitMs: 8 * 60_000, idleWaitMs: 4 * 60_000, label: '8 minutes' };
+  }
+
+  const id = String(model.id || '').toLowerCase();
+  const size = Number(id.match(/(?:^|[:\-])(\d+(?:\.\d+)?)b(?:$|[-_])/i)?.[1] || 0);
+  if (size >= 24) return { maxWaitMs: 45 * 60_000, idleWaitMs: 18 * 60_000, label: '45 minutes' };
+  if (size >= 14) return { maxWaitMs: 35 * 60_000, idleWaitMs: 15 * 60_000, label: '35 minutes' };
+  if (size >= 7) return { maxWaitMs: 25 * 60_000, idleWaitMs: 12 * 60_000, label: '25 minutes' };
+  return { maxWaitMs: 15 * 60_000, idleWaitMs: 8 * 60_000, label: '15 minutes' };
+}
+
+function fingerprintMessages(messages, existingIds) {
+  return (messages || [])
+    .filter((message) => !existingIds.has(message.id))
+    .map((message) => {
+      const parts = (message.content || []).map((part) => {
+        const text = String(part.text || '');
+        const output = typeof part.state?.output === 'string' ? part.state.output : '';
+        return [part.type, part.name, part.state?.status, text.length, text.slice(-48), output.length,
+          part.state?.error ? String(part.state.error).slice(0, 48) : ''].join(':');
+      }).join('|');
+      return `${message.id}:${message.time?.updated || ''}:${message.time?.completed || ''}:${parts}`;
+    })
+    .join('\n');
+}
+
 class OpencodeBridge {
   constructor(options = {}) {
     this.cwd = options.cwd || process.cwd();
@@ -758,7 +792,11 @@ class OpencodeBridge {
     const emitSessionUpdates = opts.emitSessionUpdates !== false;
     const isCancelled = typeof opts.isCancelled === 'function' ? opts.isCancelled : null;
     const start = Date.now();
+    let lastProgressAt = start;
+    let lastFingerprint = '';
+    let lastProgressEventAt = 0;
     let finalCompletedAt = null;
+    const idleWaitMs = Number(opts.idleWaitMs) > 0 ? Number(opts.idleWaitMs) : timeoutMs;
 
     while (Date.now() - start < timeoutMs) {
       if (isCancelled && isCancelled()) {
@@ -784,9 +822,36 @@ class OpencodeBridge {
       }
 
       const newMessages = messages.filter((m) => !existingIds.has(m.id));
+      const fingerprint = fingerprintMessages(messages, existingIds);
+      if (fingerprint !== lastFingerprint) {
+        lastFingerprint = fingerprint;
+        lastProgressAt = Date.now();
+      }
       const newAssistants = newMessages.filter((m) => m.type === 'assistant');
       const latest = newAssistants[newAssistants.length - 1];
       const hasIdleAfter = newMessages.some((m) => m.type === 'idle');
+      const activeToolCount = newAssistants.reduce(
+        (count, msg) => count + (msg.content || []).filter((part) =>
+          part.type === 'tool' && ['running', 'streaming'].includes(String(part.state?.status || '').toLowerCase())
+        ).length,
+        0
+      );
+
+      if (Date.now() - lastProgressEventAt >= 15_000) {
+        lastProgressEventAt = Date.now();
+        this.onEvent({
+          type: 'model-progress',
+          sessionID,
+          isChildSession: Boolean(opts.isChildSession),
+          model: opts.modelKey || '',
+          elapsedMs: Date.now() - start,
+          sinceLastProgressMs: Date.now() - lastProgressAt,
+          hasOutput: newAssistants.some((msg) => (msg.content || []).some((part) => part.type === 'text' && part.text?.trim())),
+          activeToolCount,
+          maxWaitMs: timeoutMs,
+          idleWaitMs
+        });
+      }
 
       // Guard: if the model invoked OpenCode's blocking interactive "question" tool,
       // interrupt immediately and convert questions into plain Markdown chat text.
@@ -881,9 +946,13 @@ class OpencodeBridge {
         };
       }
 
+      const idleForMs = Date.now() - lastProgressAt;
+      if (activeToolCount === 0 && idleForMs >= idleWaitMs) {
+        throw new Error(`The model stopped making progress after ${Math.ceil(idleForMs / 60_000)} minutes. The request is still safe to retry.`);
+      }
       await new Promise((r) => setTimeout(r, 700));
     }
-    throw new Error('Timed out waiting for AI response');
+    throw new Error(`The model did not finish within ${opts.maxWaitLabel || Math.ceil(timeoutMs / 60_000) + ' minutes'}. The request is still safe to retry.`);
   }
 
   async sendPromptAndWait({
@@ -894,12 +963,13 @@ class OpencodeBridge {
     metadata,
     model,
     autoFailover = true,
-    timeoutMs = 90000,
+    timeoutMs = null,
     isChildSession = false,
     emitSessionUpdates = !isChildSession,
     isCancelled = null
   }) {
     const currentModel = parseModelRef(model);
+    const requestedTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : null;
     const candidates = [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];
 
     if (autoFailover) {
@@ -972,6 +1042,14 @@ class OpencodeBridge {
         }
         const candidate = orderedCandidates[i];
         const candidateKey = `${candidate.providerID}/${candidate.id}`;
+        const waitPolicy = getModelWaitPolicy(candidate, requestedTimeoutMs);
+        if (i > 0 && !requestedTimeoutMs) {
+          const fallbackMaxMs = candidate.providerID === 'ollama' ? 8 * 60_000 : 4 * 60_000;
+          const fallbackIdleMs = candidate.providerID === 'ollama' ? 4 * 60_000 : 2 * 60_000;
+          waitPolicy.maxWaitMs = Math.min(waitPolicy.maxWaitMs, fallbackMaxMs);
+          waitPolicy.idleWaitMs = Math.min(waitPolicy.idleWaitMs, fallbackIdleMs);
+          waitPolicy.label = `${Math.ceil(waitPolicy.maxWaitMs / 60_000)} minute fallback window`;
+        }
         try {
           const before = await this.getMessages(sessionID);
           const existingIds = new Set(before.map((m) => m.id));
@@ -1011,9 +1089,13 @@ class OpencodeBridge {
             },
             model: candidate
           });
-          const result = await this.waitForTurnCompletion(sessionID, existingIds, timeoutMs, {
+          const result = await this.waitForTurnCompletion(sessionID, existingIds, waitPolicy.maxWaitMs, {
             emitSessionUpdates,
-            isCancelled
+            isCancelled,
+            idleWaitMs: waitPolicy.idleWaitMs,
+            maxWaitLabel: waitPolicy.label,
+            isChildSession,
+            modelKey: candidateKey
           });
           if (isAbortedError(result.error) || (typeof isCancelled === 'function' && isCancelled())) {
             return {
@@ -1124,6 +1206,14 @@ class OpencodeBridge {
           }
           this.markModelUnhealthy(candidateKey, getCooldownForError(err));
           lastError = err;
+          if (i > 0 && /timed out|timeout|stopped making progress|did not finish within/i.test(String(err?.message || err))) {
+            return {
+              ok: false,
+              error: err.message || String(err),
+              messages: await this.getMessages(sessionID).catch(() => []),
+              model: candidate
+            };
+          }
           if (
             candidate.providerID === 'google' &&
             isQuotaOrAuthError(err) &&
@@ -1363,6 +1453,7 @@ module.exports = {
   isAbortedError,
   isQuotaOrAuthError,
   getCooldownForError,
+  getModelWaitPolicy,
   scoreGoogleCodingModel,
   rankGoogleCodingModels,
   DEFAULT_FAILOVER_CHAIN

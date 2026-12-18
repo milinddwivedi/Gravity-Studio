@@ -54,6 +54,7 @@ import type {
   GeminiVaultState,
   IntelligenceMode,
   ModelInfo,
+  ModelProgress,
   OrchestrationStatus,
   PermissionPreset,
   PermissionRequest,
@@ -109,6 +110,7 @@ interface ChatCanvasProps {
   permissions: PermissionRequest[];
   onReplyPermission: (requestId: string, decision: 'once' | 'always' | 'reject') => void;
   orchestration: OrchestrationStatus | null;
+  modelProgress?: ModelProgress | null;
   verification: VerificationResult | null;
   planApproval: PlanApprovalRequest | null;
   onRespondPlanApproval: (approved: boolean, feedback?: string) => void;
@@ -310,6 +312,27 @@ function summarizeFriendlyErrors(errs: SessionMessage[]) {
       desc: 'This run was stopped before it finished. You can retry or send a new instruction below.'
     };
   }
+  if (/timed out|timeout|stopped making progress|did not finish within/i.test(joined)) {
+    return {
+      kind: 'timeout' as const,
+      title: 'The model took too long to finish',
+      desc: 'Your request is still safe to retry. Large local models can need several minutes to load and answer. Try again with a smaller model, keep waiting with the larger model, or switch to Gemini.'
+    };
+  }
+  if (/ECONNREFUSED|could not connect|connection refused|ollama.*not running|fetch failed/i.test(joined)) {
+    return {
+      kind: 'offline' as const,
+      title: 'Gravity Studio could not reach the model service',
+      desc: 'Ollama or the selected provider is not responding. Check that Ollama is open, then retry; you can also switch to a connected Gemini model.'
+    };
+  }
+  if (/401|403|invalid api key|unauthorized|authentication/i.test(joined)) {
+    return {
+      kind: 'auth' as const,
+      title: 'The provider did not accept its saved connection',
+      desc: 'Reconnect the provider in Settings → Accounts, then retry. Your conversation and request are still here.'
+    };
+  }
   if (/model is unavailable|provider\.invalid-request|400|503/i.test(joined)) {
     return {
       kind: 'unavailable' as const,
@@ -322,6 +345,24 @@ function summarizeFriendlyErrors(errs: SessionMessage[]) {
     title: 'Could not get a response from AI',
     desc: 'The model timed out or returned an error. Retry, use a local PC model, or check your connection.'
   };
+}
+
+function explainOrchestrationFailure(status: OrchestrationStatus): string {
+  const raw = String(status.focusText || '').toLowerCase();
+  if (status.stage === 'cancelled') return 'You stopped this run. Any changes already made are still visible in Files.';
+  if (/timed out|timeout|stopped making progress|did not finish within/.test(raw)) {
+    return 'The selected model stopped responding before it finished. Your request is still here; try again with a faster model or switch to Gemini.';
+  }
+  if (/ollama|connection refused|could not connect|fetch failed|unavailable/.test(raw)) {
+    return 'Gravity Studio could not reach the selected model service. Check that Ollama is open or switch to a connected Gemini model.';
+  }
+  if (/permission|approval|denied/.test(raw)) {
+    return 'The run needs an approval or permission before it can continue. Review the request above and approve it, or send a different instruction.';
+  }
+  const failedStep = status.steps.find((step) => step.status === 'error');
+  return failedStep
+    ? `The run stopped during “${failedStep.title}”. Open the details below to see the reason and choose a next step.`
+    : 'The run stopped before it could confirm completion. Open the details below to see the reason.';
 }
 
 function formatConciseErrorLine(m: SessionMessage): string {
@@ -639,6 +680,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   permissions,
   onReplyPermission,
   orchestration,
+  modelProgress,
   verification,
   planApproval,
   onRespondPlanApproval,
@@ -743,6 +785,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const [chatSearchIdx, setChatSearchIdx] = useState(0);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [busySeconds, setBusySeconds] = useState(0);
+  const [runSummaryDetailsOpen, setRunSummaryDetailsOpen] = useState(false);
   const [composerDragOver, setComposerDragOver] = useState(false);
   const [orchDetailsOpen, setOrchDetailsOpen] = useState(false);
   const [filesBarExpanded, setFilesBarExpanded] = useState(false);
@@ -940,6 +983,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   }, [messages, isBusy, voiceReadAloud, voiceLanguage]);
 
   const visibleMessages = collapseVisibleMessages(messages);
+  const lastUserPrompt = [...visibleMessages].reverse().find((message) => message.type === 'user');
+  const retryPrompt = lastUserPrompt?.metadata?.displayPrompt || lastUserPrompt?.text || '';
+  const canRetryWithCloud = Boolean(onRetryWithCloud && models.some((model) => !model.isOffline));
 
   const chatSearchMatchIds = useMemo(() => {
     const q = chatSearchQuery.trim().toLowerCase();
@@ -1324,6 +1370,29 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
   const stepsDoneCount = (orchestration?.steps || []).filter((s) => s.status === 'done').length;
   const stepsTotalCount = (orchestration?.steps || []).length;
+  const runIsTerminal = Boolean(
+    orchestration?.completedAt && ['done', 'error', 'cancelled'].includes(orchestration.stage) && !isBusy
+  );
+  const runVerification =
+    verification &&
+    (!orchestration?.startedAt || !verification.timestamp || verification.timestamp >= orchestration.startedAt)
+      ? verification
+      : null;
+  const runHasIssues = Boolean(
+    orchestration &&
+      (orchestration.stage === 'error' ||
+        orchestration.stage === 'cancelled' ||
+        runVerification?.ok === false)
+  );
+  const changedFileCount = Math.max(
+    gitDiffSummary?.files.length || 0,
+    runVerification?.gitDiff?.changedFiles?.length || 0
+  );
+  const successfulChecks = runVerification?.checks?.filter((check) => check.ok).length || 0;
+  const totalChecks = runVerification?.checks?.length || 0;
+  const runElapsedSeconds = orchestration?.startedAt && orchestration?.completedAt
+    ? Math.max(1, Math.round((orchestration.completedAt - orchestration.startedAt) / 1000))
+    : 0;
 
   return (
     <main className="center-stage" style={{ position: 'relative' }}>
@@ -2382,6 +2451,16 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
             if (msg._groupedErrors && msg._groupedErrors.length > 0) {
               const errs = msg._groupedErrors;
+              const relatedUserMessage = [...visibleMessages]
+                .slice(0, msgIdx)
+                .reverse()
+                .find((entry) => entry.type === 'user');
+              const retryErrorPrompt =
+                relatedUserMessage?.metadata?.displayPrompt || relatedUserMessage?.text || '';
+              const failedModel = errs[errs.length - 1]?.model;
+              const failedModelKey = failedModel?.providerID && failedModel?.id
+                ? `${failedModel.providerID}/${failedModel.id}`
+                : undefined;
               let hasSuccessLaterInTurn = false;
               for (let j = msgIdx + 1; j < visibleMessages.length; j++) {
                 const later = visibleMessages[j];
@@ -2460,7 +2539,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           }
                         }}
                       >
-                        Use Local PC Model
+                        Use a Faster Local Model
                       </button>
                     )}
                     {summary.kind !== 'aborted' && onOpenLocalModels && (
@@ -2469,7 +2548,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         style={{ height: 29, fontSize: 11.5, padding: '0 12px' }}
                         onClick={onOpenLocalModels}
                       >
-                        <Download size={12} /> Download Bigger Local Model
+                        <Download size={12} /> Explore Local Models
                       </button>
                     )}
                     {summary.kind !== 'aborted' && onOpenSettings && (
@@ -2484,20 +2563,21 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     <button
                       className="m3-chip"
                       style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
-                      disabled={isBusy}
-                      onClick={() => {
-                        const lastUser = [...visibleMessages]
-                          .slice(0, msgIdx)
-                          .reverse()
-                          .find((u) => u.type === 'user');
-                        if (lastUser) {
-                          const p = lastUser.metadata?.displayPrompt || lastUser.text || '';
-                          (onRetryWithCloud || onSend)(p);
-                        }
-                      }}
+                      disabled={isBusy || !retryErrorPrompt}
+                      onClick={() => retryErrorPrompt && onSend(retryErrorPrompt, failedModelKey)}
                     >
-                      <RotateCcw size={11} /> Retry
+                      <RotateCcw size={11} /> Retry same model
                     </button>
+                    {canRetryWithCloud && summary.kind !== 'aborted' && (
+                      <button
+                        className="m3-chip"
+                        style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                        disabled={isBusy || !retryErrorPrompt}
+                        onClick={() => retryErrorPrompt && onRetryWithCloud?.(retryErrorPrompt)}
+                      >
+                        <Cloud size={11} /> Try Gemini / cloud
+                      </button>
+                    )}
                     <button
                       className="m3-chip"
                       style={{ height: 26, fontSize: 11, padding: '0 8px' }}
@@ -3079,6 +3159,148 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       <span>{s.title}</span>
                     </span>
                     <span style={{ fontSize: 10.5, opacity: 0.65 }}>{s.model.split('/').pop()}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {busySeconds >= 20 && (
+              <div
+                data-testid="model-wait-guidance"
+                style={{
+                  marginLeft: 20,
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
+                  color: 'var(--md-sys-color-on-surface-variant)'
+                }}
+              >
+                {(modelProgress?.activeToolCount || 0) > 0
+                  ? 'Gravity Studio is using project tools now. Tool activity and results will appear above as they finish.'
+                  : modelProgress?.hasOutput
+                    ? 'The model has started responding. This may take a few minutes for a large local model; you can stop the run at any time.'
+                    : 'The model is still preparing its reply. Large local models can take several minutes; Gravity Studio will keep waiting and show the result here.'}
+              </div>
+            )}
+          </div>
+        )}
+
+        {runIsTerminal && orchestration && (
+          <div
+            data-testid="run-summary-card"
+            className="m3-card"
+            style={{
+              padding: '12px 14px',
+              borderRadius: 12,
+              background: runHasIssues
+                ? 'var(--md-sys-color-error-container)'
+                : 'var(--md-sys-color-surface-container-low)',
+              color: runHasIssues
+                ? 'var(--md-sys-color-on-error-container)'
+                : 'var(--md-sys-color-on-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 650, fontSize: 13 }}>
+              {runHasIssues ? <ShieldAlert size={15} /> : <CheckCircle2 size={15} />}
+              <span>
+                {orchestration.stage === 'cancelled'
+                  ? 'Run stopped'
+                  : orchestration.stage === 'error'
+                    ? 'I could not finish this run'
+                    : runVerification?.ok === false
+                      ? 'Changes are ready, but checks need attention'
+                      : orchestration.focusText.toLowerCase().includes('waiting for your answers')
+                        ? 'I’m ready for your answers'
+                        : 'Run complete'}
+              </span>
+              {runElapsedSeconds > 0 && (
+                <span style={{ marginLeft: 'auto', opacity: 0.72, fontWeight: 450, fontSize: 11 }}>
+                  {runElapsedSeconds < 60
+                    ? `${runElapsedSeconds}s`
+                    : `${Math.floor(runElapsedSeconds / 60)}m ${runElapsedSeconds % 60}s`}
+                </span>
+              )}
+            </div>
+
+            {runHasIssues ? (
+              <div style={{ fontSize: 12, lineHeight: 1.5 }}>
+                {explainOrchestrationFailure(orchestration)}
+                {runVerification?.ok === false && runVerification.summary
+                  ? ` Checks found an issue: ${runVerification.summary}`
+                  : ''}
+              </div>
+            ) : (
+              <div style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.9 }}>
+                {totalChecks > 0
+                  ? `${successfulChecks} of ${totalChecks} checks passed.`
+                  : orchestration.focusText.toLowerCase().includes('waiting for your answers')
+                    ? 'I have prepared the questions and will wait before making any code changes.'
+                    : 'I’ve finished the work and the result is in this conversation.'}
+                {changedFileCount > 0
+                  ? ` ${changedFileCount} project file${changedFileCount === 1 ? '' : 's'} changed.`
+                  : ''}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {changedFileCount > 0 && onOpenReviewInRightPanel && (
+                <button
+                  className="m3-btn m3-btn-tonal"
+                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                  onClick={onOpenReviewInRightPanel}
+                >
+                  <FileDiff size={12} /> View file changes
+                </button>
+              )}
+              {!runHasIssues && changedFileCount > 0 && (
+                <button
+                  className="m3-chip"
+                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                  onClick={() => {
+                    onChangeDraft('Help me test the change you just made. Tell me what to click and what I should look for.');
+                  }}
+                >
+                  <Sparkles size={11} /> Help me test it
+                </button>
+              )}
+              {runHasIssues && retryPrompt && (
+                <button
+                  className="m3-chip"
+                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                  onClick={() => onSend(retryPrompt)}
+                >
+                  <RotateCcw size={11} /> Try again
+                </button>
+              )}
+              {runHasIssues && canRetryWithCloud && retryPrompt && (
+                <button
+                  className="m3-chip"
+                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                  onClick={() => onRetryWithCloud?.(retryPrompt)}
+                >
+                  <Cloud size={11} /> Try Gemini
+                </button>
+              )}
+              {runHasIssues && (
+                <button
+                  className="m3-chip"
+                  style={{ height: 27, fontSize: 11, padding: '0 8px' }}
+                  onClick={() => setRunSummaryDetailsOpen((value) => !value)}
+                >
+                  {runSummaryDetailsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                  {runSummaryDetailsOpen ? 'Hide details' : 'Why it stopped'}
+                </button>
+              )}
+            </div>
+
+            {runSummaryDetailsOpen && runHasIssues && (
+              <div className="ag-collapse-panel" style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11.5 }}>
+                <div>{orchestration.focusText}</div>
+                {orchestration.steps.map((step) => (
+                  <div key={step.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                    <span>{step.title}</span>
+                    <span style={{ opacity: 0.75 }}>{step.status.replace('_', ' ')}</span>
                   </div>
                 ))}
               </div>

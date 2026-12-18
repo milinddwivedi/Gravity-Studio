@@ -214,7 +214,7 @@ const DEFAULT_STATE = {
     orchestrationModels: DEFAULT_ORCHESTRATION_MODELS,
     builderFollowsChatModel: true,
     rightPanelWidth: 450,
-    defaultRightTab: 'team',
+    defaultRightTab: 'files',
     pinnedSessionIds: [],
     archivedSessionIds: [],
     sessionTitles: {},
@@ -371,6 +371,31 @@ class StudioStore {
           settings: mergedSettings,
           customAgents: mergedAgents.length > 0 ? mergedAgents : DEFAULT_AGENTS
         };
+        let workbenchMigrated = false;
+        if (merged.settings.defaultRightTab === 'team') {
+          merged.settings.defaultRightTab = 'files';
+          workbenchMigrated = true;
+        }
+        for (const savedWorkbench of Object.values(merged.settings.workbenchTabsByProject || {})) {
+          if (!savedWorkbench || !Array.isArray(savedWorkbench.tabs)) continue;
+          savedWorkbench.tabs = savedWorkbench.tabs.map((tab) => ({
+            ...tab,
+            title:
+              tab.kind === 'team' && tab.title === 'Team'
+                ? 'Agents'
+                : tab.kind === 'plan' && tab.title === 'Plan'
+                  ? 'Artifacts'
+                  : tab.title
+          }));
+          if (savedWorkbench.activeTabId === 'tab-team') {
+            const fileTab = savedWorkbench.tabs.find((tab) => tab.id === 'tab-files' || tab.kind === 'files');
+            if (fileTab) {
+              savedWorkbench.activeTabId = fileTab.id;
+              workbenchMigrated = true;
+            }
+          }
+        }
+        if (workbenchMigrated) this.saveState(merged);
         return merged;
       }
     } catch {

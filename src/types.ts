@@ -337,6 +337,16 @@ export interface OrchestrationStatus {
   completedAt?: number;
 }
 
+export interface ModelProgress {
+  model: string;
+  elapsedMs: number;
+  sinceLastProgressMs: number;
+  hasOutput: boolean;
+  activeToolCount: number;
+  maxWaitMs: number;
+  idleWaitMs: number;
+}
+
 export interface VerificationCheck {
   name: string;
   command: string;
