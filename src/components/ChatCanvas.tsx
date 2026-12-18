@@ -2198,7 +2198,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 margin: '0 0 8px'
               }}
             >
-              What shall we build next?
+              What would you like to build?
             </h1>
             <p
               style={{

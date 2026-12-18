@@ -62,10 +62,10 @@
       "category": "Conversation",
       "name": "@ Mentions & Message Actions",
       "reference": "@ file mentions, Copy, Quote, Edit/Resend, Retry",
-      "current": "@ file/folder picker (keyboard navigable) & clipboard image paste, / commands, Copy, Quote, Edit/Resend, Retry, Fork from message, Ctrl+F in-chat search, sticky Jump-to-Latest, language badges on code blocks, clickable file links; composer model remains independent of specialist selection; compact 6px message gaps, 2px/4px assistant-turn vertical padding and 20px action rows",
+      "current": "@ file/folder picker (keyboard navigable) & clipboard image paste, / commands, Copy, Quote, Edit/Resend, Retry, Fork from message, Ctrl+F in-chat search, sticky Jump-to-Latest, language badges on code blocks, clickable file links; composer model remains independent of specialist selection; compact 6px message gaps, 2px/4px assistant-turn vertical padding, 20px action rows, and updated empty-chat headline",
       "status": "Working",
       "severity": "P2",
-      "evidence": "T-02 npm.cmd run verify typecheck/build passed + T-06 hoverNoShift=true, run-controls fit and consoleErrors=0; light/dark screenshot audit found no visible clipping or contrast regressions. The requested live self-edit prompt was sent and awaited, but both local and alternate free-cloud routes returned ECONNREFUSED, so no agent edit or final response was produced.",
+      "evidence": "npm.cmd run verify passed; full regression T-01..T-14 passed 14/14 (T-06 consoleErrors=0, dark=dark/emerald; light/dark screenshots were reviewed after the spacing change). Local qwen2.5-coder:3b returned READY in Ollama and Gravity Studio; Studio auto-check passed typecheck/build. The live edit request targeted ParityDashboardView.tsx instead of the confirmed ChatCanvas.tsx source and made no change; the one-line copy was then applied to the confirmed source and verified with the build and regression suite.",
       "missing": "",
       "testId": "T-02, T-06"
     },
