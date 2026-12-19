@@ -3,7 +3,14 @@ const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { syncOllamaModelsToOpenCodeConfig } = require('./ollamaManager.cjs');
+const {
+  syncOllamaModelsToOpenCodeConfig,
+  getOllamaBaseUrl,
+  getConfiguredContextLength,
+  fetchOllamaTags,
+  inspectOllamaModel
+} = require('./ollamaManager.cjs');
+const { parseStructuredToolCall, executeWorkspaceTool } = require('./localToolFallback.cjs');
 
 const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
@@ -19,6 +26,15 @@ const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'tidepool-alpha-free', label: 'Tidepool Alpha Free' },
   { providerID: 'ollama', id: 'qwen2.5-coder:3b', label: 'Offline Coding - Qwen 2.5 Coder 3B' }
 ];
+
+const LOCAL_STRUCTURED_TOOL_GUIDE = [
+  '[Gravity Studio local tool adapter]',
+  'Native tool calling is unavailable for this local model. If you need a project action, return exactly one JSON object and nothing else using this shape:',
+  '{"name":"read_file","arguments":{"path":"relative/file/path"}}',
+  'Allowed names: read_file, list_files, search_files, edit_file.',
+  'Use relative project paths. For edit_file, provide path, oldText, and newText; Gravity Studio will require one-time user approval before changing the existing file.',
+  'Never request a shell command, script, network access, deletion, or a tool name outside this list. If the task cannot be completed with these tools, explain the limitation in normal text.'
+].join('\n');
 
 function findFreePort() {
   return new Promise((resolve, reject) => {
@@ -168,6 +184,8 @@ class OpencodeBridge {
     this.activeRequestCount = 0;
     this.modelCooldowns = new Map();
     this.cachedGoogleCodingModels = [];
+    this.sessionDirectories = new Map();
+    this.pendingLocalApprovals = new Map();
   }
 
   isModelCoolingDown(modelKey) {
@@ -213,7 +231,7 @@ class OpencodeBridge {
       ...process.env,
       OPENCODE_PASSWORD: this.password,
       OLLAMA_MODELS: process.env.OLLAMA_MODELS || 'M:\\OllamaModels',
-      OLLAMA_CONTEXT_LENGTH: process.env.OLLAMA_CONTEXT_LENGTH || '32768'
+      OLLAMA_CONTEXT_LENGTH: process.env.OLLAMA_CONTEXT_LENGTH || String(getConfiguredContextLength())
     };
 
     this.proc = spawn(cliPath, ['serve', '--port', String(this.port)], {
@@ -393,16 +411,13 @@ class OpencodeBridge {
         }
       })(),
       (async () => {
-        try {
-          const res = await fetch('http://127.0.0.1:11434/api/tags', {
-            signal: AbortSignal.timeout(2500)
-          });
-          if (!res.ok) return { ok: false, models: [], error: `Ollama returned HTTP ${res.status}.` };
-          const json = await res.json();
-          return { ok: true, models: (json.models || []).map((m) => m.name) };
-        } catch (e) {
-          return { ok: false, models: [], error: e.message };
-        }
+        const status = await fetchOllamaTags(2500);
+        return {
+          ok: status.running,
+          models: (status.models || []).map((m) => m.name),
+          baseUrl: getOllamaBaseUrl(),
+          error: status.error || undefined
+        };
       })(),
       (async () => {
         try {
@@ -634,10 +649,14 @@ class OpencodeBridge {
     const models = [];
     const seen = new Set();
 
-    const addLine = (rawLine) => {
+    const addLine = (rawLine, modelCapabilities = null) => {
       const key = rawLine.trim();
       if (!key || !key.includes('/')) return;
-      if (seen.has(key)) return;
+      if (seen.has(key)) {
+        const existing = models.find((item) => item.key === key);
+        if (existing && modelCapabilities) Object.assign(existing, modelCapabilities);
+        return;
+      }
       seen.add(key);
       const { providerID, id } = parseModelRef(key);
       const meta = friendlyCatalog[key];
@@ -669,7 +688,8 @@ class OpencodeBridge {
           key.endsWith('/free') ||
           isGoogle ||
           isOffline,
-        rank: meta?.rank || (isOffline ? 65 : 50)
+          rank: meta?.rank || (isOffline ? 65 : 50),
+          ...(modelCapabilities || {})
       });
     };
 
@@ -678,17 +698,20 @@ class OpencodeBridge {
     }
 
     // Also include live Ollama tags so any newly pulled model appears right away
-    try {
-      const res = await fetch('http://127.0.0.1:11434/api/tags', {
-        signal: AbortSignal.timeout(2000)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        for (const m of json.models || []) {
-          addLine(`ollama/${m.name}`);
-        }
+    const localStatus = await fetchOllamaTags(2000);
+    if (localStatus.running) {
+      for (const m of localStatus.models || []) {
+        const capability = await inspectOllamaModel(m.name);
+        addLine(`ollama/${m.name}`, capability.available ? {
+          capabilities: capability.capabilities,
+          nativeToolCalling: capability.nativeToolCalling,
+          vision: capability.vision,
+          thinking: capability.thinking,
+          contextLength: capability.contextLength,
+          capabilitySource: capability.capabilitySource
+        } : null);
       }
-    } catch {}
+    }
 
     const rankedGoogleKeys = rankGoogleCodingModels(models.map((m) => m.key));
     this.cachedGoogleCodingModels = rankedGoogleKeys;
@@ -750,7 +773,25 @@ class OpencodeBridge {
     }
     if (model) body.model = parseModelRef(model);
     const res = await this.request('POST', '/api/session', body);
-    return res?.data || res;
+    const session = res?.data || res;
+    if (session?.id && directory) this.sessionDirectories.set(session.id, path.resolve(directory));
+    return session;
+  }
+
+  async getSessionDirectory(sessionID) {
+    const cached = this.sessionDirectories.get(sessionID);
+    if (cached) return cached;
+    try {
+      const res = await this.request('GET', `/api/session/${encodeURIComponent(sessionID)}`);
+      const session = res?.data || res;
+      const directory = session?.directory || session?.location?.directory || session?.workspace?.directory;
+      if (directory) {
+        const resolved = path.resolve(directory);
+        this.sessionDirectories.set(sessionID, resolved);
+        return resolved;
+      }
+    } catch {}
+    return null;
   }
 
   async deleteSession(sessionID) {
@@ -785,6 +826,12 @@ class OpencodeBridge {
   }
 
   async replyPermission(sessionID, requestID, decision, message = null) {
+    const localRequest = this.pendingLocalApprovals.get(requestID);
+    if (localRequest && localRequest.sessionID === sessionID) {
+      this.pendingLocalApprovals.delete(requestID);
+      localRequest.resolve(decision === 'reject' ? 'reject' : 'once');
+      return { ok: true, localToolApproval: true };
+    }
     const body = { decision };
     if (message) body.message = message;
     return this.request(
@@ -796,6 +843,114 @@ class OpencodeBridge {
 
   async interruptSession(sessionID) {
     return this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/interrupt`, {});
+  }
+
+  emitLocalToolActivity(sessionID, id, name, status, input, output = '', error = '') {
+    const activity = {
+      id,
+      name,
+      status,
+      title: `${status === 'running' ? 'Using' : status === 'error' ? 'Could not use' : 'Used'} ${name.replace(/_/g, ' ')}`,
+      input,
+      output,
+      error,
+      updatedAt: Date.now()
+    };
+    this.onEvent({ type: 'local-tool-activity', sessionID, activity });
+    return activity;
+  }
+
+  async requestLocalToolApproval(sessionID, request, isCancelled) {
+    const requestID = `local-tool-${crypto.randomBytes(8).toString('hex')}`;
+    let resolveDecision;
+    const response = new Promise((resolve) => { resolveDecision = resolve; });
+    this.pendingLocalApprovals.set(requestID, { sessionID, resolve: resolveDecision });
+    const permission = {
+      id: requestID,
+      type: 'edit',
+      title: `Edit ${request.path} (one exact text replacement)`,
+      pattern: request.path,
+      metadata: { source: 'local-model-tool-fallback', oneTimeOnly: true }
+    };
+    this.onEvent({ type: 'local-tool-approval-requested', sessionID, permissions: [permission] });
+
+    const deadline = Date.now() + 5 * 60_000;
+    while (Date.now() < deadline) {
+      if (typeof isCancelled === 'function' && isCancelled()) {
+        this.pendingLocalApprovals.delete(requestID);
+        this.onEvent({ type: 'local-tool-approval-resolved', sessionID, requestID });
+        return 'reject';
+      }
+      let timerId = null;
+      const decision = await Promise.race([
+        response,
+        new Promise((resolve) => { timerId = setTimeout(() => resolve(null), 250); })
+      ]);
+      if (timerId) clearTimeout(timerId);
+      if (decision) {
+        this.onEvent({ type: 'local-tool-approval-resolved', sessionID, requestID });
+        return decision;
+      }
+    }
+    this.pendingLocalApprovals.delete(requestID);
+    this.onEvent({ type: 'local-tool-approval-resolved', sessionID, requestID });
+    return 'reject';
+  }
+
+  async runLocalStructuredTool({ sessionID, text, workspaceDir, isCancelled, onActivity, isChildSession = false }) {
+    const parsed = parseStructuredToolCall(text);
+    if (!parsed) return { handled: false };
+    if (!parsed.ok) return { handled: true, ok: false, error: parsed.error };
+    if (isChildSession && parsed.tool === 'edit_file') {
+      return { handled: true, ok: false, error: 'This file edit needs a one-time approval in the main chat. The child agent cannot approve it, so no file was changed.' };
+    }
+
+    const root = workspaceDir || await this.getSessionDirectory(sessionID);
+    if (!root) {
+      return { handled: true, ok: false, error: 'Gravity Studio could not confirm this conversation’s project folder, so it did not run the model’s tool request.' };
+    }
+    const activityId = `local-tool-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const input = { ...parsed.arguments };
+    const startedActivity = this.emitLocalToolActivity(sessionID, activityId, parsed.tool, 'running', input);
+    if (typeof onActivity === 'function') {
+      try {
+        onActivity({ id: activityId, title: startedActivity.title, name: parsed.tool, status: 'running', updatedAt: startedActivity.updatedAt });
+      } catch {}
+    }
+    const publish = (status, output, error = '') => {
+      const activity = this.emitLocalToolActivity(sessionID, activityId, parsed.tool, status, input, output, error);
+      if (typeof onActivity === 'function') {
+        try {
+          onActivity({
+            id: activityId,
+            title: activity.title,
+            name: parsed.tool,
+            status,
+            result: output,
+            error,
+            updatedAt: activity.updatedAt,
+            technicalDetails: JSON.stringify({ tool: parsed.tool, input, output, error }, null, 2)
+          });
+        } catch {}
+      }
+    };
+
+    let result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root });
+    if (result.requiresApproval) {
+      const decision = await this.requestLocalToolApproval(sessionID, result, isCancelled);
+      if (decision !== 'once') {
+        const error = isCancelled?.() ? 'The edit was stopped before approval.' : 'The edit was not approved, so the file was left unchanged.';
+        publish(isCancelled?.() ? 'error' : 'error', '', error);
+        return { handled: true, ok: false, error, tool: parsed.tool, path: result.path };
+      }
+      result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, approved: true });
+    }
+    if (!result.ok) {
+      publish('error', '', result.error || 'The local tool could not finish.');
+      return { handled: true, ok: false, error: result.error || 'The local tool could not finish.', tool: parsed.tool };
+    }
+    publish('done', result.output || `${parsed.tool.replace(/_/g, ' ')} finished for ${result.path || '.'}.`);
+    return { handled: true, ok: true, tool: parsed.tool, path: result.path, output: result.output || '' };
   }
 
   async listBuiltinSkills(directory) {
@@ -1035,6 +1190,7 @@ class OpencodeBridge {
     skills,
     metadata,
     model,
+    workspaceDir = null,
     autoFailover = true,
     timeoutMs = null,
     isChildSession = false,
@@ -1048,52 +1204,43 @@ class OpencodeBridge {
     const requestedTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : null;
     const candidates = [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];
 
+    const reqIsOffline = currentModel.providerID === 'ollama';
     if (autoFailover) {
-      const hasGoogleKey = Boolean(
-        process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY
-      );
-      const googleBackups = hasGoogleKey ? this.getBestGoogleModels(5) : [];
-
-      // Discover any bigger local Ollama models installed (prefer 30B/14B/8B/7B over tiny 3B)
-      let dynamicLocalBackups = [];
+      let installedLocal = [];
       try {
-        const res = await fetch('http://127.0.0.1:11434/api/tags', {
-          signal: AbortSignal.timeout(1000)
-        });
-        if (res.ok) {
-          const json = await res.json();
-          const prefOrder = [
-            'qwen3-coder:30b',
-            'devstral:24b',
-            'qwen3:14b',
-            'qwen2.5-coder:14b',
-            'qwen3:8b',
-            'qwen2.5-coder:7b',
-            'qwen2.5-coder:3b'
-          ];
-          const installed = (json.models || []).map((m) => String(m.name || '').trim()).filter(Boolean);
-          installed.sort((a, b) => {
-            const ia = prefOrder.indexOf(a);
-            const ib = prefOrder.indexOf(b);
-            return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-          });
-          dynamicLocalBackups = installed.map((tag) => ({
-            providerID: 'ollama',
-            id: tag,
-            label: `Offline PC (${tag})`
-          }));
-        }
+        const status = await fetchOllamaTags(1500);
+        installedLocal = (status.models || []).map((m) => String(m.name || '').trim()).filter(Boolean);
       } catch {}
+      const prefOrder = [
+        'qwen3-coder:30b', 'devstral:24b', 'qwen3:14b', 'qwen2.5-coder:14b',
+        'qwen3:8b', 'qwen2.5-coder:7b', 'qwen3:1.7b', 'qwen2.5-coder:3b'
+      ];
+      installedLocal.sort((a, b) => {
+        const ia = prefOrder.indexOf(a);
+        const ib = prefOrder.indexOf(b);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
+      const dynamicLocalBackups = installedLocal.map((tag) => ({
+        providerID: 'ollama', id: tag, label: `Offline PC (${tag})`
+      }));
 
-      const cloudChain = DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID !== 'ollama');
-      const fallbackOllama = DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID === 'ollama');
-      for (const item of [...googleBackups, ...cloudChain, ...dynamicLocalBackups, ...fallbackOllama]) {
+      // A locally selected model is a privacy boundary: its prompt must never be
+      // sent to Google, OpenCode-hosted, or another cloud provider as failover.
+      const backups = reqIsOffline
+        ? dynamicLocalBackups
+        : [
+            ...(process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY
+              ? this.getBestGoogleModels(5)
+              : []),
+            ...DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID !== 'ollama'),
+            ...dynamicLocalBackups
+          ];
+      for (const item of backups) {
         if (candidates.some((c) => c.providerID === item.providerID && c.id === item.id)) continue;
         candidates.push(item);
       }
     }
 
-    const reqIsOffline = currentModel.providerID === 'ollama';
     const orderedCandidates = candidates
       .map((c, idx) => {
         const key = `${c.providerID}/${c.id}`;
@@ -1149,8 +1296,15 @@ class OpencodeBridge {
           }
           const effectiveText =
             candidate.providerID === 'ollama' && String(text || '').length > 16000
-              ? `${String(text).slice(0, 4500)}\n\n...[condensed for local 32K context]...\n\n${String(text).slice(-10500)}`
+              ? `${String(text).slice(0, 4500)}\n\n...[condensed to fit this local model's context]...\n\n${String(text).slice(-10500)}`
               : text;
+          let candidateText = effectiveText;
+          if (candidate.providerID === 'ollama') {
+            const capability = await inspectOllamaModel(candidate.id);
+            if (!capability.available || !capability.nativeToolCalling) {
+              candidateText = `${LOCAL_STRUCTURED_TOOL_GUIDE}\n\n${effectiveText}`;
+            }
+          }
           this.onEvent({
             type: 'active-model-changed',
             sessionID,
@@ -1160,7 +1314,7 @@ class OpencodeBridge {
           });
           await this.sendPrompt({
             sessionID,
-            text: effectiveText,
+            text: candidateText,
             files,
             skills,
             metadata: {
@@ -1171,7 +1325,7 @@ class OpencodeBridge {
             },
             model: candidate
           });
-          const result = await this.waitForTurnCompletion(sessionID, existingIds, waitPolicy.maxWaitMs, {
+          const initialResult = await this.waitForTurnCompletion(sessionID, existingIds, waitPolicy.maxWaitMs, {
             emitSessionUpdates,
             isCancelled,
             idleWaitMs: waitPolicy.idleWaitMs,
@@ -1181,6 +1335,72 @@ class OpencodeBridge {
             onActivity,
             onProgress
           });
+          let turnResult = initialResult;
+          if (candidate.providerID === 'ollama' && !initialResult.error && initialResult.hasOutput) {
+            let fallbackTurns = 0;
+            while (fallbackTurns < 8) {
+              const fallbackText = extractAssistantText(turnResult.assistant);
+              const fallback = await this.runLocalStructuredTool({
+                sessionID,
+                text: fallbackText,
+                workspaceDir,
+                isCancelled,
+                onActivity,
+                isChildSession
+              });
+              if (!fallback.handled) break;
+              if (isCancelled?.()) {
+                return { ok: false, aborted: true, error: 'Stopped by user', messages: turnResult.messages, model: candidate };
+              }
+              if (!fallback.ok) {
+                turnResult = { ...turnResult, localToolFallbackError: fallback.error };
+                break;
+              }
+              fallbackTurns += 1;
+              if (fallbackTurns >= 8) {
+                turnResult = { ...turnResult, localToolFallbackError: 'The local model reached the safe-tool limit before finishing. No additional tool request was run.' };
+                break;
+              }
+
+              const completedMessages = Array.isArray(turnResult.messages) ? turnResult.messages : [];
+              const continuationIds = new Set(completedMessages.map((message) => message.id));
+              const toolSummary = fallback.path
+                ? `Gravity Studio completed the approved ${fallback.tool.replace(/_/g, ' ')} action for ${fallback.path}.`
+                : `Gravity Studio completed the safe ${fallback.tool.replace(/_/g, ' ')} action.`;
+              const toolOutput = String(fallback.output || '').slice(0, 12_000);
+              await this.sendPrompt({
+                sessionID,
+                text: [
+                  '[Gravity Studio local tool result]',
+                  toolSummary,
+                  toolOutput ? `Result:\n${toolOutput}` : '',
+                  'Continue the original user request. Use another safe workspace tool if needed, then give a normal-language final response. Do not repeat the tool request you just completed.'
+                ].filter(Boolean).join('\n\n'),
+                model: candidate,
+                metadata: {
+                  ...(metadata || {}),
+                  displayPrompt: toolSummary,
+                  localToolContinuation: true,
+                  turnGroupId
+                }
+              });
+              turnResult = await this.waitForTurnCompletion(sessionID, continuationIds, waitPolicy.maxWaitMs, {
+                emitSessionUpdates,
+                isCancelled,
+                idleWaitMs: waitPolicy.idleWaitMs,
+                maxWaitLabel: waitPolicy.label,
+                isChildSession,
+                modelKey: candidateKey,
+                onActivity,
+                onProgress
+              });
+              if (isAbortedError(turnResult.error) || isCancelled?.()) {
+                return { ok: false, aborted: true, error: 'Stopped by user', messages: turnResult.messages, model: candidate };
+              }
+              if (turnResult.error || !turnResult.hasOutput) break;
+            }
+          }
+          const result = turnResult;
           if (isAbortedError(result.error) || (typeof isCancelled === 'function' && isCancelled())) {
             return {
               ok: false,
@@ -1195,7 +1415,9 @@ class OpencodeBridge {
               Array.isArray(result.assistant.content) &&
               result.assistant.content.some((p) => p.type === 'tool')
           );
-          const brokenReplyReason = !hasToolParts
+          const brokenReplyReason = result.localToolFallbackError
+            ? 'tool_json'
+            : !hasToolParts
             ? classifyBrokenAgentReplyText(extractAssistantText(result.assistant))
             : null;
           const brokenAgentReply = Boolean(brokenReplyReason);
@@ -1204,7 +1426,7 @@ class OpencodeBridge {
               ? { type: 'provider.free-limit', status: 429, message: 'Provider returned a rate-limit refusal.' }
               : brokenAgentReply ? 'broken_agent_reply' : 'empty_response');
             this.markModelUnhealthy(candidateKey, getCooldownForError(errForCooldown));
-            lastError = new Error(
+            lastError = new Error(result.localToolFallbackError || (
               brokenReplyReason === 'provider_limit_refusal'
                 ? 'The provider is temporarily rate-limiting requests. Choose another model or try again later.'
                 : brokenAgentReply
@@ -1212,7 +1434,7 @@ class OpencodeBridge {
                 : result.error
                   ? JSON.stringify(result.error)
                   : 'Model returned an empty response'
-            );
+            ));
             if (
               candidate.providerID === 'google' &&
               isQuotaOrAuthError(errForCooldown) &&
@@ -1250,7 +1472,7 @@ class OpencodeBridge {
             const atCloudEnd =
               i === orderedCandidates.length - 1 ||
               orderedCandidates[i + 1]?.providerID === 'ollama';
-            if (autoFailover && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
+            if (autoFailover && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
               triedPaidFallback = true;
               const paidRot = await this.onGoogleQuotaExhausted({
                 error: errForCooldown,
@@ -1326,7 +1548,7 @@ class OpencodeBridge {
           const atCloudEnd =
             i === orderedCandidates.length - 1 ||
             orderedCandidates[i + 1]?.providerID === 'ollama';
-          if (autoFailover && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
+          if (autoFailover && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
             triedPaidFallback = true;
             const paidRot = await this.onGoogleQuotaExhausted({
               error: err,
@@ -1415,11 +1637,13 @@ function isRawToolCallJsonText(text) {
     const parsed = JSON.parse(trimmed);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
     const keys = Object.keys(parsed);
-    const hasName = typeof parsed.name === 'string' && parsed.name.trim().length > 0;
+    const hasName = (typeof parsed.name === 'string' && parsed.name.trim().length > 0) ||
+      (typeof parsed.tool === 'string' && parsed.tool.trim().length > 0);
     const hasArgs =
       (parsed.arguments !== undefined && (typeof parsed.arguments === 'object' || typeof parsed.arguments === 'string')) ||
-      (parsed.parameters !== undefined && (typeof parsed.parameters === 'object' || typeof parsed.parameters === 'string'));
-    const allowedKeys = keys.every((k) => k === 'name' || k === 'arguments' || k === 'parameters' || k === 'id' || k === 'type');
+      (parsed.parameters !== undefined && (typeof parsed.parameters === 'object' || typeof parsed.parameters === 'string')) ||
+      (parsed.args !== undefined && (typeof parsed.args === 'object' || typeof parsed.args === 'string'));
+    const allowedKeys = keys.every((k) => ['name', 'tool', 'arguments', 'parameters', 'args', 'id', 'type'].includes(k));
     return hasName && hasArgs && allowedKeys;
   } catch {
     return false;
@@ -1450,9 +1674,9 @@ function classifyBrokenAgentReplyText(text) {
         parsed &&
         typeof parsed === 'object' &&
         !Array.isArray(parsed) &&
-        typeof parsed.name === 'string' &&
-        /^(read|edit|write|bash|grep|glob|ls|list|patch|shell|run|webfetch)$/i.test(parsed.name.trim()) &&
-        (parsed.arguments !== undefined || parsed.parameters !== undefined)
+        (typeof parsed.name === 'string' || typeof parsed.tool === 'string') &&
+        /^(read|read_file|edit|edit_file|write|grep|search|search_files|glob|ls|list|list_files|patch|bash|shell|run|webfetch)$/i.test(String(parsed.name || parsed.tool).trim()) &&
+        (parsed.arguments !== undefined || parsed.parameters !== undefined || parsed.args !== undefined)
       ) {
         return 'embedded_tool_json';
       }

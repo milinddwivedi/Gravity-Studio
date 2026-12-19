@@ -1437,6 +1437,22 @@ function registerIpc() {
 
   // Local Ollama Model Downloader & Registry
   ipcMain.handle('ollama:catalog', async () => ollamaManager.getLocalModelCatalog());
+  ipcMain.handle('ollama:start', async () => {
+    const result = await ollamaManager.startOllamaService();
+    if (result?.ok && bridge) {
+      try {
+        await ollamaManager.syncOllamaModelsToOpenCodeConfig();
+        if (bridge.activeRequestCount === 0) {
+          bridge.stop();
+          await bridge.start();
+          emitToRenderer({ type: 'engine-ready' });
+        }
+      } catch (err) {
+        return { ...result, warning: `Ollama is reachable, but the model list could not refresh: ${err?.message || err}` };
+      }
+    }
+    return result;
+  });
   ipcMain.handle('ollama:pull', async (_e, tag) => {
     const res = await ollamaManager.pullLocalModel(tag, (progress) => {
       emitToRenderer({ type: 'ollama-pull-progress', ...progress });

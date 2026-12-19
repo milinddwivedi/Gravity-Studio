@@ -105,6 +105,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   removeGeminiKey: (payload) => ipcRenderer.invoke('gemini-keys:remove', payload),
   updateGeminiKeyPolicy: (payload) => ipcRenderer.invoke('gemini-keys:update-policy', payload),
   getLocalModelCatalog: () => ipcRenderer.invoke('ollama:catalog'),
+  startLocalOllama: () => ipcRenderer.invoke('ollama:start'),
   pullLocalModel: (tag) => ipcRenderer.invoke('ollama:pull', tag),
   cancelLocalModelPull: (tag) => ipcRenderer.invoke('ollama:cancel-pull', tag),
   deleteLocalModel: (tag) => ipcRenderer.invoke('ollama:delete', tag),

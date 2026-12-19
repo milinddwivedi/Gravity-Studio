@@ -1,9 +1,11 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 
-const OLLAMA_BASE = 'http://127.0.0.1:11434';
+const DEFAULT_OLLAMA_BASE = 'http://127.0.0.1:11434';
 const OPENCODE_CONFIG_PATH = path.join(os.homedir(), '.config', 'opencode', 'opencode.json');
+const capabilityCache = new Map();
 
 const RECOMMENDED_LOCAL_MODELS = [
   {
@@ -58,19 +60,138 @@ const RECOMMENDED_LOCAL_MODELS = [
 
 const activePulls = new Map();
 
-async function fetchOllamaTags(timeoutMs = 2500) {
+function getOllamaBaseUrl() {
+  const configured = String(process.env.OLLAMA_HOST || '').trim();
+  if (!configured) return DEFAULT_OLLAMA_BASE;
+  const withProtocol = /^[a-z][a-z0-9+.-]*:\/\//i.test(configured)
+    ? configured
+    : `http://${configured}`;
   try {
-    const res = await fetch(`${OLLAMA_BASE}/api/tags`, {
+    const url = new URL(withProtocol);
+    if (!['http:', 'https:'].includes(url.protocol)) return DEFAULT_OLLAMA_BASE;
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return DEFAULT_OLLAMA_BASE;
+  }
+}
+
+function parseOllamaModelCapabilities(show, configuredContext = process.env.OLLAMA_CONTEXT_LENGTH) {
+  const reported = Array.isArray(show?.capabilities) ? show.capabilities.map((item) => String(item).toLowerCase()) : [];
+  const modelInfo = show?.model_info && typeof show.model_info === 'object' ? show.model_info : {};
+  const contextEntry = Object.entries(modelInfo).find(([key, value]) =>
+    /(?:^|\.)(?:context_length|n_ctx_train)$/i.test(key) && Number.isFinite(Number(value)) && Number(value) > 0
+  );
+  const modelContextLength = contextEntry ? Number(contextEntry[1]) : null;
+  const configuredValue = Number(configuredContext);
+  // Ollama defaults to a 4K request context unless the user has configured a larger one.
+  const runtimeDefault = Number.isFinite(configuredValue) && configuredValue > 0 ? configuredValue : 4096;
+  const contextLength = modelContextLength
+    ? Math.min(runtimeDefault, modelContextLength)
+    : runtimeDefault;
+  return {
+    capabilities: reported,
+    nativeToolCalling: reported.includes('tools'),
+    vision: reported.includes('vision'),
+    thinking: reported.includes('thinking'),
+    modelContextLength,
+    contextLength,
+    capabilitySource: 'ollama /api/show'
+  };
+}
+
+async function inspectOllamaModel(tag, timeoutMs = 2500) {
+  const cleanTag = String(tag || '').trim();
+  if (!cleanTag) return { available: false, error: 'Model tag is required.' };
+  const cacheKey = `${getOllamaBaseUrl()}\u0000${cleanTag}`;
+  const cached = capabilityCache.get(cacheKey);
+  if (cached && Date.now() - cached.checkedAt < 60_000) return cached.value;
+  try {
+    const res = await fetch(`${getOllamaBaseUrl()}/api/show`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: cleanTag }),
       signal: AbortSignal.timeout(timeoutMs)
     });
-    if (!res.ok) return { running: false, models: [] };
+    if (!res.ok) {
+      return { available: false, error: `Ollama returned HTTP ${res.status} while checking ${cleanTag}.` };
+    }
+    const data = await res.json();
+    const value = { available: true, ...parseOllamaModelCapabilities(data) };
+    capabilityCache.set(cacheKey, { checkedAt: Date.now(), value });
+    return value;
+  } catch (err) {
+    return { available: false, error: err?.message || `Could not inspect ${cleanTag}.` };
+  }
+}
+
+function resolveOllamaExecutable() {
+  const candidates = [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Ollama', 'ollama.exe'),
+    path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Ollama', 'ollama.exe')
+  ].filter(Boolean);
+  return candidates.find((candidate) => fs.existsSync(candidate)) || 'ollama';
+}
+
+async function startOllamaService(timeoutMs = 25_000) {
+  const current = await fetchOllamaTags(1200);
+  if (current.running) return { ok: true, started: false, models: current.models.map((model) => model.name) };
+
+  const baseUrl = getOllamaBaseUrl();
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return { ok: false, started: false, error: 'The Ollama address is not valid.' };
+  }
+  if (!['localhost', '127.0.0.1', '::1'].includes(url.hostname)) {
+    return { ok: false, started: false, error: `Ollama is configured at ${baseUrl}. Start that remote service and try again.` };
+  }
+
+  const executable = resolveOllamaExecutable();
+  let child;
+  let startError = null;
+  try {
+    child = spawn(executable, ['serve'], {
+      windowsHide: true,
+      detached: true,
+      stdio: 'ignore',
+      env: process.env
+    });
+    child.once('error', (err) => { startError = err; });
+    child.unref();
+  } catch (err) {
+    return { ok: false, started: false, error: err?.message || 'Could not start Ollama.' };
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (startError) break;
+    const status = await fetchOllamaTags(1200);
+    if (status.running) return { ok: true, started: true, models: status.models.map((model) => model.name) };
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return {
+    ok: false,
+    started: false,
+    error: startError?.message || `Ollama did not answer at ${baseUrl} after starting. Another app may be using its port, or the Ollama service may still be starting.`
+  };
+}
+
+async function fetchOllamaTags(timeoutMs = 2500) {
+  try {
+    const baseUrl = getOllamaBaseUrl();
+    const res = await fetch(`${baseUrl}/api/tags`, {
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!res.ok) return { running: false, models: [], error: `Ollama at ${baseUrl} returned HTTP ${res.status}.` };
     const json = await res.json();
     return {
       running: true,
-      models: Array.isArray(json?.models) ? json.models : []
+      models: Array.isArray(json?.models) ? json.models : [],
+      error: null
     };
-  } catch {
-    return { running: false, models: [] };
+  } catch (err) {
+    return { running: false, models: [], error: err?.message || `Could not reach Ollama at ${getOllamaBaseUrl()}.` };
   }
 }
 
@@ -100,10 +221,15 @@ async function syncOllamaModelsToOpenCodeConfig() {
     for (const tag of installedTags) {
       const rec = RECOMMENDED_LOCAL_MODELS.find((r) => matchesOllamaTag(tag, r.tag));
       const prev = existingModels[tag] && typeof existingModels[tag] === 'object' ? existingModels[tag] : {};
+      const capability = await inspectOllamaModel(tag);
       nextModels[tag] = {
         ...prev,
         name: prev.name || rec?.name || `Offline Model - ${tag}`,
-        limit: { context: 32768, output: 8192 }
+        limit: {
+          ...(prev.limit || {}),
+          context: capability.available ? capability.contextLength : getConfiguredContextLength(),
+          output: Number(prev.limit?.output) > 0 ? prev.limit.output : 8192
+        }
       };
     }
   } else {
@@ -111,7 +237,7 @@ async function syncOllamaModelsToOpenCodeConfig() {
       const entry = existingModels[tag] && typeof existingModels[tag] === 'object' ? existingModels[tag] : {};
       nextModels[tag] = {
         ...entry,
-        limit: { context: 32768, output: 8192 }
+        limit: { ...(entry.limit || {}) }
       };
     }
   }
@@ -121,7 +247,7 @@ async function syncOllamaModelsToOpenCodeConfig() {
     name: existingOllama.name || 'Ollama (Local Offline - Unlimited Free)',
     options: {
       ...(existingOllama.options || {}),
-      baseURL: existingOllama.options?.baseURL || `${OLLAMA_BASE}/v1`
+      baseURL: `${getOllamaBaseUrl()}/v1`
     },
     models: nextModels
   };
@@ -144,24 +270,51 @@ function matchesOllamaTag(installedTag, candidateTag) {
 }
 
 async function getLocalModelCatalog() {
-  const { running, models } = await fetchOllamaTags(2500);
+  const { running, models, error } = await fetchOllamaTags(2500);
   const installedTags = models.map((m) => String(m.name || '').trim()).filter(Boolean);
   const totalRamGb = Math.round(os.totalmem() / 1024 ** 3);
   const modelsDir = process.env.OLLAMA_MODELS || 'M:\\OllamaModels';
+  const capabilitiesByTag = {};
+  if (running) {
+    await Promise.all(installedTags.map(async (tag) => {
+      capabilitiesByTag[tag] = await inspectOllamaModel(tag);
+    }));
+  }
 
   const catalog = RECOMMENDED_LOCAL_MODELS.map((item) => ({
     ...item,
     installed: installedTags.some((t) => matchesOllamaTag(t, item.tag)),
-    pulling: activePulls.has(item.tag)
+    pulling: activePulls.has(item.tag),
+    ...(capabilitiesByTag[item.tag] || {})
   }));
 
   return {
     ollamaRunning: running,
+    ollamaError: error ? describeOllamaConnectionError(error) : '',
+    ollamaTechnicalError: error || '',
+    ollamaBaseUrl: getOllamaBaseUrl(),
     totalRamGb,
     modelsDir,
     installedTags,
+    capabilitiesByTag,
     catalog
   };
+}
+
+function getConfiguredContextLength() {
+  const configured = Number(process.env.OLLAMA_CONTEXT_LENGTH);
+  return Number.isFinite(configured) && configured > 0 ? configured : 4096;
+}
+
+function describeOllamaConnectionError(error, baseUrl = getOllamaBaseUrl()) {
+  const detail = String(error || 'Connection failed');
+  if (/ECONNREFUSED|connectex|connection refused/i.test(detail)) {
+    return `Ollama is not answering at ${baseUrl}. Use Start / reconnect, then try the model again.`;
+  }
+  if (/timeout|timed out|abort/i.test(detail)) {
+    return `Ollama at ${baseUrl} is taking too long to answer. It may still be loading a model; reconnect or wait and retry.`;
+  }
+  return `Gravity Studio could not reach Ollama at ${baseUrl}. Check that Ollama is running, then retry.`;
 }
 
 function cancelLocalModelPull(tag) {
@@ -198,7 +351,7 @@ async function pullLocalModel(tag, onProgress) {
   emit({ status: 'Connecting to Ollama...', percent: 0, done: false });
 
   try {
-    const res = await fetch(`${OLLAMA_BASE}/api/pull`, {
+    const res = await fetch(`${getOllamaBaseUrl()}/api/pull`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: cleanTag, stream: true }),
@@ -288,7 +441,7 @@ async function deleteLocalModel(tag) {
   if (activePulls.has(cleanTag)) {
     cancelLocalModelPull(cleanTag);
   }
-  const res = await fetch(`${OLLAMA_BASE}/api/delete`, {
+  const res = await fetch(`${getOllamaBaseUrl()}/api/delete`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: cleanTag })
@@ -302,6 +455,13 @@ async function deleteLocalModel(tag) {
 
 module.exports = {
   RECOMMENDED_LOCAL_MODELS,
+  getOllamaBaseUrl,
+  getConfiguredContextLength,
+  describeOllamaConnectionError,
+  parseOllamaModelCapabilities,
+  inspectOllamaModel,
+  fetchOllamaTags,
+  startOllamaService,
   syncOllamaModelsToOpenCodeConfig,
   getLocalModelCatalog,
   pullLocalModel,

@@ -21,6 +21,11 @@ interface LocalCatalogEntry {
   description: string;
   installed: boolean;
   pulling?: boolean;
+  nativeToolCalling?: boolean;
+  vision?: boolean;
+  thinking?: boolean;
+  contextLength?: number;
+  capabilitySource?: string;
 }
 
 interface ModelPickerModalProps {
@@ -56,10 +61,30 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   const [filterMode, setFilterMode] = useState<'all' | 'favorites' | 'free' | 'offline'>(initialFilter);
   const [catalogState, setCatalogState] = useState<{
     ollamaRunning: boolean;
+    ollamaError?: string;
+    ollamaTechnicalError?: string;
+    ollamaBaseUrl?: string;
     totalRamGb: number;
     modelsDir: string;
     catalog: LocalCatalogEntry[];
   } | null>(null);
+  const [startingOllama, setStartingOllama] = useState(false);
+  const [ollamaStartError, setOllamaStartError] = useState('');
+
+  const connectOllama = async () => {
+    setStartingOllama(true);
+    setOllamaStartError('');
+    try {
+      const result = await window.gravityAPI.startLocalOllama();
+      if (!result?.ok) setOllamaStartError(result?.error || 'Ollama did not respond. Check that it is installed and try again.');
+      loadCatalog();
+      onModelsUpdated?.();
+    } catch (error: any) {
+      setOllamaStartError(error?.message || 'Gravity Studio could not reach Ollama.');
+    } finally {
+      setStartingOllama(false);
+    }
+  };
 
   const loadCatalog = () => {
     window.gravityAPI
@@ -158,6 +183,12 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 3 }}>{m.name}</div>
                   <div style={{ fontSize: 11.5, opacity: 0.85, lineHeight: 1.4 }}>{m.bestFor}</div>
+                  {m.isOffline && m.nativeToolCalling !== undefined && (
+                    <div style={{ fontSize: 10.5, opacity: 0.78, marginTop: 3 }}>
+                      Ollama reports {m.nativeToolCalling ? 'native tool calling' : 'no native tool calling'}
+                      {m.contextLength ? ` · ${m.contextLength.toLocaleString()} context tokens` : ''}
+                    </div>
+                  )}
                   <div
                     style={{
                       display: 'inline-block',
@@ -301,7 +332,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
 
           {renderGroup(
             '100% Unlimited Offline (Installed on Your PC)',
-            'Zero limits, works without internet, 32K context, stored on M:\\OllamaModels.',
+            'Runs on your computer. Each installed model shows the tools and context size Ollama reports.',
             offlineLocal,
             <Cpu size={18} color="var(--md-sys-color-tertiary)" />
           )}
@@ -321,7 +352,30 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                     </div>
                   </div>
                 </div>
+                {!catalogState.ollamaRunning && (
+                  <button
+                    className="m3-btn m3-btn-tonal"
+                    style={{ height: 30, fontSize: 11.5, padding: '0 10px' }}
+                    disabled={startingOllama}
+                    onClick={connectOllama}
+                  >
+                    <Zap size={13} /> {startingOllama ? 'Connecting…' : 'Start / reconnect'}
+                  </button>
+                )}
               </div>
+
+              {!catalogState.ollamaRunning && (ollamaStartError || catalogState.ollamaError) && (
+                <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-error)', marginBottom: 8 }}>
+                  {ollamaStartError || catalogState.ollamaError}
+                  {catalogState.ollamaBaseUrl ? ` Address: ${catalogState.ollamaBaseUrl}` : ''}
+                  {catalogState.ollamaTechnicalError && (
+                    <details style={{ marginTop: 4, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      <summary style={{ cursor: 'pointer' }}>Technical connection details</summary>
+                      <code style={{ display: 'block', marginTop: 4, whiteSpace: 'pre-wrap' }}>{catalogState.ollamaTechnicalError}</code>
+                    </details>
+                  )}
+                </div>
+              )}
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 8 }}>
                 {catalogState.catalog.map((item) => {
@@ -365,6 +419,12 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                         <div style={{ fontSize: 11.5, opacity: 0.85, lineHeight: 1.4, marginTop: 3 }}>
                           {item.description}
                         </div>
+                        {isInstalled && item.nativeToolCalling !== undefined && (
+                          <div style={{ fontSize: 10.5, opacity: 0.8, marginTop: 4 }}>
+                            Ollama reports {item.nativeToolCalling ? 'native tool calling' : 'no native tool calling'}
+                            {item.contextLength ? ` · up to ${item.contextLength.toLocaleString()} context tokens` : ''}
+                          </div>
+                        )}
                       </div>
 
                       {isPulling && (

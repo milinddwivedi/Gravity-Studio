@@ -195,6 +195,12 @@ export interface ModelInfo {
   isOffline: boolean;
   isFree: boolean;
   rank?: number;
+  capabilities?: string[];
+  nativeToolCalling?: boolean;
+  vision?: boolean;
+  thinking?: boolean;
+  contextLength?: number;
+  capabilitySource?: string;
 }
 
 export interface SkillItem {
@@ -219,7 +225,7 @@ export interface FileNode {
 
 export interface EngineStatus {
   engine: { ok: boolean; version?: string; port?: number; error?: string };
-  ollama: { ok: boolean; models: string[]; error?: string };
+  ollama: { ok: boolean; models: string[]; baseUrl?: string; error?: string };
   mcp: any[];
 }
 

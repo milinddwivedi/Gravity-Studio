@@ -512,6 +512,7 @@ class GravityOrchestrator {
         sessionID: childSession.id,
         text: prompt,
         model,
+        workspaceDir: cwd || worktreePath || projectDir,
         autoFailover,
         timeoutMs,
         isChildSession: true,
@@ -680,6 +681,7 @@ class GravityOrchestrator {
         sessionID: existing.sessionID,
         text,
         model: existing.model,
+        workspaceDir: existing.worktreePath || existing.projectDir || null,
         autoFailover: true,
         isChildSession: true,
         emitSessionUpdates: false,
@@ -934,6 +936,7 @@ class GravityOrchestrator {
           text: grillPrompt,
           files,
           model: models.planner,
+          workspaceDir: projectDir,
           autoFailover,
           isCancelled: () => runState.cancelled,
           metadata: {
@@ -984,6 +987,7 @@ class GravityOrchestrator {
           text: answerPrompt,
           files,
           model: model || models.planner,
+          workspaceDir: projectDir,
           autoFailover,
           isCancelled: () => runState.cancelled,
           metadata: {
@@ -1066,6 +1070,7 @@ class GravityOrchestrator {
           text: fullText,
           files,
           model: model || models.builder,
+          workspaceDir: projectDir,
           autoFailover,
           isCancelled: () => runState.cancelled,
           metadata: {
@@ -1099,6 +1104,7 @@ class GravityOrchestrator {
             text: `You replied with manual instructions instead of executing the task. Invoke your real workspace tools RIGHT NOW in ${projectDir} to actually perform the user's request, then summarize what you changed.\n\nOriginal request:\n${userPrompt}`,
             files,
             model: model || models.builder,
+            workspaceDir: projectDir,
             autoFailover,
             isCancelled: () => runState.cancelled,
             metadata: {
@@ -1392,6 +1398,7 @@ class GravityOrchestrator {
         text: builderPrompt,
         files,
         model: models.builder,
+        workspaceDir: projectDir,
         autoFailover,
         isCancelled: () => runState.cancelled,
         metadata: {
@@ -1426,6 +1433,7 @@ class GravityOrchestrator {
           text: `You replied with manual instructions instead of executing the task. Invoke your real workspace tools RIGHT NOW in ${projectDir} to actually perform the user's request, then summarize what you changed.\n\nOriginal request:\n${userPrompt}`,
           files,
           model: models.builder,
+          workspaceDir: projectDir,
           autoFailover,
           isCancelled: () => runState.cancelled,
           metadata: {
@@ -1602,6 +1610,7 @@ class GravityOrchestrator {
           sessionID,
           text: fixPrompt,
           model: models.builder,
+          workspaceDir: projectDir,
           autoFailover,
           isCancelled: () => runState.cancelled,
           metadata: {

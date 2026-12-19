@@ -314,6 +314,7 @@ export default function App() {
   const cancelledBySessionRef = useRef<Record<string, boolean>>({});
   const lastMsgSigRef = useRef('');
   const activeSessionIdRef = useRef<string | null>(null);
+  const localToolMessagesRef = useRef<Record<string, SessionMessage[]>>({});
   const activeProjectRef = useRef<ProjectItem | null>(null);
   const shortcutCtxRef = useRef<any>({});
   const leftWidthRef = useRef(leftWidth);
@@ -677,13 +678,65 @@ export default function App() {
         } else if (evt.type === 'session-messages-updated') {
           const curr = activeSessionIdRef.current;
           if (curr && evt.sessionID === curr) {
-            const nextMsgs = mergeWithOptimistic(curr, evt.messages || []);
+            const nextMsgs = mergeWithOptimistic(curr, [
+              ...(evt.messages || []),
+              ...(localToolMessagesRef.current[curr] || [])
+            ]);
             const sig = msgSignature(nextMsgs);
             if (sig !== lastMsgSigRef.current) {
               lastMsgSigRef.current = sig;
               setMessages(nextMsgs);
             }
             setPermissions(Array.isArray(evt.permissions) ? evt.permissions : []);
+          }
+        } else if (evt.type === 'local-tool-activity') {
+          const sessionID = String(evt.sessionID || '');
+          const activity = evt.activity || {};
+          if (!sessionID || !activity.id) return;
+          const prior = localToolMessagesRef.current[sessionID] || [];
+          const priorMessage = prior.find((message) => message.id === activity.id);
+          const time = Number(activity.updatedAt || Date.now());
+          const toolMessage: SessionMessage = {
+            id: activity.id,
+            type: 'assistant',
+            model: { providerID: 'ollama', id: 'local-tool-adapter' },
+            content: [{
+              type: 'tool',
+              id: activity.id,
+              name: String(activity.name || 'local tool'),
+              state: {
+                status: String(activity.status || 'done'),
+                input: activity.input || {},
+                output: activity.output || '',
+                error: activity.error || undefined,
+                title: activity.title || ''
+              }
+            }],
+            time: {
+              created: priorMessage?.time?.created || time,
+              ...(activity.status === 'running' ? {} : { completed: time })
+            }
+          };
+          const nextLocal = prior.filter((message) => message.id !== activity.id);
+          nextLocal.push(toolMessage);
+          localToolMessagesRef.current[sessionID] = nextLocal.slice(-80);
+          if (sessionID === activeSessionIdRef.current) {
+            setMessages((current) => {
+              const next = [...current.filter((message) => message.id !== activity.id), toolMessage];
+              lastMsgSigRef.current = msgSignature(next);
+              return next;
+            });
+          }
+        } else if (evt.type === 'local-tool-approval-requested') {
+          if (evt.sessionID === activeSessionIdRef.current && Array.isArray(evt.permissions)) {
+            setPermissions((current) => [
+              ...current.filter((permission) => !evt.permissions.some((incoming: PermissionRequest) => incoming.id === permission.id)),
+              ...evt.permissions
+            ]);
+          }
+        } else if (evt.type === 'local-tool-approval-resolved') {
+          if (evt.sessionID === activeSessionIdRef.current) {
+            setPermissions((current) => current.filter((permission) => permission.id !== evt.requestID));
           }
         } else if (evt.type === 'terminal-output') {
           const chunk = evt.text ?? evt.chunk ?? '';

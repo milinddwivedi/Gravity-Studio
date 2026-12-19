@@ -28,6 +28,7 @@ const {
   rankGoogleCodingModels
 } = require('../electron/opencodeBridge.cjs');
 const ollamaManager = require('../electron/ollamaManager.cjs');
+const localToolFallback = require('../electron/localToolFallback.cjs');
 const { GeminiKeyVault, maskApiKey } = require('../electron/geminiKeyVault.cjs');
 const verifier = require('../electron/verifier.cjs');
 const integrations = require('../electron/integrations.cjs');
@@ -1233,6 +1234,162 @@ async function main() {
           throw new Error(`Disconnected Ollama was not reported accurately: ${JSON.stringify(offline.ollama)}`);
         }
         return 'online catalog and ECONNREFUSED both reported accurately';
+      } finally {
+        global.fetch = realFetch;
+      }
+    })
+  );
+
+  tests.push(
+    await runCase('T-17', 'Validated local tool fallback, workspace boundary, approval & continuation', async () => {
+      const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gravity-local-tool-test-'));
+      try {
+        const fixturePath = path.join(tempRoot, 'fixture.txt');
+        fs.writeFileSync(fixturePath, 'Heading: Sign in\nMarker: LOCAL_TOOL_FIXTURE_OK\n', 'utf8');
+        const readRequest = localToolFallback.parseStructuredToolCall(
+          '{"name":"read","arguments":{"path":"fixture.txt"}}'
+        );
+        if (!readRequest?.ok || readRequest.tool !== 'read_file') throw new Error(`Valid read tool request was not parsed: ${JSON.stringify(readRequest)}`);
+        const read = await localToolFallback.executeWorkspaceTool(readRequest, { workspaceDir: tempRoot });
+        if (!read.ok || !read.output.includes('LOCAL_TOOL_FIXTURE_OK')) throw new Error(`Safe file read failed: ${JSON.stringify(read)}`);
+
+        const traversalRequest = localToolFallback.parseStructuredToolCall(
+          '{"name":"read_file","arguments":{"path":"../outside.txt"}}'
+        );
+        const traversal = await localToolFallback.executeWorkspaceTool(traversalRequest, { workspaceDir: tempRoot });
+        if (traversal.ok || !/outside the open project/i.test(traversal.error || '')) {
+          throw new Error(`Workspace path escape was not blocked: ${JSON.stringify(traversal)}`);
+        }
+        const shellRequest = localToolFallback.parseStructuredToolCall(
+          '{"name":"bash","arguments":{"command":"whoami"}}'
+        );
+        if (!shellRequest?.recognized || shellRequest.ok) throw new Error('An arbitrary model shell command was not rejected.');
+        const malformedRequest = localToolFallback.parseStructuredToolCall('{"name":"read","arguments":{');
+        if (!malformedRequest?.recognized || malformedRequest.ok) throw new Error('Malformed tool JSON was not rejected safely.');
+        const extraFieldRequest = localToolFallback.parseStructuredToolCall(
+          '{"name":"read_file","arguments":{"path":"fixture.txt","command":"whoami"}}'
+        );
+        if (!extraFieldRequest?.recognized || extraFieldRequest.ok) throw new Error('Unexpected tool fields were not rejected.');
+
+        const editText = JSON.stringify({ name: 'edit', arguments: { path: 'fixture.txt', oldText: 'Sign in', newText: 'Welcome back' } });
+        const editRequest = localToolFallback.parseStructuredToolCall(editText);
+        const pendingEdit = await localToolFallback.executeWorkspaceTool(editRequest, { workspaceDir: tempRoot });
+        if (!pendingEdit.requiresApproval || fs.readFileSync(fixturePath, 'utf8').includes('Welcome back')) {
+          throw new Error('A model-generated file edit changed the fixture before approval.');
+        }
+
+        let approvalBridge;
+        const approvalEvents = [];
+        approvalBridge = new OpencodeBridge({
+          cwd: tempRoot,
+          onEvent: (event) => {
+            approvalEvents.push(event);
+            if (event.type === 'local-tool-approval-requested') {
+              approvalBridge.replyPermission(event.sessionID, event.permissions[0].id, 'once').catch(() => {});
+            }
+          }
+        });
+        const approvedEdit = await approvalBridge.runLocalStructuredTool({
+          sessionID: 'fallback-approval-test', text: editText, workspaceDir: tempRoot
+        });
+        if (!approvedEdit.ok || !fs.readFileSync(fixturePath, 'utf8').includes('Welcome back')) {
+          throw new Error(`One-time approved edit did not update the fixture: ${JSON.stringify(approvedEdit)}`);
+        }
+        const approval = approvalEvents.find((event) => event.type === 'local-tool-approval-requested')?.permissions?.[0];
+        if (!approval?.metadata?.oneTimeOnly || !approvalEvents.some((event) => event.type === 'local-tool-approval-resolved')) {
+          throw new Error('The edit approval was not clearly marked as one-time or resolved.');
+        }
+
+        const cancelPath = path.join(tempRoot, 'cancel.txt');
+        fs.writeFileSync(cancelPath, 'Keep me unchanged', 'utf8');
+        const cancelText = JSON.stringify({ name: 'edit_file', arguments: { path: 'cancel.txt', oldText: 'unchanged', newText: 'changed' } });
+        const cancelledBridge = new OpencodeBridge({ cwd: tempRoot });
+        const cancelledEdit = await cancelledBridge.runLocalStructuredTool({
+          sessionID: 'fallback-cancel-test', text: cancelText, workspaceDir: tempRoot, isCancelled: () => true
+        });
+        if (cancelledEdit.ok || !fs.readFileSync(cancelPath, 'utf8').includes('unchanged')) {
+          throw new Error('Cancellation did not prevent the unapproved local edit.');
+        }
+
+        const continuationBridge = new OpencodeBridge({ cwd: tempRoot });
+        continuationBridge.getMessages = async () => [];
+        const prompts = [];
+        continuationBridge.sendPrompt = async (payload) => { prompts.push(payload); return { ok: true }; };
+        let waitIndex = 0;
+        continuationBridge.waitForTurnCompletion = async () => {
+          waitIndex += 1;
+          const assistant = waitIndex === 1
+            ? { id: 'raw-tool-call', type: 'assistant', content: [{ type: 'text', text: '{"name":"read_file","arguments":{"path":"fixture.txt"}}' }] }
+            : { id: 'local-final', type: 'assistant', content: [{ type: 'text', text: 'I checked the file and found LOCAL_TOOL_FIXTURE_OK.' }] };
+          return { messages: [assistant], assistant, hasOutput: true, error: null };
+        };
+        const continuationEvents = [];
+        continuationBridge.onEvent = (event) => continuationEvents.push(event);
+        const continued = await continuationBridge.sendPromptAndWait({
+          sessionID: 'fallback-continuation-test',
+          text: 'Read fixture.txt and tell me its marker.',
+          model: 'ollama/qwen3:8b',
+          workspaceDir: tempRoot,
+          autoFailover: false
+        });
+        const finalText = (continued.assistant?.content || []).filter((part) => part.type === 'text').map((part) => part.text).join(' ');
+        if (!continued.ok || prompts.length !== 2 || !prompts[1].text.includes('LOCAL_TOOL_FIXTURE_OK') || !finalText.includes('LOCAL_TOOL_FIXTURE_OK')) {
+          throw new Error(`Safe local tool result did not return to the model for continuation: ${JSON.stringify({ continued, promptCount: prompts.length })}`);
+        }
+        if (!continuationEvents.some((event) => event.type === 'local-tool-activity' && event.activity?.status === 'done')) {
+          throw new Error('The safe local tool execution did not produce a visible activity event.');
+        }
+
+        const capability = ollamaManager.parseOllamaModelCapabilities({
+          capabilities: ['completion', 'tools', 'vision', 'thinking'],
+          model_info: { 'qwen3.context_length': 40960 }
+        }, 8192);
+        if (!capability.nativeToolCalling || !capability.vision || !capability.thinking || capability.contextLength !== 8192) {
+          throw new Error(`Ollama model capability/context parsing was inaccurate: ${JSON.stringify(capability)}`);
+        }
+        const oldHost = process.env.OLLAMA_HOST;
+        try {
+          process.env.OLLAMA_HOST = 'localhost:11435';
+          if (ollamaManager.getOllamaBaseUrl() !== 'http://localhost:11435') throw new Error('OLLAMA_HOST was not normalized for an alternate local port.');
+        } finally {
+          if (oldHost === undefined) delete process.env.OLLAMA_HOST;
+          else process.env.OLLAMA_HOST = oldHost;
+        }
+        return 'schema allowlist, malformed/shell rejection, project boundary, one-time approval, cancellation, model continuation, activity event, live capability metadata and host override passed';
+      } finally {
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    })
+  );
+
+  tests.push(
+    await runCase('T-18', 'Local model failover stays offline', async () => {
+      const bridge = new OpencodeBridge({ cwd: appRoot });
+      const realFetch = global.fetch;
+      const attempts = [];
+      let cloudFallbacks = 0;
+      bridge.onGoogleQuotaExhausted = async () => { cloudFallbacks += 1; return { switched: true }; };
+      bridge.getMessages = async () => [];
+      bridge.sendPrompt = async ({ model }) => { attempts.push(`${model.providerID}/${model.id}`); return { ok: true }; };
+      bridge.interruptSession = async () => ({ ok: true });
+      bridge.waitForTurnCompletion = async () => {
+        if (attempts.length === 1) return { messages: [], assistant: null, hasOutput: false, error: { type: 'connection', message: 'Ollama temporarily disconnected' } };
+        const assistant = { id: 'local-fallback-ok', type: 'assistant', content: [{ type: 'text', text: 'The local backup answered.' }] };
+        return { messages: [assistant], assistant, hasOutput: true, error: null };
+      };
+      try {
+        global.fetch = async (url) => {
+          if (String(url).endsWith('/api/tags')) return { ok: true, json: async () => ({ models: [{ name: 'qwen3:8b' }, { name: 'qwen2.5-coder:3b' }] }) };
+          if (String(url).endsWith('/api/show')) return { ok: true, json: async () => ({ capabilities: ['completion', 'tools'], model_info: { 'qwen3.context_length': 40960 } }) };
+          throw new Error(`Unexpected local model request: ${url}`);
+        };
+        const result = await bridge.sendPromptAndWait({
+          sessionID: 'local-only-failover-test', text: 'Read a file.', model: 'ollama/qwen3:8b', autoFailover: true
+        });
+        if (!result.ok || attempts.length !== 2 || attempts.some((model) => !model.startsWith('ollama/')) || cloudFallbacks !== 0) {
+          throw new Error(`Local selection crossed the offline boundary: ${JSON.stringify({ result, attempts, cloudFallbacks })}`);
+        }
+        return `recovered with ${attempts.join(' then ')}; cloudFallbacks=${cloudFallbacks}`;
       } finally {
         global.fetch = realFetch;
       }

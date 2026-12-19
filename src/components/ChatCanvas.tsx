@@ -191,13 +191,15 @@ function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: str
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const keys = Object.keys(parsed);
-        const hasName = typeof parsed.name === 'string' && parsed.name.trim().length > 0;
+        const hasName = (typeof parsed.name === 'string' && parsed.name.trim().length > 0) ||
+          (typeof parsed.tool === 'string' && parsed.tool.trim().length > 0);
         const hasArgs =
           (parsed.arguments !== undefined && (typeof parsed.arguments === 'object' || typeof parsed.arguments === 'string')) ||
-          (parsed.parameters !== undefined && (typeof parsed.parameters === 'object' || typeof parsed.parameters === 'string'));
-        const allowed = keys.every((k) => k === 'name' || k === 'arguments' || k === 'parameters' || k === 'id' || k === 'type');
+          (parsed.parameters !== undefined && (typeof parsed.parameters === 'object' || typeof parsed.parameters === 'string')) ||
+          (parsed.args !== undefined && (typeof parsed.args === 'object' || typeof parsed.args === 'string'));
+        const allowed = keys.every((k) => ['name', 'tool', 'arguments', 'parameters', 'args', 'id', 'type'].includes(k));
         if (hasName && hasArgs && allowed) {
-          return { isBroken: true, reason: 'tool_json', toolName: parsed.name };
+          return { isBroken: true, reason: 'tool_json', toolName: parsed.name || parsed.tool };
         }
       }
     } catch {
@@ -214,11 +216,11 @@ function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: str
         parsed &&
         typeof parsed === 'object' &&
         !Array.isArray(parsed) &&
-        typeof parsed.name === 'string' &&
-        /^(read|edit|write|bash|grep|glob|ls|list|patch|shell|run|webfetch)$/i.test(parsed.name.trim()) &&
-        (parsed.arguments !== undefined || parsed.parameters !== undefined)
+        (typeof parsed.name === 'string' || typeof parsed.tool === 'string') &&
+        /^(read|read_file|edit|edit_file|write|grep|search|search_files|glob|ls|list|list_files|patch|bash|shell|run|webfetch)$/i.test(String(parsed.name || parsed.tool).trim()) &&
+        (parsed.arguments !== undefined || parsed.parameters !== undefined || parsed.args !== undefined)
       ) {
-        return { isBroken: true, reason: 'embedded_tool_json', toolName: parsed.name };
+        return { isBroken: true, reason: 'embedded_tool_json', toolName: parsed.name || parsed.tool };
       }
     } catch {}
   }
@@ -3547,6 +3549,11 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     {Array.isArray(perm.pattern) ? perm.pattern.join(', ') : perm.pattern}
                   </div>
                 )}
+                {perm.metadata?.oneTimeOnly && (
+                  <div style={{ fontSize: 11, opacity: 0.8, marginTop: 3 }}>
+                    This approval applies to this single, exact file change.
+                  </div>
+                )}
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
@@ -3557,13 +3564,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               >
                 Allow Once
               </button>
-              <button
-                className="m3-btn m3-btn-outlined"
-                style={{ height: 30, fontSize: 12 }}
-                onClick={() => onReplyPermission(perm.id, 'always')}
-              >
-                Always
-              </button>
+              {!perm.metadata?.oneTimeOnly && (
+                <button
+                  className="m3-btn m3-btn-outlined"
+                  style={{ height: 30, fontSize: 12 }}
+                  onClick={() => onReplyPermission(perm.id, 'always')}
+                >
+                  Always
+                </button>
+              )}
               <button
                 className="m3-btn m3-btn-text"
                 style={{ height: 30, fontSize: 12 }}
