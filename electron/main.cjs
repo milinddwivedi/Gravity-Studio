@@ -982,6 +982,27 @@ async function runVisualAudit(win) {
     })()`);
     const pickerLight = await inspectModelPicker();
     await snap('20-model-picker-light.png');
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = Array.from(document.querySelectorAll('.modal-dialog button')).find((b) => (b.innerText || '').trim().toLowerCase() === 'paid');
+      if (btn) btn.click();
+    })()`);
+    await settle(250);
+    const pickerPaid = await win.webContents.executeJavaScript(`(() => {
+      const dialog = document.querySelector('.modal-dialog');
+      const text = dialog?.innerText || '';
+      return {
+        hasGeminiModels: /google gemini 4 neon/i.test(text),
+        hasKeyTierBanner: Boolean(dialog?.querySelector('[data-testid="gemini-key-tier-banner"]')),
+        hasTypeRow: /type:/i.test(text),
+        hasBigPickleFreeMislabel: /big pickle free/i.test(text)
+      };
+    })()`);
+    await snap('22-model-picker-paid.png');
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = Array.from(document.querySelectorAll('.modal-dialog button')).find((b) => (b.innerText || '').trim().toLowerCase() === 'any cost');
+      if (btn) btn.click();
+    })()`);
+    await settle(150);
     await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald');`);
     await settle(250);
     const pickerDark = await inspectModelPicker();
@@ -991,12 +1012,13 @@ async function runVisualAudit(win) {
     uiE2eResults.modelPickerAudit = {
       light: pickerLight,
       dark: pickerDark,
+      paid: pickerPaid,
       pass: Boolean(
         [pickerLight, pickerDark].every((c) =>
           c.open && c.hasAll && c.hasOnline && c.hasOffline &&
           c.hasAnyCost && c.hasFree && c.hasPaid &&
           c.hasAutoCard && c.hasPrefSelect && !c.overflow && !c.hasLegacyPromo
-        )
+        ) && pickerPaid.hasTypeRow && !pickerPaid.hasBigPickleFreeMislabel
       )
     };
   } catch (err) {
@@ -1019,19 +1041,45 @@ function registerIpc() {
 
   ipcMain.handle('engine:models', async (_e, directory) => {
     const result = await bridge.listModels(directory);
-    const activeTier = geminiVault?.getPublicState?.().activeTier;
+    const vaultState = geminiVault?.getPublicState?.();
+    const keys = Array.isArray(vaultState?.keys) ? vaultState.keys : [];
+    const freeKey = keys.find((k) => k.tier === 'free') || null;
+    const paidKey = keys.find((k) => k.tier === 'paid') || null;
+    const activeTier = vaultState?.activeTier === 'paid' ? 'paid' : vaultState?.activeTier === 'free' ? 'free' : null;
+    const hasFreeKey = Boolean(freeKey);
+    const hasPaidKey = Boolean(paidKey);
+    const accessTiers = [
+      ...(hasFreeKey ? ['free'] : []),
+      ...(hasPaidKey ? ['paid'] : [])
+    ];
     const models = Array.isArray(result?.models) ? result.models : [];
-    if (activeTier === 'free' || activeTier === 'paid') {
+    if (accessTiers.length > 0) {
       for (const model of models) {
         if (model.providerID !== 'google') continue;
-        model.accessClass = activeTier;
+        model.accessTiers = accessTiers;
+        model.hasFreeAccess = hasFreeKey;
+        model.hasPaidAccess = hasPaidKey;
+        model.activeAccessTier = activeTier;
+        model.freeKeyId = freeKey?.id || null;
+        model.freeKeyLabel = freeKey?.label || null;
+        model.paidKeyId = paidKey?.id || null;
+        model.paidKeyLabel = paidKey?.label || null;
+        model.accessClass = activeTier || accessTiers[0];
         model.accessType = activeTier === 'paid' ? 'paid-api' : 'free-tier';
-        model.accessLabel = activeTier === 'paid' ? 'Paid API key selected' : 'Free API tier selected';
-        model.isFree = activeTier === 'free';
+        model.isFree = hasFreeKey;
         model.accessSource = 'https://ai.google.dev/gemini-api/docs/pricing';
-        model.accessDetails = activeTier === 'paid'
-          ? 'The active Google key is marked Paid in your account settings. API requests may incur usage charges; check Google AI Studio billing and current model prices.'
-          : 'The active Google key is marked Free in your account settings. Free-tier limits and model eligibility vary; check Google AI Studio current terms.';
+        if (hasFreeKey && hasPaidKey) {
+          model.accessLabel = activeTier === 'paid'
+            ? 'Free & Paid keys · Active: Paid'
+            : 'Free & Paid keys · Active: Free';
+          model.accessDetails = `Both a Free key (${freeKey.label}) and a Paid key (${paidKey.label}) are saved in Settings → Accounts. Currently active: ${activeTier === 'paid' ? 'Paid (charges may apply)' : 'Free (free-tier limits apply)'}. Free-first safety keeps Paid inactive until you switch.`;
+        } else if (hasPaidKey) {
+          model.accessLabel = 'Paid API key';
+          model.accessDetails = `Using your saved Paid Google key (${paidKey.label}). API requests may incur usage charges; check Google AI Studio billing and current model prices.`;
+        } else {
+          model.accessLabel = 'Free API tier';
+          model.accessDetails = `Using your saved Free Google key (${freeKey.label}). Free-tier limits and model eligibility vary; check Google AI Studio current terms.`;
+        }
       }
     }
     return result;

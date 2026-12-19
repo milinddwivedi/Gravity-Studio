@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Cpu, Download, Globe, HardDrive, Search, ShieldCheck, Star, Trash2, X, Zap } from 'lucide-react';
-import type { ModelInfo } from '../types';
+import type { GeminiVaultState, ModelInfo } from '../types';
 
 export interface PullProgressInfo {
   tag: string;
@@ -43,6 +43,9 @@ interface ModelPickerModalProps {
   initialFilter?: 'all' | 'favorites' | 'free' | 'offline';
   pullProgress?: Record<string, PullProgressInfo>;
   onModelsUpdated?: () => void;
+  geminiVault?: GeminiVaultState | null;
+  switchingGeminiKey?: boolean;
+  onSwitchGeminiKey?: (keyId: string) => void;
 }
 
 export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
@@ -59,13 +62,17 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   onToggleFavoriteModel,
   initialFilter = 'all',
   pullProgress = {},
-  onModelsUpdated
+  onModelsUpdated,
+  geminiVault = null,
+  switchingGeminiKey = false,
+  onSwitchGeminiKey
 }) => {
   const [query, setQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'online' | 'offline'>(
     initialFilter === 'offline' ? 'offline' : 'all'
   );
   const [accessMode, setAccessMode] = useState<'any' | 'free' | 'paid'>(initialFilter === 'free' ? 'free' : 'any');
+  const [categoryMode, setCategoryMode] = useState<string>('all');
   const [favoritesOnly, setFavoritesOnly] = useState(initialFilter === 'favorites');
   const [catalogState, setCatalogState] = useState<{
     ollamaRunning: boolean;
@@ -114,19 +121,51 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
 
   if (!open) return null;
 
+  const matchesAccess = (m: ModelInfo) => {
+    if (accessMode === 'any') return true;
+    if (accessMode === 'free') return Boolean(m.hasFreeAccess || m.accessClass === 'free');
+    if (accessMode === 'paid') return Boolean(m.hasPaidAccess || m.accessClass === 'paid');
+    return true;
+  };
+
   const filtered = models.filter((m) => {
     if (m.key === 'gravity/auto') return false;
     if (favoritesOnly && !favoriteModelKeys.includes(m.key)) return false;
     if (filterMode === 'online' && m.isOffline) return false;
     if (filterMode === 'offline' && !m.isOffline) return false;
-    if (accessMode !== 'any' && m.accessClass !== accessMode) return false;
+    if (!matchesAccess(m)) return false;
+    if (categoryMode !== 'all' && (m.category || 'coding') !== categoryMode) return false;
     if (!query.trim()) return true;
+    const q = query.toLowerCase();
     return (
-      m.name.toLowerCase().includes(query.toLowerCase()) ||
-      m.bestFor.toLowerCase().includes(query.toLowerCase()) ||
-      m.key.toLowerCase().includes(query.toLowerCase())
+      m.name.toLowerCase().includes(q) ||
+      m.bestFor.toLowerCase().includes(q) ||
+      m.key.toLowerCase().includes(q) ||
+      (m.categoryLabel || '').toLowerCase().includes(q)
     );
   });
+
+  const googleFreeKey = geminiVault?.keys?.find((k) => k.tier === 'free') || null;
+  const googlePaidKey = geminiVault?.keys?.find((k) => k.tier === 'paid') || null;
+  const activeGoogleTier = geminiVault?.activeTier || null;
+  const availableCategories = Array.from(
+    new Set(
+      models
+        .filter((m) => m.key !== 'gravity/auto')
+        .map((m) => m.category || 'coding')
+    )
+  );
+  const categoryLabels: Record<string, string> = {
+    all: 'All types',
+    coding: 'Coding',
+    reasoning: 'Reasoning',
+    fast: 'Fast',
+    vision: 'Vision',
+    'open-weight': 'Open-weight',
+    research: 'Research',
+    specialized: 'Specialized',
+    backup: 'Backup'
+  };
 
   const groupedModels = Array.from(new Set(filtered.map((m) => m.providerID))).map((provider) => ({
     provider,
@@ -207,6 +246,11 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5, marginTop: 7, fontSize: 10.5 }}>
                   <span className="m3-chip" style={{ height: 22, padding: '0 7px' }}>{m.isOffline ? 'Offline · ' + m.providerID : 'Online · ' + m.providerID}</span>
+                  {m.categoryLabel && (
+                    <span className="m3-chip" style={{ height: 22, padding: '0 7px', opacity: m.category === 'specialized' || m.category === 'research' ? 0.8 : 1 }}>
+                      {m.categoryLabel}
+                    </span>
+                  )}
                   <span className="m3-chip" style={{ height: 22, padding: '0 7px' }}>{m.accessLabel || 'Access not verified'}</span>
                   <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: m.capabilityTestStatus === 'tested' ? 'var(--md-sys-color-primary)' : 'var(--md-sys-color-on-surface-variant)' }}>
                     {m.capabilityTestStatus === 'tested' ? 'Gravity tested' : 'Not tested'}
@@ -317,9 +361,80 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', width: '100%' }}>
+            <span style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', marginRight: 2 }}>Type:</span>
+            {['all', ...availableCategories].map((cat) => (
+              <button
+                key={cat}
+                className={`m3-chip ${categoryMode === cat ? 'active' : ''}`}
+                style={{ height: 26, borderRadius: 9999, fontSize: 11, padding: '0 9px' }}
+                onClick={() => setCategoryMode(cat)}
+              >
+                {categoryLabels[cat] || cat}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px' }}>
+          {(accessMode === 'paid' || accessMode === 'free') && filterMode !== 'offline' && (googleFreeKey || googlePaidKey) && (
+            <div
+              data-testid="gemini-key-tier-banner"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+                padding: '10px 14px',
+                borderRadius: 12,
+                marginBottom: 14,
+                border: '1px solid var(--md-sys-color-outline-variant)',
+                background: 'var(--md-sys-color-surface-container)'
+              }}
+            >
+              <div style={{ fontSize: 12, lineHeight: 1.4 }}>
+                {accessMode === 'paid' && googlePaidKey ? (
+                  <>
+                    <strong>Paid Google key saved:</strong> {googlePaidKey.label} ({googlePaidKey.maskedKey}).{' '}
+                    {activeGoogleTier === 'paid'
+                      ? 'Currently active — Google API requests may incur charges.'
+                      : `Currently using your Free key (${googleFreeKey?.label || 'Free'}) for safety.`}
+                  </>
+                ) : accessMode === 'free' && googleFreeKey ? (
+                  <>
+                    <strong>Free Google key saved:</strong> {googleFreeKey.label} ({googleFreeKey.maskedKey}).{' '}
+                    {activeGoogleTier === 'free'
+                      ? 'Currently active.'
+                      : `Currently using your Paid key (${googlePaidKey?.label || 'Paid'}).`}
+                  </>
+                ) : (
+                  <span>No {accessMode} Google key is saved yet. Add one in Settings → Accounts.</span>
+                )}
+              </div>
+              {onSwitchGeminiKey && accessMode === 'paid' && googlePaidKey && activeGoogleTier !== 'paid' && (
+                <button
+                  className="m3-btn m3-btn-tonal"
+                  style={{ height: 29, fontSize: 11.5, padding: '0 11px' }}
+                  disabled={switchingGeminiKey}
+                  onClick={() => onSwitchGeminiKey(googlePaidKey.id)}
+                >
+                  {switchingGeminiKey ? 'Switching…' : 'Use Paid key now'}
+                </button>
+              )}
+              {onSwitchGeminiKey && accessMode === 'free' && googleFreeKey && activeGoogleTier !== 'free' && (
+                <button
+                  className="m3-btn m3-btn-tonal"
+                  style={{ height: 29, fontSize: 11.5, padding: '0 11px' }}
+                  disabled={switchingGeminiKey}
+                  onClick={() => onSwitchGeminiKey(googleFreeKey.id)}
+                >
+                  {switchingGeminiKey ? 'Switching…' : 'Switch to Free key'}
+                </button>
+              )}
+            </div>
+          )}
           {!favoritesOnly && (filterMode === 'all' || filterMode === 'online' || filterMode === 'offline') && (
             <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', padding: '11px 14px', border: '1px solid var(--md-sys-color-primary)', borderRadius: 12, marginBottom: 16, background: 'var(--md-sys-color-primary-container)', color: 'var(--md-sys-color-on-primary-container)' }}>
               <button onClick={() => { onSelectModel('gravity/auto'); onClose(); }} style={{ border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left', flex: 1, minWidth: 220 }}>

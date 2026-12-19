@@ -856,6 +856,9 @@ export default function App() {
           }
         } else if (evt.type === 'gemini-vault-updated' && evt.vault) {
           setGeminiVault(evt.vault);
+          window.gravityAPI?.listModels?.(activeProjectRef.current?.path).then((modRes: any) => {
+            if (modRes?.models) setModels(modRes.models);
+          }).catch(() => {});
         } else if (evt.type === 'gemini-free-exhausted' && evt.paidKeyId) {
           setPaidStandbyOffer({
             paidKeyId: evt.paidKeyId,
@@ -3105,6 +3108,27 @@ export default function App() {
         favoriteModelKeys={studioState?.settings.favoriteModelKeys || []}
         onToggleFavoriteModel={handleToggleFavoriteModel}
         initialFilter={modelPickerInitialTab}
+        geminiVault={geminiVault}
+        switchingGeminiKey={switchingGeminiKey}
+        onSwitchGeminiKey={async (keyId) => {
+          setSwitchingGeminiKey(true);
+          try {
+            const res = await window.gravityAPI.activateGeminiKey({ keyId });
+            if (res?.vault) setGeminiVault(res.vault);
+            setPaidStandbyOffer(null);
+            await refreshEngineData(activeProject?.path);
+            notify(
+              res?.entry?.tier === 'paid'
+                ? `Switched to Paid Gemini key: ${res.entry.label}`
+                : `Switched to Free Gemini key: ${res?.entry?.label || 'Free'}`,
+              'info'
+            );
+          } catch (e: any) {
+            notify(e?.message || 'Could not switch Gemini key', 'error');
+          } finally {
+            setSwitchingGeminiKey(false);
+          }
+        }}
         pullProgress={ollamaPullProgress}
         onModelsUpdated={() => refreshEngineData(activeProject?.path)}
       />

@@ -515,17 +515,65 @@ class OpencodeBridge {
         bestFor: 'Legacy Flash alias (prefer Gemini 4 Neon / Hydrogen)',
         rank: 11
       },
-      'google/gemini-2.5-flash-lite': {
-        name: 'Google Gemini 2.5 Flash-Lite (AI Studio)',
-        badge: 'Google AI Studio · Light',
-        bestFor: 'Fast lightweight edits & high daily quota',
+      'google/gemini-3.5-flash-lite': {
+        name: 'Google Gemini 3.5 Flash-Lite',
+        badge: 'Google Gemini · Fast',
+        bestFor: 'Lightweight quick edits and simple questions',
+        rank: 12
+      },
+      'google/gemini-3.1-flash-lite': {
+        name: 'Google Gemini 3.1 Flash-Lite',
+        badge: 'Google Gemini · Fast',
+        bestFor: 'Lightweight quick edits and simple questions',
         rank: 13
       },
-      'google/gemma-4-31b-it': {
-        name: 'Google Gemma 4 31B IT (AI Studio)',
-        badge: 'Google AI Studio · Open-Weight',
-        bestFor: 'Open-weight Google model hosted on AI Studio free tier',
+      'google/gemini-flash-lite-latest': {
+        name: 'Google Gemini Flash-Lite Latest',
+        badge: 'Google Gemini · Alias',
+        bestFor: 'Rolling alias for lightweight Gemini Flash-Lite',
         rank: 14
+      },
+      'google/gemini-2.5-flash-lite': {
+        name: 'Google Gemini 2.5 Flash-Lite',
+        badge: 'Google Gemini · Fast',
+        bestFor: 'Older lightweight Flash-Lite model',
+        rank: 15
+      },
+      'google/gemma-4-31b-it': {
+        name: 'Google Gemma 4 31B IT',
+        badge: 'Google Gemini · Open-Weight',
+        bestFor: 'Open-weight 31B model hosted on Google AI Studio',
+        rank: 16
+      },
+      'google/gemma-4-26b-a4b-it': {
+        name: 'Google Gemma 4 26B A4B IT',
+        badge: 'Google Gemini · Open-Weight',
+        bestFor: 'Open-weight 26B MoE model hosted on Google AI Studio',
+        rank: 17
+      },
+      'google/gemini-helium': {
+        name: 'Google Gemini Helium',
+        badge: 'Google Gemini · Experimental',
+        bestFor: 'Experimental Gemini model from Google AI Studio',
+        rank: 40
+      },
+      'google/deep-research-max-preview-04-2026': {
+        name: 'Google Deep Research Max (Preview)',
+        badge: 'Google Gemini · Research',
+        bestFor: 'Specialized long-form web research (not a coding agent)',
+        rank: 85
+      },
+      'google/deep-research-preview-04-2026': {
+        name: 'Google Deep Research (Preview)',
+        badge: 'Google Gemini · Research',
+        bestFor: 'Specialized long-form research (not a coding agent)',
+        rank: 86
+      },
+      'google/gemini-robotics-er-2-preview': {
+        name: 'Google Gemini Robotics ER 2 (Preview)',
+        badge: 'Google Gemini · Specialized',
+        bestFor: 'Specialized robotics/embodied reasoning (not for coding)',
+        rank: 90
       },
       'opencode/deepseek-v4.1-flash-free': {
         name: 'DeepSeek V4.1 Flash Free',
@@ -558,9 +606,9 @@ class OpencodeBridge {
         rank: 6
       },
       'opencode/big-pickle': {
-        name: 'Big Pickle Free',
-        badge: 'Free Cloud · Backup',
-        bestFor: 'Free cloud agent backup when primary models throttle',
+        name: 'Big Pickle',
+        badge: 'OpenCode · Backup',
+        bestFor: 'OpenCode cloud coding backup (check provider pricing/access)',
         rank: 7
       },
       'opencode/flint-v1.1-free': {
@@ -594,51 +642,51 @@ class OpencodeBridge {
         rank: 12
       },
       'ollama/qwen3-coder:30b': {
-        name: 'Offline Pro Agent - Qwen 3 Coder 30B (MoE)',
-        badge: 'Offline 32 GB RAM · #1 Local',
-        bestFor: 'Fastest Pro 30B MoE coding agent (3.3B active) with full local tool calling',
+        name: 'Qwen 3 Coder 30B (MoE)',
+        badge: 'Offline · Coding #1',
+        bestFor: 'Best verified local coding & planning model (30.5B MoE, 3m58s check)',
         rank: 54
       },
       'ollama/devstral:24b': {
-        name: 'Offline SWE Agent - Devstral 24B',
-        badge: 'Offline 32 GB RAM · SWE',
-        bestFor: 'Mistral 24B software engineering agent for multi-file tool calling',
+        name: 'Devstral 24B',
+        badge: 'Offline · SWE',
+        bestFor: 'Software engineering & planning model (14.9 GB, slower on CPU/RAM)',
         rank: 55
       },
       'ollama/qwen3:14b': {
-        name: 'Offline Deep Reasoning - Qwen 3 14B',
-        badge: 'Offline 32 GB RAM · Unlimited',
-        bestFor: 'High-accuracy local 14B reasoning & planning across 32 GB RAM',
+        name: 'Qwen 3 14B',
+        badge: 'Offline · Reasoning',
+        bestFor: 'Mid-size local reasoning & planning model',
         rank: 56
       },
       'ollama/qwen2.5-coder:14b': {
-        name: 'Offline Big Coder - Qwen 2.5 Coder 14B',
-        badge: 'Offline 32 GB RAM · Unlimited',
-        bestFor: 'Strong 14B local coder for multi-file debugging & edits',
+        name: 'Qwen 2.5 Coder 14B',
+        badge: 'Offline · Coding',
+        bestFor: 'Mid-size local coding model',
         rank: 57
       },
       'ollama/qwen3:8b': {
-        name: 'Offline Everyday Agent - Qwen 3 8B',
-        badge: 'Offline 32 GB RAM · Recommended',
-        bestFor: 'Balanced local tool calling + file editing at smooth speed',
+        name: 'Qwen 3 8B',
+        badge: 'Offline · Everyday Coding',
+        bestFor: 'Balanced local coding model (6.2 GB; verified earlier in 8m18s)',
         rank: 58
       },
       'ollama/qwen2.5-coder:7b': {
-        name: 'Offline Fast Coder - Qwen 2.5 Coder 7B',
-        badge: 'Offline GPU · Unlimited',
-        bestFor: 'Fast 7B local coder for offline edits & bug fixes',
+        name: 'Qwen 2.5 Coder 7B',
+        badge: 'Offline · Coding',
+        bestFor: 'Lightweight 7B local coding model',
         rank: 59
       },
       'ollama/qwen2.5-coder:3b': {
-        name: 'Offline Coding - Qwen 2.5 Coder 3B (Tiny)',
-        badge: 'Offline GPU · Unlimited',
-        bestFor: 'Tiny 3B fallback — download Qwen 3 8B / 30B in Models for strong edits',
+        name: 'Qwen 2.5 Coder 3B',
+        badge: 'Offline · Fast Tiny',
+        bestFor: 'Fast GPU-only helper (2.2 GB VRAM); not reliable for full coding tasks',
         rank: 62
       },
       'ollama/qwen3:1.7b': {
-        name: 'Offline Thinking & Tools - Qwen 3 1.7B',
-        badge: 'Offline GPU · Unlimited',
-        bestFor: 'Lightweight offline planning without internet',
+        name: 'Qwen 3 1.7B',
+        badge: 'Offline · Fast Tiny',
+        bestFor: 'Ultra-light GPU-only helper (2.0 GB VRAM, 93 tok/s); short prompts only',
         rank: 63
       },
       'openrouter/openrouter/free': {
@@ -679,11 +727,14 @@ class OpencodeBridge {
       const profile = profiles[key];
       const license = isOffline ? licenseInfo(key) : null;
       const isProviderFree = providerID === 'opencode' && /(?:^|[-/:])free(?:$|[-/:])/i.test(id);
+      const { category, categoryLabel } = classifyModelCategory(key, providerID, id);
       models.push({
         key,
         providerID,
         id,
         name: meta?.name || id,
+        category,
+        categoryLabel,
         badge:
           meta?.badge ||
           (isOffline
@@ -765,7 +816,7 @@ class OpencodeBridge {
     for (const m of models) {
       if (m.providerID === 'google') {
         const gIdx = googleRankIndex.get(m.key);
-        m.rank = gIdx ? gIdx : 45;
+        m.rank = gIdx ? gIdx : (m.category === 'research' ? 85 : m.category === 'specialized' ? 90 : 45);
       }
     }
 
@@ -1842,6 +1893,41 @@ function extractAssistantText(assistantMsg) {
     .trim();
 }
 
+function classifyModelCategory(key, providerID, id) {
+  const lower = String(id || key || '').toLowerCase();
+  if (/robotics|tts|image|imagen|veo|lyria|transcribe|audio|embedding|live/.test(lower)) {
+    return { category: 'specialized', categoryLabel: 'Specialized (Non-coding)' };
+  }
+  if (/deep-research/.test(lower)) {
+    return { category: 'research', categoryLabel: 'Research' };
+  }
+  if (/(?:^|[-/:])vl(?:$|[-/:])|vision/.test(lower)) {
+    return { category: 'vision', categoryLabel: 'Vision' };
+  }
+  if (/gemma-/.test(lower)) {
+    return { category: 'open-weight', categoryLabel: 'Open-weight' };
+  }
+  if (/qwen3-coder|devstral|deepseek|coder|customtools|gemini-4-neon|gemini-4-hydrogen|gemini-4-carbon/.test(lower)) {
+    return { category: 'coding', categoryLabel: 'Coding' };
+  }
+  if (/subq-savant|gemini-3\.1-pro|gemini-pro-latest|qwen3:14b/.test(lower)) {
+    return { category: 'reasoning', categoryLabel: 'Reasoning' };
+  }
+  if (/flash-lite|lightning|flash|qwen3:1\.7b|qwen2\.5-coder:3b|hy4-flash/.test(lower)) {
+    return { category: 'fast', categoryLabel: 'Fast' };
+  }
+  if (/qwen3:8b/.test(lower)) {
+    return { category: 'coding', categoryLabel: 'Coding' };
+  }
+  if (providerID === 'opencode' && /(flint|iceman|muse-ember|big-pickle|tidepool)/.test(lower)) {
+    return { category: 'backup', categoryLabel: 'General / Backup' };
+  }
+  if (providerID === 'google' && /helium/.test(lower)) {
+    return { category: 'specialized', categoryLabel: 'Experimental' };
+  }
+  return { category: 'coding', categoryLabel: 'Coding' };
+}
+
 function scoreGoogleCodingModel(modelIdOrKey) {
   const raw = String(modelIdOrKey || '').trim().toLowerCase();
   if (!raw) return -1;
@@ -1923,6 +2009,7 @@ module.exports = {
   isQuotaOrAuthError,
   getCooldownForError,
   getModelWaitPolicy,
+  classifyModelCategory,
   scoreGoogleCodingModel,
   rankGoogleCodingModels,
   DEFAULT_FAILOVER_CHAIN

@@ -208,6 +208,16 @@ export interface ModelInfo {
   accessLabel?: string;
   accessDetails?: string;
   accessSource?: string | null;
+  accessTiers?: Array<'free' | 'paid'>;
+  hasFreeAccess?: boolean;
+  hasPaidAccess?: boolean;
+  activeAccessTier?: 'free' | 'paid' | null;
+  paidKeyId?: string | null;
+  paidKeyLabel?: string | null;
+  freeKeyId?: string | null;
+  freeKeyLabel?: string | null;
+  category?: 'coding' | 'reasoning' | 'fast' | 'vision' | 'open-weight' | 'research' | 'specialized' | 'backup';
+  categoryLabel?: string;
   license?: string | null;
   capabilityTestStatus?: 'tested' | 'untested' | 'automatic';
   testedAt?: number | null;

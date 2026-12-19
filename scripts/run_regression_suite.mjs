@@ -24,6 +24,7 @@ const {
   isAbortedError,
   getCooldownForError,
   getModelWaitPolicy,
+  classifyModelCategory,
   scoreGoogleCodingModel,
   rankGoogleCodingModels
 } = require('../electron/opencodeBridge.cjs');
@@ -1211,7 +1212,24 @@ async function main() {
       for (const bad of ['google/gemini-3.8-flash-tts', 'google/gemini-3.1-flash-image', 'google/gemini-robotics-er-2-preview', 'google/deep-research-max-preview-04-2026', 'google/lyria-4']) {
         if (scoreGoogleCodingModel(bad) >= 0 || ranked.includes(bad)) throw new Error(`Non-coding model not excluded: ${bad}`);
       }
-      return `top=${ranked.slice(0, 3).join('>')}, future=${future[0]}, mediaExcluded=ok`;
+      // Verify accurate category classification across model families
+      const expectedCats = [
+        ['google/gemini-robotics-er-2-preview', 'google', 'gemini-robotics-er-2-preview', 'specialized'],
+        ['google/deep-research-max-preview-04-2026', 'google', 'deep-research-max-preview-04-2026', 'research'],
+        ['opencode/nemotron-3.5-super-vl-free', 'opencode', 'nemotron-3.5-super-vl-free', 'vision'],
+        ['google/gemma-4-31b-it', 'google', 'gemma-4-31b-it', 'open-weight'],
+        ['ollama/qwen3-coder:30b', 'ollama', 'qwen3-coder:30b', 'coding'],
+        ['opencode/subq-savant-1.4-free', 'opencode', 'subq-savant-1.4-free', 'reasoning'],
+        ['opencode/nemotron-3.5-lightning-free', 'opencode', 'nemotron-3.5-lightning-free', 'fast'],
+        ['opencode/big-pickle', 'opencode', 'big-pickle', 'backup']
+      ];
+      for (const [k, prov, id, expected] of expectedCats) {
+        const got = classifyModelCategory(k, prov, id);
+        if (got.category !== expected) {
+          throw new Error(`Expected ${k} category=${expected}, got ${got.category}`);
+        }
+      }
+      return `top=${ranked.slice(0, 3).join('>')}, future=${future[0]}, mediaExcluded=ok, categories=ok`;
     })
   );
 
