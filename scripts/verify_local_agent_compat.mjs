@@ -14,6 +14,7 @@ const cloudEnvNames = [
 ];
 const savedCloudEnv = new Map(cloudEnvNames.map((name) => [name, process.env[name]]));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gravity-local-agent-proof-'));
+const resultPath = process.env.GRAVITY_LOCAL_TEST_RESULT_PATH || path.join(root, 'result.json');
 const workspace = path.join(root, 'workspace');
 const profile = path.join(root, 'profile');
 fs.mkdirSync(workspace, { recursive: true });
@@ -21,6 +22,7 @@ fs.mkdirSync(profile, { recursive: true });
 
 const fixturePath = path.join(workspace, 'greeting.js');
 fs.writeFileSync(fixturePath, "export const greeting = 'Hello, world';\n", 'utf8');
+fs.writeFileSync(path.join(workspace, 'notes.md'), 'Capability marker: LOCAL_PROJECT_MARKER_42\n', 'utf8');
 fs.writeFileSync(path.join(workspace, 'verify-fixture.mjs'), [
   "import fs from 'node:fs';",
   "const source = fs.readFileSync(new URL('./greeting.js', import.meta.url), 'utf8');",
@@ -30,6 +32,11 @@ fs.writeFileSync(path.join(workspace, 'verify-fixture.mjs'), [
   '}',
   "console.log('LOCAL_AGENT_FIXTURE_VERIFIED');"
 ].join('\n'), 'utf8');
+fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({
+  name: 'gravity-local-agent-fixture',
+  private: true,
+  scripts: { verify: 'node verify-fixture.mjs' }
+}, null, 2), 'utf8');
 
 const events = [];
 const activities = [];
@@ -40,6 +47,7 @@ let polling = false;
 let stopping = false;
 const approved = new Set();
 const timer = setInterval(() => { pollPermissions().catch((err) => log(`Permission check: ${err.message}`)); }, 500);
+timer.unref();
 
 function log(message) {
   process.stdout.write(`${new Date().toISOString()} ${message}\n`);
@@ -59,7 +67,7 @@ function isExactTestPermission(permission) {
   });
   const fixtureCheck = /bash|shell|command|terminal/.test(descriptor) && patterns.some((value) => {
     const normalized = value.replace(/^\s+|\s+$/g, '').replaceAll('"', '').replaceAll("'", '');
-    return normalized === 'node verify-fixture.mjs' || normalized === 'node.exe verify-fixture.mjs';
+    return normalized === 'npm run verify';
   });
   return fixtureWrite || fixtureCheck;
 }
@@ -106,11 +114,11 @@ async function main() {
       events.push(event);
       if (event.type === 'local-tool-approval-requested') {
         for (const permission of event.permissions || []) {
-          const allow = permission?.metadata?.source === 'local-model-tool-fallback' &&
-            permission?.type === 'edit' &&
-            String(permission?.pattern || '') === 'greeting.js' &&
-            !permissionResults.some((item) => item.type === 'local-fallback-edit');
-          permissionResults.push({ type: allow ? 'local-fallback-edit' : 'local-fallback-edit', title: permission?.title || '', decision: allow ? 'once' : 'reject' });
+          const isEdit = permission?.metadata?.source === 'local-model-tool-fallback' && permission?.type === 'edit' && String(permission?.pattern || '') === 'greeting.js' && !permissionResults.some((item) => item.type === 'local-fallback-edit');
+          const isCheck = permission?.metadata?.source === 'local-model-tool-fallback' && permission?.type === 'bash' && String(permission?.pattern || '') === 'npm run verify' && !permissionResults.some((item) => item.type === 'local-fallback-verification');
+          const allow = isEdit || isCheck;
+          const type = isCheck ? 'local-fallback-verification' : 'local-fallback-edit';
+          permissionResults.push({ type, title: permission?.title || '', decision: allow ? 'once' : 'reject' });
           log(`${allow ? 'APPROVED ONCE' : 'REJECTED'} local fallback edit ${permission?.title || ''}`);
           bridge.replyPermission(event.sessionID, permission.id, allow ? 'once' : 'reject').catch((err) => log(`Could not reply to local edit approval: ${err.message}`));
         }
@@ -134,20 +142,26 @@ async function main() {
     sessionID = session?.id;
     if (!sessionID) throw new Error('The local agent runtime did not create a conversation.');
 
+    const taskStartedAt = Date.now();
+    const forceFallback = process.env.GRAVITY_LOCAL_FORCE_FALLBACK === '1';
     const result = await bridge.sendPromptAndWait({
       sessionID,
       workspaceDir: workspace,
       model: MODEL,
       autoFailover: false,
       timeoutMs: TIMEOUT_MS,
+      forceLocalStructuredToolFallback: forceFallback,
       onActivity: (activity) => {
         activities.push(activity);
         log(`${activity.status === 'running' ? 'Running' : 'Finished'} ${activity.title || activity.name || 'project tool'}`);
       },
       text: [
-        'Please make one small change in this disposable project.',
+        'Inspect the project files (list the folder, read notes.md, and find LOCAL_PROJECT_MARKER_42) before editing.',
+        'Then make exactly one small change in this disposable project.',
         "Change greeting.js so its greeting is exactly 'Welcome to Gravity Studio'.",
-        'Then run exactly this verification command from this project folder: node verify-fixture.mjs.',
+        forceFallback
+          ? 'Then use Gravity Studio’s run_project_verification tool with check="verify". Do not use a shell command or run the script yourself.'
+          : 'Then run exactly this verification command from this project folder: npm run verify.',
         'Do not change any other file. Tell me which file changed and whether the verification passed.'
       ].join('\n')
     });
@@ -163,7 +177,7 @@ async function main() {
     if (!finalSource.includes("export const greeting = 'Welcome to Gravity Studio';")) {
       throw new Error('The model did not make the requested fixture edit.');
     }
-    if (!activities.some((activity) => /bash|shell|terminal/i.test(activity.title || activity.name || '')) &&
+    if (!activities.some((activity) => /run_project_verification|bash|shell|terminal/i.test(activity.title || activity.name || '')) &&
         !events.some((event) => event.type === 'opencode-event' && /tool|command/i.test(JSON.stringify(event.event)))) {
       throw new Error('No actual project command/tool activity was recorded for the verification step.');
     }
@@ -178,17 +192,18 @@ async function main() {
       provider: result.model.providerID,
       workspace: path.basename(workspace),
       changedFile: path.basename(fixturePath),
-      verificationCommand: 'node verify-fixture.mjs',
+      verificationCommand: 'npm run verify',
       verificationOutput: checkOutput.trim(),
       activityCount: activities.length,
       activities: activities.map(({ title, name, status, result: output, error }) => ({ title, name, status, result: output, error })),
       permissions: permissionResults,
+      taskDurationMs: Date.now() - taskStartedAt,
       finalResponse: finalText
     };
-    fs.writeFileSync(path.join(root, 'result.json'), JSON.stringify(report, null, 2), 'utf8');
+    fs.writeFileSync(resultPath, JSON.stringify(report, null, 2), 'utf8');
     log(`PASS: actual ${MODEL} conversation edited the isolated fixture, ran the verification command, and returned a final response.`);
     log(`Final response: ${finalText}`);
-    log(`Evidence record saved at ${path.join(root, 'result.json')}`);
+    log(`Evidence record saved at ${resultPath}`);
   } finally {
     stopping = true;
     clearInterval(timer);

@@ -2764,6 +2764,11 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                   >
                                     {item.displayTarget}
                                   </span>
+                                {item.status !== 'done' && (
+                                  <span style={{ flexShrink: 0, fontSize: 10.5, color: item.status === 'failed' || item.status === 'error' ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-on-surface-variant)' }}>
+                                    {item.status === 'running' ? 'In progress' : item.status === 'rejected' ? 'Not approved' : item.status === 'cancelled' ? 'Stopped' : item.status === 'interrupted' ? 'Interrupted when app closed' : 'Failed'}
+                                  </span>
+                                )}
                                   {typeof item.additions === 'number' && (
                                     <span style={{ fontSize: 11, fontFamily: 'var(--md-font-mono)', flexShrink: 0 }}>
                                       <span style={{ color: '#16a34a' }}>+{item.additions}</span>{' '}

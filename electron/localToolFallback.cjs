@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 
 const TOOL_ALIASES = new Map([
   ['read', 'read_file'],
@@ -14,7 +15,8 @@ const TOOL_ALIASES = new Map([
   ['edit', 'edit_file'],
   ['write', 'edit_file'],
   ['patch', 'edit_file'],
-  ['edit_file', 'edit_file']
+  ['edit_file', 'edit_file'],
+  ['run_project_verification', 'run_project_verification']
 ]);
 
 const SKIP_DIRS = new Set([
@@ -96,7 +98,8 @@ function parseStructuredToolCall(text) {
     read_file: new Set(['path', 'filePath', 'file_path', 'offset', 'limit']),
     list_files: new Set(['path', 'directory', 'maxResults']),
     search_files: new Set(['query', 'pattern', 'path', 'directory', 'filePattern', 'maxResults']),
-    edit_file: new Set(['path', 'filePath', 'file_path', 'oldText', 'old_text', 'oldString', 'old_string', 'newText', 'new_text', 'newString', 'new_string'])
+    edit_file: new Set(['path', 'filePath', 'file_path', 'oldText', 'old_text', 'oldString', 'old_string', 'newText', 'new_text', 'newString', 'new_string']),
+    run_project_verification: new Set(['check'])
   }[tool];
   const unknown = Object.keys(args).filter((key) => !allowed.has(key));
   if (unknown.length) {
@@ -104,6 +107,13 @@ function parseStructuredToolCall(text) {
   }
 
   const normalized = { ...args };
+  if (tool === 'run_project_verification') {
+    normalized.check = String(args.check || '').trim().toLowerCase();
+    if (!['verify', 'test', 'typecheck', 'build'].includes(normalized.check)) {
+      return { recognized: true, ok: false, error: 'Choose one configured project check: verify, test, typecheck, or build.' };
+    }
+    return { recognized: true, ok: true, tool, arguments: normalized };
+  }
   normalized.path = String(args.path || args.filePath || args.file_path || args.directory || '.').trim();
   if (tool === 'read_file') {
     normalized.offset = boundedInteger(args.offset, 1, 1, 1_000_000);
@@ -219,12 +229,20 @@ function searchWorkspaceFiles(root, query, filePattern, maxResults) {
   return results;
 }
 
-async function executeWorkspaceTool(request, { workspaceDir, approved = false } = {}) {
+async function executeWorkspaceTool(request, { workspaceDir, approved = false, isCancelled = null } = {}) {
   if (!request?.ok || !request.tool || !isRecord(request.arguments)) {
     return { ok: false, error: 'The structured tool request was not validated.' };
   }
   try {
     const args = request.arguments;
+    if (request.tool === 'run_project_verification') {
+      const check = resolveVerificationCheck(workspaceDir, args.check);
+      if (!check.ok) throw new Error(check.error);
+      if (!approved) {
+        return { ok: false, requiresApproval: true, approvalKind: 'verification', check: args.check, command: check.command };
+      }
+      return await runProjectVerification(check.root, check.script, check.command, { isCancelled });
+    }
     const target = resolveWorkspacePath(workspaceDir, args.path, request.tool === 'edit_file');
     if (request.tool === 'read_file') {
       const stat = fs.statSync(target.resolved);
@@ -270,4 +288,88 @@ async function executeWorkspaceTool(request, { workspaceDir, approved = false } 
   }
 }
 
-module.exports = { parseStructuredToolCall, executeWorkspaceTool, resolveWorkspacePath };
+function resolveVerificationCheck(workspaceDir, checkName) {
+  try {
+    if (!workspaceDir) return { ok: false, error: 'This conversation has no confirmed project folder.' };
+    const root = fs.realpathSync(workspaceDir);
+    let packagePath;
+    try { packagePath = resolveWorkspacePath(root, 'package.json').resolved; }
+    catch { return { ok: false, error: 'This project has no safe package.json, so Gravity cannot find a configured check to run.' }; }
+    if (!fs.existsSync(packagePath)) return { ok: false, error: 'This project has no package.json, so Gravity cannot find a configured check to run.' };
+    const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+    const scripts = pkg?.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
+    const options = {
+      verify: ['verify'],
+      test: ['test:suite', 'test'],
+      typecheck: ['typecheck', 'check'],
+      build: ['build']
+    }[String(checkName || '').toLowerCase()];
+    const script = options?.find((name) => typeof scripts[name] === 'string' && scripts[name].trim());
+    if (!script) return { ok: false, error: `No configured ${checkName} check was found in this project's package.json.` };
+    return { ok: true, root, script, command: `npm run ${script}` };
+  } catch (err) {
+    return { ok: false, error: `Gravity could not read this project's check settings: ${err?.message || String(err)}` };
+  }
+}
+
+function runProjectVerification(root, script, command, { timeoutMs = 10 * 60_000, isCancelled = null } = {}) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    let output = '';
+    let settled = false;
+    const safeEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/(?:API.?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|VAULT|_PROXY|NPM_CONFIG_(?:USERCONFIG|GLOBALCONFIG|.*AUTH))/i.test(key)
+    ));
+    const allowedScripts = new Set(['verify', 'test:suite', 'test', 'typecheck', 'check', 'build']);
+    if (!allowedScripts.has(script)) {
+      return resolve({ ok: false, status: 'failed', tool: 'run_project_verification', path: '.', command, durationMs: 0, output: '', error: `Blocked disallowed script name: ${script}` });
+    }
+    const child = process.platform === 'win32'
+      ? spawn('cmd.exe', ['/d', '/s', '/c', `npm.cmd run ${script}`], { cwd: root, windowsHide: true, env: safeEnvironment })
+      : spawn('npm', ['run', script], { cwd: root, windowsHide: true, env: safeEnvironment });
+    const append = (chunk) => { output = (output + chunk.toString()).slice(-24_000); };
+    child.stdout?.on('data', append);
+    child.stderr?.on('data', append);
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      clearInterval(cancelPoll);
+      const body = output.trim() || (result.ok ? 'The configured project check completed without printed output.' : '');
+      resolve({
+        ...result,
+        tool: 'run_project_verification',
+        path: '.',
+        command,
+        durationMs: Date.now() - startedAt,
+        output: command ? `Command: ${command}\n${body}` : body
+      });
+    };
+    const stop = (status, message) => {
+      if (process.platform === 'win32' && Number.isInteger(child.pid)) {
+        try {
+          require('child_process').execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
+            windowsHide: true,
+            stdio: 'ignore',
+            timeout: 4000
+          });
+        } catch {}
+      }
+      try { child.kill(); } catch {}
+      finish({ ok: false, status, error: message });
+    };
+    const timeout = setTimeout(() => stop('failed', 'The approved project check exceeded its 10 minute safety limit.'), timeoutMs);
+    const cancelPoll = setInterval(() => {
+      if (typeof isCancelled === 'function' && isCancelled()) stop('cancelled', 'The project check was stopped by the user.');
+    }, 200);
+    child.on('error', (err) => finish({ ok: false, status: 'failed', error: `Could not start the configured project check: ${err.message}` }));
+    child.on('close', (code) => {
+      if (settled) return;
+      finish(code === 0
+        ? { ok: true, status: 'done' }
+        : { ok: false, status: 'failed', error: `The configured project check exited with code ${code}.` });
+    });
+  });
+}
+
+module.exports = { parseStructuredToolCall, executeWorkspaceTool, resolveWorkspacePath, resolveVerificationCheck, runProjectVerification };

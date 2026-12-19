@@ -239,7 +239,9 @@ export default function App() {
     mcp: []
   });
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [selectedModelKey, setSelectedModelKey] = useState('opencode/deepseek-v4.1-flash-free');
+  const [selectedModelKey, setSelectedModelKey] = useState(() =>
+    window.localStorage.getItem('gravity-studio:selected-model') || 'opencode/deepseek-v4.1-flash-free'
+  );
   const [activeAgentId, setActiveAgentId] = useState('auto');
   const [appVersion, setAppVersion] = useState('1.1.0');
   const [projectSettingsTarget, setProjectSettingsTarget] = useState<ProjectItem | null>(null);
@@ -322,6 +324,10 @@ export default function App() {
   const rightWidthRef = useRef(rightWidth);
   rightWidthRef.current = rightWidth;
   activeSessionIdRef.current = activeSessionId;
+
+  useEffect(() => {
+    window.localStorage.setItem('gravity-studio:selected-model', selectedModelKey);
+  }, [selectedModelKey]);
 
   const notify = useCallback((message: string, kind: 'success' | 'info' | 'error' = 'info') => {
     const id = 'toast-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
@@ -897,10 +903,38 @@ export default function App() {
       return;
     }
     setLoadingSession(true);
-    window.gravityAPI
-      .getMessages(activeSessionId)
-      .then((msgs: SessionMessage[]) => {
-        const merged = mergeWithOptimistic(activeSessionId, msgs || []);
+    const activityHistory = typeof window.gravityAPI.getLocalToolActivities === 'function'
+      ? window.gravityAPI.getLocalToolActivities(activeSessionId).catch(() => [])
+      : Promise.resolve([]);
+    Promise.all([window.gravityAPI.getMessages(activeSessionId), activityHistory])
+      .then(([msgs, activities]: [SessionMessage[], any[]]) => {
+        const localMessages: SessionMessage[] = (activities || []).map((activity: any) => {
+          const completed = Number(activity.updatedAt || Date.now());
+          const status = String(activity.status || 'done');
+          return {
+            id: String(activity.id),
+            type: 'assistant',
+            model: { providerID: 'ollama', id: 'local-tool-adapter' },
+            content: [{
+              type: 'tool',
+              id: String(activity.id),
+              name: String(activity.name || 'project activity'),
+              state: {
+                status: status === 'failed' ? 'error' : status,
+                input: activity.input || {},
+                output: activity.output || '',
+                error: activity.error || undefined,
+                title: activity.title || ''
+              }
+            }],
+            time: { created: Number(activity.startedAt || completed), completed }
+          } as SessionMessage;
+        });
+        const combinedLocal = new Map(localMessages.map((message) => [message.id, message]));
+        for (const message of localToolMessagesRef.current[activeSessionId] || []) combinedLocal.set(message.id, message);
+        const restoredLocal = Array.from(combinedLocal.values()).sort((a, b) => Number(a.time?.created || 0) - Number(b.time?.created || 0)).slice(-80);
+        localToolMessagesRef.current[activeSessionId] = restoredLocal;
+        const merged = mergeWithOptimistic(activeSessionId, [...(msgs || []), ...restoredLocal]);
         lastMsgSigRef.current = msgSignature(merged);
         setMessages(merged);
       })
@@ -1583,13 +1617,13 @@ export default function App() {
     await refreshSessions(newProj.path);
   };
 
-  const ensureSessionForProject = async (titleHint = 'New Coding Chat') => {
+  const ensureSessionForProject = async (titleHint = 'New Coding Chat', modelKey = selectedModelKey) => {
     if (activeSessionId) return activeSessionId;
     if (!activeProject) return null;
     const created = await window.gravityAPI.createSession({
       title: titleHint.slice(0, 42),
       directory: activeProject.path,
-      model: selectedModelKey
+      model: modelKey
     });
     skipSessionLoadRef.current = created.id;
     setActiveSessionId(created.id);
@@ -1605,10 +1639,18 @@ export default function App() {
       await updateStudioState({ activeProjectId: forProjectId });
       await refreshEngineData(targetProj.path);
     }
+    const autoPref = studioState?.settings.autoModelNetworkPreference || 'either';
+    const initialModel = selectedModelKey === 'gravity/auto'
+      ? models.find((model) =>
+          model.key !== 'gravity/auto' &&
+          model.runtimeReady !== false &&
+          (autoPref === 'either' || (autoPref === 'offline') === Boolean(model.isOffline))
+        )?.key || (autoPref === 'offline' ? 'ollama/qwen3:8b' : 'opencode/deepseek-v4.1-flash-free')
+      : selectedModelKey;
     const created = await window.gravityAPI.createSession({
       title: `Chat · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
       directory: targetProj.path,
-      model: selectedModelKey
+      model: initialModel
     });
     pendingOptimisticRef.current = null;
     skipSessionLoadRef.current = created.id;
@@ -1712,7 +1754,8 @@ export default function App() {
 
     const isGrillTurn = grillNextTurn || /^\/grill\b/i.test(userPrompt);
     const cleanPrompt = userPrompt.replace(/^\/grill\s*/i, '').trim() || userPrompt;
-    const requestModelKey = overrideModelKey || selectedModelKey;
+    let requestModelKey = overrideModelKey || selectedModelKey;
+    const shouldAutoSelectModel = requestModelKey === 'gravity/auto';
     setGrillNextTurn(false);
 
     setDraftText('');
@@ -1720,13 +1763,30 @@ export default function App() {
     setPlanApproval(null);
     setVerification(null);
 
+    if (requestModelKey === 'gravity/auto') {
+      setFailoverBanner('Auto is checking which available model has passed the right capability test…');
+      const decision = await window.gravityAPI.recommendModel({
+        projectDir: activeProject.path,
+        prompt: pendingAttachment?.contextText ? `${pendingAttachment.contextText}\n\n${userPrompt}` : userPrompt,
+        hasImage: Boolean(pendingAttachment?.dataUrl),
+        preference: studioState?.settings.autoModelNetworkPreference || 'either'
+      }).catch((error: any) => ({ ok: false, reason: error?.message || 'Gravity could not check the tested model profiles.' }));
+      if (!decision?.ok || !decision.model) {
+        setFailoverBanner(decision?.reason || 'No suitable model has passed Gravity Studio’s capability checks yet.');
+        setDraftText(rawText);
+        return;
+      }
+      requestModelKey = decision.model;
+      setFailoverBanner(decision.reason);
+    }
+
     let activeRunSessionId: string | null = null;
     try {
       const hadActiveSession = Boolean(activeSessionId);
       const prevUserCount = hadActiveSession
         ? messages.filter((m) => m.type === 'user').length
         : 0;
-      const sessionId = await ensureSessionForProject(cleanPrompt);
+      const sessionId = await ensureSessionForProject(cleanPrompt, requestModelKey);
       if (!sessionId || busySessionsRef.current[sessionId]) {
         if (!sessionId) setDraftText(rawText);
         return;
@@ -1793,6 +1853,14 @@ export default function App() {
           ? studioState?.customAgents.find((a) => a.id === projOverrides.defaultAgentId) || activeAgent
           : activeAgent;
 
+      const resolvedOrchestrationModels = shouldAutoSelectModel
+        ? Object.fromEntries(Object.keys(effectiveOrchestrationModelsRef.current || {}).map((role) => [role, requestModelKey]))
+        : Object.fromEntries(
+            Object.entries(effectiveOrchestrationModelsRef.current || {}).map(([role, key]) => [
+              role,
+              key === 'gravity/auto' ? requestModelKey : key
+            ])
+          );
       const res = await window.gravityAPI.runOrchestratedTask({
         sessionID: sessionId,
         projectDir: targetProjectDir,
@@ -1809,7 +1877,7 @@ export default function App() {
         explicitSkillSlugs: attachedSkillIds,
         files,
         screenshotPreview: previewShot,
-        orchestrationModels: effectiveOrchestrationModelsRef.current
+        orchestrationModels: resolvedOrchestrationModels
       });
 
       if (res?.messages && activeSessionIdRef.current === sessionId) {
@@ -3032,6 +3100,8 @@ export default function App() {
         onToggleFailover={() =>
           updateSettings({ autoFailover: !(studioState?.settings.autoFailover ?? true) })
         }
+        autoModelNetworkPreference={studioState?.settings.autoModelNetworkPreference || 'either'}
+        onChangeAutoModelNetworkPreference={(preference) => updateSettings({ autoModelNetworkPreference: preference })}
         favoriteModelKeys={studioState?.settings.favoriteModelKeys || []}
         onToggleFavoriteModel={handleToggleFavoriteModel}
         initialFilter={modelPickerInitialTab}

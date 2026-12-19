@@ -12,6 +12,7 @@ const {
   inspectOllamaModel
 } = require('./ollamaManager.cjs');
 const { parseStructuredToolCall, executeWorkspaceTool } = require('./localToolFallback.cjs');
+const { loadProfiles, AUTO_MODEL_KEY } = require('./modelCapabilityProfiles.cjs');
 
 const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
@@ -32,9 +33,10 @@ const LOCAL_STRUCTURED_TOOL_GUIDE = [
   '[Gravity Studio local tool adapter]',
   'Native tool calling is unavailable for this local model. If you need a project action, return exactly one JSON object and nothing else using this shape:',
   '{"name":"read_file","arguments":{"path":"relative/file/path"}}',
-  'Allowed names: read_file, list_files, search_files, edit_file.',
+  'Allowed names: read_file, list_files, search_files, edit_file, run_project_verification.',
   'Use relative project paths. For edit_file, provide path, oldText, and newText; Gravity Studio will require one-time user approval before changing the existing file.',
-  'Never request a shell command, script, network access, deletion, or a tool name outside this list. If the task cannot be completed with these tools, explain the limitation in normal text.'
+  'For verification, request {"name":"run_project_verification","arguments":{"check":"verify"}} or choose test, typecheck, or build. Gravity Studio resolves only a named check already defined in package.json and asks you to approve the exact action before running it.',
+  'Never request an arbitrary shell command, network access, deletion, or a tool name outside this list. If the task cannot be completed with these tools, explain the limitation in normal text.'
 ].join('\n');
 
 function findFreePort() {
@@ -649,6 +651,17 @@ class OpencodeBridge {
 
     const models = [];
     const seen = new Set();
+    const profiles = loadProfiles();
+    const licenseInfo = (key) => {
+      const tag = key.replace(/^ollama\//, '').split(':')[0].toLowerCase();
+      if (tag === 'qwen3' || tag === 'qwen3-coder' || tag === 'devstral') {
+        return { accessClass: 'free', accessType: 'open-license', accessLabel: 'Free model license', license: 'Apache-2.0', accessSource: 'https://ollama.com/library/' + tag };
+      }
+      if (tag === 'qwen2.5-coder') {
+        return { accessClass: 'unknown', accessType: 'restricted-license', accessLabel: 'License terms apply', license: 'Qwen Research License', accessSource: 'https://ollama.com/library/qwen2.5-coder' };
+      }
+      return null;
+    };
 
     const addLine = (rawLine, modelCapabilities = null) => {
       const key = rawLine.trim();
@@ -663,6 +676,9 @@ class OpencodeBridge {
       const meta = friendlyCatalog[key];
       const isOffline = providerID === 'ollama';
       const isGoogle = providerID === 'google';
+      const profile = profiles[key];
+      const license = isOffline ? licenseInfo(key) : null;
+      const isProviderFree = providerID === 'opencode' && /(?:^|[-/:])free(?:$|[-/:])/i.test(id);
       models.push({
         key,
         providerID,
@@ -671,24 +687,37 @@ class OpencodeBridge {
         badge:
           meta?.badge ||
           (isOffline
-            ? 'Offline GPU · Unlimited'
+            ? 'Offline · Local model'
             : isGoogle
-              ? 'Google AI Studio · Free Tier'
+              ? 'Google Gemini · Account terms apply'
               : 'Cloud Model'),
         bestFor:
-          meta?.bestFor ||
+          (profile?.status === 'tested' && profile.summary) || (isOffline ? 'Not tested by Gravity Studio yet.' : meta?.bestFor) ||
           (isOffline
-            ? 'Runs locally on your computer'
+            ? 'Not tested by Gravity Studio yet.'
             : isGoogle
               ? 'Google Gemini API model'
               : `Cloud model via ${providerID}`),
         isOffline,
-        isFree:
-          key.endsWith('-free') ||
-          key.endsWith(':free') ||
-          key.endsWith('/free') ||
-          isGoogle ||
-          isOffline,
+        isFree: Boolean(license?.accessClass === 'free' || isProviderFree),
+        accessClass: license?.accessClass || (isProviderFree ? 'free' : 'unknown'),
+        accessType: license?.accessType || (isProviderFree ? 'free-tier' : isGoogle ? 'provider-tier' : 'provider-dependent'),
+        accessLabel: license?.accessLabel || (isProviderFree ? 'Free on OpenCode · access may change' : 'Access depends on provider'),
+        license: license?.license || null,
+        accessSource: license?.accessSource || (isProviderFree ? 'https://opencode.ai/docs/models/' : null),
+        accessDetails: license?.license === 'Qwen Research License'
+          ? 'This model uses Alibaba Cloud’s Qwen Research License. Review its terms before commercial use.'
+          : isProviderFree
+            ? 'OpenCode currently lists this as a no-input-price model. Availability may be temporary and provider account access may be required.'
+            : isGoogle
+              ? 'Google API billing and free-tier eligibility depend on your active account, model and current provider terms.'
+              : isOffline
+                ? 'Gravity Studio has not verified the license for this local model yet.'
+                : 'The provider account or subscription determines the cost for this model.',
+        capabilityTestStatus: profile?.status === 'tested' ? 'tested' : 'untested',
+        testedAt: profile?.testedAt || null,
+        testedCapabilities: profile?.capabilities || null,
+        capabilityScore: profile?.scores || null,
           rank: meta?.rank || (isOffline ? 65 : 50),
           ...(modelCapabilities || {})
       });
@@ -702,7 +731,11 @@ class OpencodeBridge {
     const localStatus = await fetchOllamaTags(2000);
     if (localStatus.running) {
       for (const m of models) {
-        if (m.isOffline) m.runtimeReady = true;
+        if (m.isOffline) {
+          m.runtimeReady = false;
+          m.badge = 'Offline · Not installed';
+          m.bestFor = 'This model is not currently installed in Ollama.';
+        }
       }
       for (const m of localStatus.models || []) {
         const capability = await inspectOllamaModel(m.name);
@@ -735,6 +768,22 @@ class OpencodeBridge {
         m.rank = gIdx ? gIdx : 45;
       }
     }
+
+    models.unshift({
+      key: AUTO_MODEL_KEY,
+      providerID: 'gravity',
+      id: 'auto',
+      name: 'Auto (Verified fit)',
+      badge: 'Chooses from tested models',
+      bestFor: 'Gravity picks a model only when its tested capabilities fit your request.',
+      isOffline: false,
+      isFree: false,
+      accessClass: 'unknown',
+      accessType: 'automatic',
+      accessLabel: 'Uses your online/offline preference',
+      capabilityTestStatus: 'automatic',
+      rank: 0
+    });
 
     models.sort((a, b) => (a.rank || 50) - (b.rank || 50) || a.name.localeCompare(b.name));
     return { models };
@@ -863,10 +912,11 @@ class OpencodeBridge {
       id,
       name,
       status,
-      title: `${status === 'running' ? 'Using' : status === 'error' ? 'Could not use' : 'Used'} ${name.replace(/_/g, ' ')}`,
+      title: `${status === 'running' ? 'Using' : status === 'failed' || status === 'error' ? 'Could not use' : status === 'rejected' ? 'Not approved' : status === 'cancelled' ? 'Stopped' : 'Used'} ${name.replace(/_/g, ' ')}`,
       input,
       output,
       error,
+      ...(status === 'running' ? { startedAt: Date.now() } : {}),
       updatedAt: Date.now()
     };
     this.onEvent({ type: 'local-tool-activity', sessionID, activity });
@@ -878,12 +928,13 @@ class OpencodeBridge {
     let resolveDecision;
     const response = new Promise((resolve) => { resolveDecision = resolve; });
     this.pendingLocalApprovals.set(requestID, { sessionID, resolve: resolveDecision });
+    const isVerification = request.approvalKind === 'verification';
     const permission = {
       id: requestID,
-      type: 'edit',
-      title: `Edit ${request.path} (one exact text replacement)`,
-      pattern: request.path,
-      metadata: { source: 'local-model-tool-fallback', oneTimeOnly: true }
+      type: isVerification ? 'bash' : 'edit',
+      title: isVerification ? `Run approved project check: ${request.command}` : `Edit ${request.path} (one exact text replacement)`,
+      pattern: isVerification ? request.command : request.path,
+      metadata: { source: 'local-model-tool-fallback', oneTimeOnly: true, action: isVerification ? 'configured-project-verification' : 'exact-file-edit' }
     };
     this.onEvent({ type: 'local-tool-approval-requested', sessionID, permissions: [permission] });
 
@@ -914,8 +965,8 @@ class OpencodeBridge {
     const parsed = parseStructuredToolCall(text);
     if (!parsed) return { handled: false };
     if (!parsed.ok) return { handled: true, ok: false, error: parsed.error };
-    if (isChildSession && parsed.tool === 'edit_file') {
-      return { handled: true, ok: false, error: 'This file edit needs a one-time approval in the main chat. The child agent cannot approve it, so no file was changed.' };
+    if (isChildSession && ['edit_file', 'run_project_verification'].includes(parsed.tool)) {
+      return { handled: true, ok: false, error: 'This action needs one-time approval in the main chat. A child agent cannot approve it, so it was not run.' };
     }
 
     const root = workspaceDir || await this.getSessionDirectory(sessionID);
@@ -948,13 +999,14 @@ class OpencodeBridge {
       }
     };
 
-    let result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root });
+    let result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, isCancelled });
     if (result.requiresApproval) {
       const decision = await this.requestLocalToolApproval(sessionID, result, isCancelled);
       if (decision !== 'once') {
         const cancelled = Boolean(isCancelled?.());
-        const error = cancelled ? 'The edit was stopped before approval.' : 'The edit was not approved, so the file was left unchanged.';
-        publish(cancelled ? 'cancelled' : 'error', '', error);
+        const noun = result.approvalKind === 'verification' ? 'project check' : 'file edit';
+        const error = cancelled ? `The ${noun} was stopped before approval.` : `The ${noun} was not approved, so it was not run.`;
+        publish(cancelled ? 'cancelled' : 'rejected', '', error);
         return {
           handled: true,
           ok: false,
@@ -965,14 +1017,25 @@ class OpencodeBridge {
           path: result.path
         };
       }
-      result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, approved: true });
+      result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, approved: true, isCancelled });
     }
     if (!result.ok) {
-      publish('error', '', result.error || 'The local tool could not finish.');
-      return { handled: true, ok: false, error: result.error || 'The local tool could not finish.', tool: parsed.tool };
+      const status = result.status === 'cancelled' || isCancelled?.() ? 'cancelled' : 'failed';
+      if (result.command) input.command = result.command;
+      publish(status, result.output || '', result.error || 'The local tool could not finish.');
+      return { handled: true, ok: false, status, userCancelled: status === 'cancelled', error: result.error || 'The local tool could not finish.', tool: parsed.tool };
     }
+    if (result.command) input.command = result.command;
     publish('done', result.output || `${parsed.tool.replace(/_/g, ' ')} finished for ${result.path || '.'}.`);
-    return { handled: true, ok: true, tool: parsed.tool, path: result.path, output: result.output || '' };
+    return {
+      handled: true,
+      ok: true,
+      tool: parsed.tool,
+      path: result.path,
+      command: result.command,
+      output: result.output || '',
+      status: result.status || 'done'
+    };
   }
 
   async listBuiltinSkills(directory) {
@@ -1215,6 +1278,7 @@ class OpencodeBridge {
     workspaceDir = null,
     autoFailover = true,
     timeoutMs = null,
+    forceLocalStructuredToolFallback = false,
     isChildSession = false,
     emitSessionUpdates = !isChildSession,
     isCancelled = null,
@@ -1275,6 +1339,9 @@ class OpencodeBridge {
       .map((r) => r.c);
 
     const turnGroupId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const completedFallbackActions = new Map();
+    const repeatedFallbackActions = new Map();
+    let workspaceRevision = 0;
     let lastError = null;
     let lastAttemptedModelKey = null;
     let rotatedFreeKeys = 0;
@@ -1323,7 +1390,7 @@ class OpencodeBridge {
           let candidateText = effectiveText;
           if (candidate.providerID === 'ollama') {
             const capability = await inspectOllamaModel(candidate.id);
-            if (!capability.available || !capability.nativeToolCalling) {
+            if (forceLocalStructuredToolFallback || !capability.available || !capability.nativeToolCalling) {
               candidateText = `${LOCAL_STRUCTURED_TOOL_GUIDE}\n\n${effectiveText}`;
             }
           }
@@ -1372,16 +1439,45 @@ class OpencodeBridge {
                 };
                 break;
               }
-              const fallback = await this.runLocalStructuredTool({
-                sessionID,
-                text: fallbackText,
-                workspaceDir,
-                isCancelled,
-                onActivity,
-                isChildSession
-              });
+              const fingerprintKey = parsedPreview.tool === 'edit_file'
+                ? { tool: parsedPreview.tool, arguments: parsedPreview.arguments }
+                : { tool: parsedPreview.tool, arguments: parsedPreview.arguments, rev: workspaceRevision };
+              const fingerprint = crypto.createHash('sha256')
+                .update(JSON.stringify(fingerprintKey))
+                .digest('hex');
+              let fallback;
+              if (completedFallbackActions.has(fingerprint)) {
+                const repeated = (repeatedFallbackActions.get(fingerprint) || 0) + 1;
+                repeatedFallbackActions.set(fingerprint, repeated);
+                if (repeated > 1) {
+                  turnResult = {
+                    ...turnResult,
+                    localToolFallbackError: 'The local model repeated the same project action after Gravity Studio already returned its result. No duplicate action was run.'
+                  };
+                  break;
+                }
+                const prior = completedFallbackActions.get(fingerprint);
+                fallback = {
+                  ...prior,
+                  output: `This exact action already completed successfully earlier in this turn. Gravity Studio did not run it again. Reuse its result below.\n\n${prior.output || ''}`,
+                  duplicateSuppressed: true
+                };
+              } else {
+                fallback = await this.runLocalStructuredTool({
+                  sessionID,
+                  text: fallbackText,
+                  workspaceDir,
+                  isCancelled,
+                  onActivity,
+                  isChildSession
+                });
+                if (fallback.ok) {
+                  completedFallbackActions.set(fingerprint, fallback);
+                  if (fallback.tool === 'edit_file') workspaceRevision += 1;
+                }
+              }
               if (!fallback.handled) break;
-              if (fallback.userCancelled || isCancelled?.()) {
+              if (fallback.userCancelled || fallback.status === 'cancelled' || isCancelled?.()) {
                 return { ok: false, aborted: true, error: 'Stopped by user', messages: turnResult.messages, model: candidate };
               }
               if (fallback.userRejected) {

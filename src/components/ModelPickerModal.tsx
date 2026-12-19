@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Cpu, Download, Globe, HardDrive, Search, ShieldCheck, Sparkles, Star, Trash2, X, Zap } from 'lucide-react';
+import { Check, Cpu, Download, Globe, HardDrive, Search, ShieldCheck, Star, Trash2, X, Zap } from 'lucide-react';
 import type { ModelInfo } from '../types';
 
 export interface PullProgressInfo {
@@ -36,6 +36,8 @@ interface ModelPickerModalProps {
   onSelectModel: (key: string) => void;
   autoFailover: boolean;
   onToggleFailover: () => void;
+  autoModelNetworkPreference?: 'offline' | 'online' | 'either';
+  onChangeAutoModelNetworkPreference?: (preference: 'offline' | 'online' | 'either') => void;
   favoriteModelKeys?: string[];
   onToggleFavoriteModel?: (key: string) => void;
   initialFilter?: 'all' | 'favorites' | 'free' | 'offline';
@@ -51,6 +53,8 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   onSelectModel,
   autoFailover,
   onToggleFailover,
+  autoModelNetworkPreference = 'either',
+  onChangeAutoModelNetworkPreference,
   favoriteModelKeys = [],
   onToggleFavoriteModel,
   initialFilter = 'all',
@@ -58,7 +62,11 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   onModelsUpdated
 }) => {
   const [query, setQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<'all' | 'favorites' | 'free' | 'offline'>(initialFilter);
+  const [filterMode, setFilterMode] = useState<'all' | 'online' | 'offline'>(
+    initialFilter === 'offline' ? 'offline' : 'all'
+  );
+  const [accessMode, setAccessMode] = useState<'any' | 'free' | 'paid'>(initialFilter === 'free' ? 'free' : 'any');
+  const [favoritesOnly, setFavoritesOnly] = useState(initialFilter === 'favorites');
   const [catalogState, setCatalogState] = useState<{
     ollamaRunning: boolean;
     ollamaError?: string;
@@ -97,7 +105,9 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setFilterMode(initialFilter);
+      setFilterMode(initialFilter === 'offline' ? 'offline' : 'all');
+      setAccessMode(initialFilter === 'free' ? 'free' : 'any');
+      setFavoritesOnly(initialFilter === 'favorites');
       loadCatalog();
     }
   }, [open, initialFilter]);
@@ -105,9 +115,11 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   if (!open) return null;
 
   const filtered = models.filter((m) => {
-    if (filterMode === 'favorites' && !favoriteModelKeys.includes(m.key)) return false;
-    if (filterMode === 'free' && !m.isFree) return false;
+    if (m.key === 'gravity/auto') return false;
+    if (favoritesOnly && !favoriteModelKeys.includes(m.key)) return false;
+    if (filterMode === 'online' && m.isOffline) return false;
     if (filterMode === 'offline' && !m.isOffline) return false;
+    if (accessMode !== 'any' && m.accessClass !== accessMode) return false;
     if (!query.trim()) return true;
     return (
       m.name.toLowerCase().includes(query.toLowerCase()) ||
@@ -116,26 +128,22 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     );
   });
 
-  const favoritesList = filtered.filter((m) => favoriteModelKeys.includes(m.key));
+  const groupedModels = Array.from(new Set(filtered.map((m) => m.providerID))).map((provider) => ({
+    provider,
+    models: filtered.filter((m) => m.providerID === provider)
+  }));
 
-  const recommendedCloud = filtered.filter(
-    (m) =>
-      m.providerID === 'opencode' &&
-      [
-        'deepseek-v4.1-flash-free',
-        'subq-savant-1.4-free',
-        'nemotron-3.5-super-vl-free',
-        'nemotron-3.5-lightning-free',
-        'mimo-v2.6-flash-free'
-      ].includes(m.id)
-  );
-  const otherFreeCloud = filtered.filter(
-    (m) => m.providerID === 'opencode' && !recommendedCloud.includes(m)
-  );
-  const offlineLocal = filtered.filter((m) => m.providerID === 'ollama');
-  const extraProviders = filtered.filter(
-    (m) => m.providerID !== 'opencode' && m.providerID !== 'ollama'
-  );
+  const getTestedCapabilities = (m: ModelInfo) => {
+    const caps = m.testedCapabilities || {};
+    const tags = [
+      caps.projectTask?.passed && 'Coding',
+      caps.planning?.passed && 'Planning',
+      caps.vision?.passed && 'Vision',
+      caps.toolExecution?.passed && 'Tool use',
+      m.capabilityScore?.everyday && 'Everyday'
+    ].filter(Boolean);
+    return tags as string[];
+  };
 
   const renderGroup = (title: string, subtitle: string, list: ModelInfo[], icon: React.ReactNode) => {
     if (list.length === 0) return null;
@@ -150,23 +158,16 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
             </div>
           </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 8 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))', gap: 8 }}>
           {list.map((m) => {
             const isSel = m.key === selectedModel;
+            const tags = getTestedCapabilities(m);
             return (
-              <button
+              <div
                 key={m.key}
-                onClick={() => {
-                  onSelectModel(m.key);
-                  onClose();
-                }}
                 style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  padding: '11px 13px',
-                  borderRadius: 16,
+                  padding: '10px 12px',
+                  borderRadius: 12,
                   border: isSel
                     ? '2px solid var(--md-sys-color-primary)'
                     : '1px solid var(--md-sys-color-outline-variant)',
@@ -175,62 +176,57 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                     : 'var(--md-sys-color-surface-container-low)',
                   color: isSel
                     ? 'var(--md-sys-color-on-primary-container)'
-                    : 'var(--md-sys-color-on-surface)',
-                  cursor: 'pointer',
-                  textAlign: 'left'
+                    : 'var(--md-sys-color-on-surface)'
                 }}
               >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 3 }}>{m.name}</div>
-                  <div style={{ fontSize: 11.5, opacity: 0.85, lineHeight: 1.4 }}>{m.bestFor}</div>
-                  {m.isOffline && m.runtimeReady === false && (
-                    <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-error)', marginTop: 3 }}>
-                      Ollama is stopped — click Start / reconnect below to run this model.
-                    </div>
-                  )}
-                  {m.isOffline && m.runtimeReady !== false && m.nativeToolCalling !== undefined && (
-                    <div style={{ fontSize: 10.5, opacity: 0.78, marginTop: 3 }}>
-                      Ollama reports {m.nativeToolCalling ? 'native tool calling' : 'no native tool calling'}
-                      {m.contextLength ? ` · ${m.contextLength.toLocaleString()} context tokens` : ''}
-                    </div>
-                  )}
-                  <div
-                    style={{
-                      display: 'inline-block',
-                      marginTop: 6,
-                      padding: '2px 8px',
-                      borderRadius: 9999,
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      background: isSel
-                        ? 'var(--md-sys-color-surface-container-lowest)'
-                        : 'var(--md-sys-color-secondary-container)',
-                      color: isSel
-                        ? 'var(--md-sys-color-on-surface)'
-                        : 'var(--md-sys-color-on-secondary-container)'
-                    }}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                  <button
+                    onClick={() => { onSelectModel(m.key); onClose(); }}
+                    style={{ display: 'block', minWidth: 0, flex: 1, padding: 0, border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left' }}
+                    aria-label={`Select ${m.name}`}
                   >
-                    {m.badge}
+                    <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 3 }}>{m.name}</div>
+                    <div style={{ fontSize: 11.5, opacity: 0.85, lineHeight: 1.4 }}>
+                      {m.capabilityTestStatus === 'tested' ? (m.bestFor || 'Gravity tested this model.') : 'Gravity has not tested this model yet.'}
+                    </div>
+                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {onToggleFavoriteModel && (
+                      <button
+                        className="m3-icon-btn"
+                        style={{ width: 26, height: 26 }}
+                        onClick={() => onToggleFavoriteModel(m.key)}
+                        aria-label={favoriteModelKeys.includes(m.key) ? 'Remove from favorites' : 'Add to favorites'}
+                        title={favoriteModelKeys.includes(m.key) ? 'Remove from favorites' : 'Add to favorites'}
+                      >
+                        <Star size={14} fill={favoriteModelKeys.includes(m.key) ? '#f59e0b' : 'none'} color={favoriteModelKeys.includes(m.key) ? '#f59e0b' : 'var(--md-sys-color-outline)'} />
+                      </button>
+                    )}
+                    {isSel && <Check size={17} aria-label="Selected" />}
                   </div>
                 </div>
-                  {onToggleFavoriteModel && (
-                    <span
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleFavoriteModel(m.key);
-                      }}
-                      title={favoriteModelKeys.includes(m.key) ? 'Remove from favorites' : 'Pin to favorites'}
-                      style={{ cursor: 'pointer', padding: 2 }}
-                    >
-                      <Star
-                        size={15}
-                        fill={favoriteModelKeys.includes(m.key) ? '#f59e0b' : 'none'}
-                        color={favoriteModelKeys.includes(m.key) ? '#f59e0b' : 'var(--md-sys-color-outline)'}
-                      />
-                    </span>
-                  )}
-                  {isSel && <Check size={18} style={{ flexShrink: 0, marginTop: 2 }} />}
-              </button>
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5, marginTop: 7, fontSize: 10.5 }}>
+                  <span className="m3-chip" style={{ height: 22, padding: '0 7px' }}>{m.isOffline ? 'Offline · ' + m.providerID : 'Online · ' + m.providerID}</span>
+                  <span className="m3-chip" style={{ height: 22, padding: '0 7px' }}>{m.accessLabel || 'Access not verified'}</span>
+                  <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: m.capabilityTestStatus === 'tested' ? 'var(--md-sys-color-primary)' : 'var(--md-sys-color-on-surface-variant)' }}>
+                    {m.capabilityTestStatus === 'tested' ? 'Gravity tested' : 'Not tested'}
+                  </span>
+                  {m.runtimeReady === false && <span style={{ color: 'var(--md-sys-color-error)' }}>Ollama is stopped</span>}
+                  {tags.map((tag) => <span key={tag} style={{ color: 'var(--md-sys-color-primary)' }}>{tag}</span>)}
+                </div>
+                <details style={{ marginTop: 5, fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                  <summary style={{ cursor: 'pointer' }}>Model details</summary>
+                  <div style={{ padding: '5px 0 0', lineHeight: 1.5 }}>
+                    <div>Model: <code>{m.key}</code></div>
+                    {m.license && <div>License: {m.license}</div>}
+                    {m.accessDetails && <div>{m.accessDetails}</div>}
+                    {m.testedAt && <div>Last tested: {new Date(m.testedAt).toLocaleString()}</div>}
+                    {m.capabilityTestStatus !== 'tested' && m.nativeToolCalling !== undefined && <div>Ollama metadata reports native tool calling: {m.nativeToolCalling ? 'yes' : 'no'} (not a Gravity execution test).</div>}
+                    {m.contextLength && <div>Context available in current Ollama setup: {m.contextLength.toLocaleString()} tokens.</div>}
+                    {m.accessSource && <a href={m.accessSource} onClick={(event) => { event.preventDefault(); window.gravityAPI.openExternal(m.accessSource); }}>Provider / license source</a>}
+                  </div>
+                </details>
+              </div>
             );
           })}
         </div>
@@ -286,16 +282,20 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
               <Zap size={13} />
               Failover: {autoFailover ? 'ON' : 'OFF'}
             </button>
-            {(['all', 'favorites', 'free', 'offline'] as const).map((fm) => (
-              <button
-                key={fm}
-                className={`m3-chip ${filterMode === fm ? 'active' : ''}`}
-                style={{ height: 30, borderRadius: 9999, textTransform: 'capitalize' }}
-                onClick={() => setFilterMode(fm)}
-              >
-                {fm === 'favorites' ? `★ Starred (${favoriteModelKeys.length})` : fm}
+            {(['all', 'online', 'offline'] as const).map((category) => (
+              <button key={category} className={`m3-chip ${filterMode === category ? 'active' : ''}`} style={{ height: 30, borderRadius: 9999, textTransform: 'capitalize' }} onClick={() => setFilterMode(category)}>
+                {category === 'all' ? 'All' : category}
               </button>
             ))}
+            <span style={{ width: 1, height: 22, background: 'var(--md-sys-color-outline-variant)', margin: '0 2px' }} />
+            {(['any', 'free', 'paid'] as const).map((access) => (
+              <button key={access} className={`m3-chip ${accessMode === access ? 'active' : ''}`} style={{ height: 30, borderRadius: 9999, textTransform: 'capitalize' }} onClick={() => setAccessMode(access)}>
+                {access === 'any' ? 'Any cost' : access}
+              </button>
+            ))}
+            <button className={`m3-chip ${favoritesOnly ? 'active' : ''}`} style={{ height: 30, borderRadius: 9999 }} onClick={() => setFavoritesOnly((value) => !value)}>
+              <Star size={12} /> Starred ({favoriteModelKeys.length})
+            </button>
           </div>
 
           <div style={{ position: 'relative', width: 250 }}>
@@ -320,39 +320,47 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px' }}>
-          {filterMode !== 'favorites' && favoritesList.length > 0 &&
-            renderGroup(
-              'Starred Favorites',
-              'Your pinned go-to models.',
-              favoritesList,
-              <Star size={18} color="#f59e0b" />
-            )}
-
-          {renderGroup(
-            'Recommended Free Cloud Models (No Login Needed)',
-            'Top picks for coding, screenshots, and huge projects.',
-            recommendedCloud,
-            <Globe size={18} color="var(--md-sys-color-primary)" />
+          {!favoritesOnly && (filterMode === 'all' || filterMode === 'online' || filterMode === 'offline') && (
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', padding: '11px 14px', border: '1px solid var(--md-sys-color-primary)', borderRadius: 12, marginBottom: 16, background: 'var(--md-sys-color-primary-container)', color: 'var(--md-sys-color-on-primary-container)' }}>
+              <button onClick={() => { onSelectModel('gravity/auto'); onClose(); }} style={{ border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left', flex: 1, minWidth: 220 }}>
+                <strong>Auto · choose a tested model for each task {selectedModel === 'gravity/auto' ? '· currently selected' : ''}</strong>
+                <div style={{ fontSize: 11.5, marginTop: 3 }}>Uses proven capability checks. If no suitable model has passed, Gravity explains that instead of guessing.</div>
+              </button>
+              <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                Use
+                <select className="m3-input" aria-label="Auto model connection preference" value={autoModelNetworkPreference} onChange={(event) => onChangeAutoModelNetworkPreference?.(event.target.value as 'offline' | 'online' | 'either')} style={{ height: 29, width: 128, fontSize: 11.5, padding: '0 7px' }}>
+                  <option value="either">Online or offline</option>
+                  <option value="offline">Offline only</option>
+                  <option value="online">Online only</option>
+                </select>
+              </label>
+            </div>
           )}
 
-          {renderGroup(
-            '100% Unlimited Offline (Installed on Your PC)',
-            'Runs on your computer. Each installed model shows the tools and context size Ollama reports.',
-            offlineLocal,
-            <Cpu size={18} color="var(--md-sys-color-tertiary)" />
+          {groupedModels.map(({ provider, models: providerModels }) => renderGroup(
+            `${provider === 'ollama' ? 'Ollama' : provider === 'google' ? 'Google Gemini' : provider}`,
+            providerModels.some((model) => model.isOffline) ? 'Runs on this computer. Gravity testing is shown on each model.' : 'Requires an internet connection. Cost and access depend on the provider and your account.',
+            providerModels,
+            providerModels.some((model) => model.isOffline) ? <Cpu size={18} color="var(--md-sys-color-tertiary)" /> : <Globe size={18} color="var(--md-sys-color-primary)" />
+          ))}
+
+          {accessMode !== 'any' && filtered.length === 0 && (
+            <div style={{ padding: 16, color: 'var(--md-sys-color-on-surface-variant)', fontSize: 12.5 }}>
+              No models have verified {accessMode} access in this group. Models with unknown billing or license terms are available under “Any cost.”
+            </div>
           )}
 
-          {(filterMode === 'all' || filterMode === 'offline') && catalogState && (
+          {(filterMode === 'all' || filterMode === 'offline') && accessMode === 'any' && catalogState && (
             <div style={{ marginBottom: 18 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <HardDrive size={18} color="var(--md-sys-color-primary)" />
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                      Download Bigger Free Local Models (Unlimited on Your PC)
+                      Add a local model
                     </div>
                     <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                      Detected {catalogState.totalRamGb} GB RAM · Save folder: <code>{catalogState.modelsDir}</code>
+                      Detected {catalogState.totalRamGb} GB RAM · Model files: <code>{catalogState.modelsDir}</code>
                       {!catalogState.ollamaRunning ? ' · Ollama not running right now' : ''}
                     </div>
                   </div>
@@ -511,19 +519,6 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
             </div>
           )}
 
-          {renderGroup(
-            'Connected Extra Cloud Accounts',
-            'Added from Accounts & Settings (OpenRouter, Google AI Studio, Groq).',
-            extraProviders,
-            <Sparkles size={18} color="var(--md-sys-color-primary)" />
-          )}
-
-          {renderGroup(
-            'More Free Experimental Cloud Models',
-            'Additional built-in free options if you want to explore.',
-            otherFreeCloud,
-            <Globe size={18} color="var(--md-sys-color-secondary)" />
-          )}
 
           <div
             style={{

@@ -146,6 +146,7 @@ export interface StudioSettings {
   colorSeed: ColorSeed;
   density: 'comfortable' | 'compact';
   autoFailover: boolean;
+  autoModelNetworkPreference?: 'offline' | 'online' | 'either';
   intelligenceMode: IntelligenceMode;
   effortLevel: EffortLevel;
   permissionPreset: PermissionPreset;
@@ -202,6 +203,16 @@ export interface ModelInfo {
   thinking?: boolean;
   contextLength?: number;
   capabilitySource?: string;
+  accessClass?: 'free' | 'paid' | 'unknown';
+  accessType?: 'free-tier' | 'paid-api' | 'subscription' | 'open-license' | 'restricted-license' | 'provider-tier' | 'provider-dependent' | 'automatic' | 'unknown';
+  accessLabel?: string;
+  accessDetails?: string;
+  accessSource?: string | null;
+  license?: string | null;
+  capabilityTestStatus?: 'tested' | 'untested' | 'automatic';
+  testedAt?: number | null;
+  testedCapabilities?: Record<string, any> | null;
+  capabilityScore?: Record<string, number> | null;
 }
 
 export interface SkillItem {

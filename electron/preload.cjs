@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   getStatus: () => ipcRenderer.invoke('engine:status'),
   restartEngine: () => ipcRenderer.invoke('engine:restart'),
   listModels: (directory) => ipcRenderer.invoke('engine:models', directory),
+  recommendModel: (payload) => ipcRenderer.invoke('engine:recommend-model', payload),
   listMcpServers: (directory) => ipcRenderer.invoke('engine:mcp', directory),
 
   // Sessions & Chat
@@ -13,6 +14,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   deleteSession: (sessionID) => ipcRenderer.invoke('chat:delete-session', sessionID),
   setSessionModel: (payload) => ipcRenderer.invoke('chat:set-model', payload),
   getMessages: (sessionID) => ipcRenderer.invoke('chat:messages', sessionID),
+  getLocalToolActivities: (sessionID) => ipcRenderer.invoke('chat:local-tool-activities', sessionID),
   getDiffs: (sessionID) => ipcRenderer.invoke('chat:diffs', sessionID),
   replyPermission: (payload) => ipcRenderer.invoke('chat:reply-permission', payload),
   interruptSession: (sessionID) => ipcRenderer.invoke('chat:interrupt', sessionID),

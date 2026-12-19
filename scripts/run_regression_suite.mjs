@@ -29,6 +29,8 @@ const {
 } = require('../electron/opencodeBridge.cjs');
 const ollamaManager = require('../electron/ollamaManager.cjs');
 const localToolFallback = require('../electron/localToolFallback.cjs');
+const { createLocalActivityStore } = require('../electron/localActivityStore.cjs');
+const modelCapabilityProfiles = require('../electron/modelCapabilityProfiles.cjs');
 const { GeminiKeyVault, maskApiKey } = require('../electron/geminiKeyVault.cjs');
 const verifier = require('../electron/verifier.cjs');
 const integrations = require('../electron/integrations.cjs');
@@ -915,6 +917,9 @@ async function main() {
         if (!e2e.brokenReplyDisclosure?.pass) {
           throw new Error(`Failed tool calls or provider limits are not clearly disclosed in chat: ${JSON.stringify(e2e.brokenReplyDisclosure)}`);
         }
+        if (!e2e.modelPickerAudit?.pass) {
+          throw new Error(`Simplified Model Picker audit failed (light/dark): ${JSON.stringify(e2e.modelPickerAudit)}`);
+        }
         if (!e2e.multiTabBrowser?.pass) {
           throw new Error(`multiTabBrowser failed: ${JSON.stringify(e2e.multiTabBrowser)}`);
         }
@@ -1264,6 +1269,13 @@ async function main() {
           '{"name":"bash","arguments":{"command":"whoami"}}'
         );
         if (!shellRequest?.recognized || shellRequest.ok) throw new Error('An arbitrary model shell command was not rejected.');
+        const verificationRequestCheck = localToolFallback.parseStructuredToolCall(
+          '{"name":"run_project_verification","arguments":{"check":"verify"}}'
+        );
+        const arbitraryVerification = localToolFallback.parseStructuredToolCall(
+          '{"name":"run_project_verification","arguments":{"check":"verify","command":"whoami"}}'
+        );
+        if (!verificationRequestCheck?.ok || !arbitraryVerification?.recognized || arbitraryVerification.ok) throw new Error('The restricted verification tool schema did not accept only a named check.');
         const malformedRequest = localToolFallback.parseStructuredToolCall('{"name":"read","arguments":{');
         if (!malformedRequest?.recognized || malformedRequest.ok) throw new Error('Malformed tool JSON was not rejected safely.');
         const extraFieldRequest = localToolFallback.parseStructuredToolCall(
@@ -1404,6 +1416,52 @@ async function main() {
           throw new Error(`Missing file edit returned unfriendly error: ${JSON.stringify(missingEdit)}`);
         }
 
+        const verificationRequest = localToolFallback.parseStructuredToolCall(
+          '{"name":"run_project_verification","arguments":{"check":"verify"}}'
+        );
+        if (!verificationRequest?.ok || verificationRequest.tool !== 'run_project_verification') throw new Error(`The configured-check request was not accepted: ${JSON.stringify(verificationRequest)}`);
+        const arbitraryCheck = localToolFallback.parseStructuredToolCall(
+          '{"name":"run_project_verification","arguments":{"check":"verify","command":"whoami"}}'
+        );
+        if (!arbitraryCheck?.recognized || arbitraryCheck.ok) throw new Error('An arbitrary verification command or extra argument was accepted.');
+        fs.writeFileSync(path.join(tempRoot, 'package.json'), JSON.stringify({ name: 'gravity-safe-check', private: true, scripts: { verify: 'node check.mjs' } }, null, 2), 'utf8');
+        fs.writeFileSync(path.join(tempRoot, 'check.mjs'), "console.log('SAFE_PROJECT_CHECK_OK');\n", 'utf8');
+        const pendingCheck = await localToolFallback.executeWorkspaceTool(verificationRequest, { workspaceDir: tempRoot });
+        if (!pendingCheck.requiresApproval || pendingCheck.command !== 'npm run verify') throw new Error(`Configured check did not request approval for its exact command: ${JSON.stringify(pendingCheck)}`);
+        const checkEvents = [];
+        let checkBridge;
+        checkBridge = new OpencodeBridge({ cwd: tempRoot, onEvent: (event) => {
+          checkEvents.push(event);
+          if (event.type === 'local-tool-approval-requested') checkBridge.replyPermission(event.sessionID, event.permissions[0].id, 'once').catch(() => {});
+        } });
+        const approvedCheck = await checkBridge.runLocalStructuredTool({
+          sessionID: 'approved-project-verification',
+          text: '{"name":"run_project_verification","arguments":{"check":"verify"}}',
+          workspaceDir: tempRoot
+        });
+        if (!approvedCheck.ok || !approvedCheck.output.includes('SAFE_PROJECT_CHECK_OK') || !approvedCheck.output.includes('npm run verify')) throw new Error(`Approved project check did not run the configured script: ${JSON.stringify(approvedCheck)}`);
+        const exactCheckApproval = checkEvents.find((event) => event.type === 'local-tool-approval-requested')?.permissions?.[0];
+        if (exactCheckApproval?.type !== 'bash' || exactCheckApproval.pattern !== 'npm run verify' || exactCheckApproval.metadata?.oneTimeOnly !== true) throw new Error(`Project check approval was not limited to the exact configured action: ${JSON.stringify(exactCheckApproval)}`);
+
+        fs.writeFileSync(path.join(tempRoot, 'wait.mjs'), "await new Promise(resolve => setTimeout(resolve, 5000));\n", 'utf8');
+        fs.writeFileSync(path.join(tempRoot, 'package.json'), JSON.stringify({ name: 'gravity-safe-check-timeout', private: true, scripts: { verify: 'node wait.mjs' } }, null, 2), 'utf8');
+        const timedCheck = await localToolFallback.runProjectVerification(tempRoot, 'verify', 'npm run verify', { timeoutMs: 150 });
+        if (timedCheck.ok || timedCheck.status !== 'failed' || !/10 minute safety limit/.test(timedCheck.error || '')) throw new Error(`Verification timeout was not enforced: ${JSON.stringify(timedCheck)}`);
+        let cancelCheck = false;
+        const cancelCheckTimer = setTimeout(() => { cancelCheck = true; }, 50);
+        const cancelledCheck = await localToolFallback.runProjectVerification(tempRoot, 'verify', 'npm run verify', { timeoutMs: 3000, isCancelled: () => cancelCheck });
+        clearTimeout(cancelCheckTimer);
+        if (cancelledCheck.ok || cancelledCheck.status !== 'cancelled') throw new Error(`Verification cancellation was not respected: ${JSON.stringify(cancelledCheck)}`);
+
+        const activityFile = path.join(tempRoot, 'activity-history.json');
+        const activityStoreBeforeRestart = createLocalActivityStore(activityFile);
+        activityStoreBeforeRestart.upsert('history-session', { id: 'tool-running', name: 'read_file', status: 'running', startedAt: 10, updatedAt: 11 });
+        const activityStoreAfterRestart = createLocalActivityStore(activityFile);
+        if (activityStoreAfterRestart.loadSession('history-session')[0]?.status !== 'running') throw new Error('Saved local activity was not available after creating a fresh activity-store instance.');
+        if (!activityStoreAfterRestart.recoverInterrupted(20)) throw new Error('Startup recovery did not mark a running activity interrupted.');
+        const recoveredActivity = activityStoreAfterRestart.loadSession('history-session')[0];
+        if (recoveredActivity.status !== 'interrupted' || !/not replayed/.test(recoveredActivity.error || '') || recoveredActivity.startedAt !== 10) throw new Error(`Interrupted local activity recovery was inaccurate: ${JSON.stringify(recoveredActivity)}`);
+
         // Cancelled approval emits status='cancelled'
         const cancelActivityEvents = [];
         const cancelStatusBridge = new OpencodeBridge({
@@ -1462,7 +1520,8 @@ async function main() {
           global.fetch = realFetchReject;
         }
 
-        // 8th safe tool completes and lets the model return its final answer
+        // Eight distinct safe operations complete; exact duplicate operations are covered below.
+        for (let index = 1; index <= 8; index++) fs.writeFileSync(path.join(tempRoot, `fixture-${index}.txt`), `fixture ${index}\n`, 'utf8');
         const eightBridge = new OpencodeBridge({ cwd: tempRoot });
         eightBridge.getMessages = async () => [];
         eightBridge.sendPrompt = async () => ({ ok: true });
@@ -1470,7 +1529,7 @@ async function main() {
         eightBridge.waitForTurnCompletion = async () => {
           eightTurn += 1;
           const text = eightTurn <= 8
-            ? '{"name":"read_file","arguments":{"path":"fixture.txt"}}'
+            ? `{"name":"read_file","arguments":{"path":"fixture-${eightTurn}.txt"}}`
             : 'Completed after 8 safe tool reads.';
           const assistant = { id: `e-${eightTurn}`, type: 'assistant', content: [{ type: 'text', text }] };
           return { messages: [assistant], assistant, hasOutput: true, error: null };
@@ -1486,9 +1545,83 @@ async function main() {
           throw new Error(`Expected 8 tool executions + final answer on turn 9, got ${JSON.stringify({ ok: eightResult.ok, error: eightResult.error, eightTurn })}`);
         }
 
-        return 'schema allowlist, sensitive-file block, $-safe edit, friendly missing-file error, cancel status, reject no-cooldown, 8-tool limit, continuation, capability metadata and host override passed';
+        const duplicateEvents = [];
+        const duplicatePrompts = [];
+        const duplicateBridge = new OpencodeBridge({ cwd: tempRoot, onEvent: (event) => duplicateEvents.push(event) });
+        duplicateBridge.getMessages = async () => [];
+        duplicateBridge.sendPrompt = async (payload) => { duplicatePrompts.push(payload); return { ok: true }; };
+        let duplicateTurn = 0;
+        duplicateBridge.waitForTurnCompletion = async () => {
+          duplicateTurn += 1;
+          const text = duplicateTurn <= 2
+            ? '{"name":"read_file","arguments":{"path":"fixture.txt"}}'
+            : 'The file was read once and the saved result was reused.';
+          const assistant = { id: `d-${duplicateTurn}`, type: 'assistant', content: [{ type: 'text', text }] };
+          return { messages: [assistant], assistant, hasOutput: true, error: null };
+        };
+        const duplicateResult = await duplicateBridge.sendPromptAndWait({
+          sessionID: 'fallback-duplicate-action-test', text: 'Read the fixture once.', model: 'ollama/qwen3:8b', workspaceDir: tempRoot, autoFailover: false
+        });
+        const completedReads = duplicateEvents.filter((event) => event.type === 'local-tool-activity' && event.activity?.name === 'read_file' && event.activity?.status === 'done').length;
+        if (!duplicateResult.ok || completedReads !== 1 || duplicatePrompts.length !== 3 || !duplicatePrompts[2].text.includes('did not run it again')) {
+          throw new Error(`Repeated tool request was not deduplicated and explained: ${JSON.stringify({ ok: duplicateResult.ok, completedReads, continuationCount: duplicatePrompts.length })}`);
+        }
+
+        // After an edit_file succeeds, reading the same file again must NOT return stale pre-edit cached output
+        const revPath = path.join(tempRoot, 'rev.txt');
+        fs.writeFileSync(revPath, 'version=BEFORE\n', 'utf8');
+        const revEvents = [];
+        let revBridge;
+        revBridge = new OpencodeBridge({
+          cwd: tempRoot,
+          onEvent: (event) => {
+            revEvents.push(event);
+            if (event.type === 'local-tool-approval-requested') {
+              revBridge.replyPermission(event.sessionID, event.permissions[0].id, 'once').catch(() => {});
+            }
+          }
+        });
+        revBridge.getMessages = async () => [];
+        revBridge.sendPrompt = async () => ({ ok: true });
+        let revTurn = 0;
+        revBridge.waitForTurnCompletion = async () => {
+          revTurn += 1;
+          const seq = [
+            '{"name":"read_file","arguments":{"path":"rev.txt"}}',
+            JSON.stringify({ name: 'edit_file', arguments: { path: 'rev.txt', oldText: 'BEFORE', newText: 'AFTER' } }),
+            '{"name":"read_file","arguments":{"path":"rev.txt"}}',
+            'Confirmed version=AFTER after re-reading.'
+          ];
+          const assistant = { id: `rev-${revTurn}`, type: 'assistant', content: [{ type: 'text', text: seq[revTurn - 1] }] };
+          return { messages: [assistant], assistant, hasOutput: true, error: null };
+        };
+        const revRes = await revBridge.sendPromptAndWait({
+          sessionID: 'fallback-revision-test', text: 'Read, edit, and re-read rev.txt.', model: 'ollama/qwen3:8b', workspaceDir: tempRoot, autoFailover: false
+        });
+        const revReads = revEvents.filter((e) => e.type === 'local-tool-activity' && e.activity?.name === 'read_file' && e.activity?.status === 'done');
+        if (!revRes.ok || revReads.length !== 2 || !String(revReads[1].activity?.output || '').includes('AFTER')) {
+          throw new Error(`Post-edit read was falsely deduplicated or stale: ${JSON.stringify({ ok: revRes.ok, reads: revReads.length, second: revReads[1]?.activity?.output })}`);
+        }
+
+        const autoOffline = modelCapabilityProfiles.recommendModel({
+          models: [
+            { key: 'ollama/tested', name: 'Offline proven', isOffline: true, runtimeReady: true },
+            { key: 'google/untested', name: 'Online untested', isOffline: false }
+          ],
+          profiles: { 'ollama/tested': { status: 'tested', capabilities: { conversation: { passed: true }, projectTask: { passed: true }, toolExecution: { passed: true }, verification: { passed: true } }, scores: { coding: 100 }, metrics: { taskDurationMs: 1000 } } },
+          prompt: 'Change a heading and verify it.', preference: 'offline'
+        });
+        if (!autoOffline.ok || autoOffline.model !== 'ollama/tested') throw new Error(`Offline Auto selection ignored tested capability or preference: ${JSON.stringify(autoOffline)}`);
+        const autoNoVision = modelCapabilityProfiles.recommendModel({
+          models: [{ key: 'ollama/tested', name: 'Offline proven', isOffline: true, runtimeReady: true }],
+          profiles: { 'ollama/tested': { status: 'tested', capabilities: { conversation: { passed: true }, projectTask: { passed: true }, toolExecution: { passed: true }, verification: { passed: true } } } },
+          prompt: 'Analyze this screenshot.', hasImage: true, preference: 'offline'
+        });
+        if (autoNoVision.ok || !/no installed offline model/i.test(autoNoVision.reason || '')) throw new Error('Auto claimed unsupported image capability or violated Offline only.');
+
+        return 'safe tool schemas, sensitive-path blocks, one-time edit/check approval, timeout/cancel, activity persistence and interrupted recovery, duplicate suppression, Auto capability gating, 8 unique tool calls, continuation, Ollama metadata and host override passed';
       } finally {
-        fs.rmSync(tempRoot, { recursive: true, force: true });
+        try { fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }); } catch {}
       }
     })
   );
@@ -1538,6 +1671,70 @@ async function main() {
         return `recovered with ${attempts.join(' then ')}; cloudFallbacks=${cloudFallbacks}; stoppedBadge=ok; offlineRoles=guarded`;
       } finally {
         global.fetch = realFetch;
+      }
+    })
+  );
+
+  tests.push(
+    await runCase('T-19', 'Ollama recovery error handling & isolated service states', async () => {
+      const realFetch = global.fetch;
+      const oldHost = process.env.OLLAMA_HOST;
+      try {
+        // 1. Existing running service returns ok without spawning a second server
+        global.fetch = async () => ({ ok: true, json: async () => ({ models: [{ name: 'qwen3:8b' }] }) });
+        const runningRes = await ollamaManager.startOllamaService(1500);
+        if (!runningRes.ok || runningRes.started !== false || runningRes.models[0] !== 'qwen3:8b') {
+          throw new Error(`Existing running Ollama was not reused: ${JSON.stringify(runningRes)}`);
+        }
+
+        // 2. Model registry unavailable (HTTP 503) surfaces clear error
+        global.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
+        const regErr = await ollamaManager.fetchOllamaTags(500);
+        if (regErr.running || !/HTTP 503/.test(regErr.error || '')) {
+          throw new Error(`HTTP 503 registry failure not surfaced: ${JSON.stringify(regErr)}`);
+        }
+
+        // 3. Slow model loading / timeout & ECONNREFUSED produce plain-English guidance
+        const refusedMsg = ollamaManager.describeOllamaConnectionError('connect ECONNREFUSED 127.0.0.1:11434', 'http://127.0.0.1:11434');
+        const timeoutMsg = ollamaManager.describeOllamaConnectionError('The operation was aborted due to timeout', 'http://127.0.0.1:11434');
+        const conflictMsg = ollamaManager.describeOllamaConnectionError('connect EADDRINUSE 127.0.0.1:11434', 'http://127.0.0.1:11434');
+        if (!/not answering/i.test(refusedMsg) || !/taking too long/i.test(timeoutMsg) || !/could not reach/i.test(conflictMsg)) {
+          throw new Error(`Connection error messages not plain-English: ${JSON.stringify({ refusedMsg, timeoutMsg, conflictMsg })}`);
+        }
+
+        // 4. Remote host does not attempt local spawn
+        process.env.OLLAMA_HOST = 'http://198.51.100.10:11434';
+        global.fetch = async () => { throw new Error('connect ECONNREFUSED'); };
+        const remoteRes = await ollamaManager.startOllamaService(500);
+        if (remoteRes.ok || !/Start that remote service/i.test(remoteRes.error || '')) {
+          throw new Error(`Remote Ollama host incorrectly attempted local start: ${JSON.stringify(remoteRes)}`);
+        }
+
+        // 5. Missing/unusable local port timeout returns friendly failure without throwing
+        process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
+        const net = require('net');
+        const blocker = net.createServer();
+        await new Promise((resolve, reject) => {
+          blocker.once('error', reject);
+          blocker.listen(0, '127.0.0.1', resolve);
+        });
+        const conflictPort = blocker.address().port;
+        try {
+          process.env.OLLAMA_HOST = `http://127.0.0.1:${conflictPort}`;
+          global.fetch = async () => { throw new Error('connect ECONNREFUSED'); };
+          const portRes = await ollamaManager.fetchOllamaTags(300);
+          if (portRes.running || !portRes.error) {
+            throw new Error(`Port conflict / unreachable host falsely reported running: ${JSON.stringify(portRes)}`);
+          }
+        } finally {
+          blocker.close();
+        }
+
+        return 'reuse-running, registry-503, refused/timeout/conflict messages, remote-host-guard, unreachable-port-check passed';
+      } finally {
+        global.fetch = realFetch;
+        if (oldHost === undefined) delete process.env.OLLAMA_HOST;
+        else process.env.OLLAMA_HOST = oldHost;
       }
     })
   );

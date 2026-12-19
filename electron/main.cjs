@@ -47,6 +47,9 @@ const isAuditMode = process.argv.includes('--audit-screenshots');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 
 function emitToRenderer(payload) {
+  if (payload?.type === 'local-tool-activity' && store && payload.sessionID && payload.activity) {
+    try { store.upsertLocalToolActivity(payload.sessionID, payload.activity); } catch {}
+  }
   if (
     payload.type === 'session-messages-updated' &&
     orchestrator &&
@@ -950,6 +953,52 @@ async function runVisualAudit(win) {
         ) && detailsExpandWorked
       )
     };
+
+    // 20. Simplified Model Picker (Online/Offline, Free/Paid/Any cost, Auto preference) in Light & Dark
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue'); window.__gravityAudit.openModelPicker(true);`);
+    await settle(500);
+    const inspectModelPicker = () => win.webContents.executeJavaScript(`(() => {
+      const dialog = document.querySelector('.modal-dialog');
+      if (!dialog) return { open: false };
+      const text = dialog.innerText || '';
+      const buttons = Array.from(dialog.querySelectorAll('button')).map((b) => (b.innerText || '').trim().toLowerCase());
+      const select = dialog.querySelector('select[aria-label="Auto model connection preference"]');
+      const detailsCount = dialog.querySelectorAll('details').length;
+      const overflow = dialog.scrollWidth > dialog.clientWidth + 4;
+      return {
+        open: true,
+        hasAll: buttons.includes('all'),
+        hasOnline: buttons.includes('online'),
+        hasOffline: buttons.includes('offline'),
+        hasAnyCost: buttons.includes('any cost'),
+        hasFree: buttons.includes('free'),
+        hasPaid: buttons.includes('paid'),
+        hasAutoCard: /auto\\s*·\\s*choose a tested model/i.test(text),
+        hasPrefSelect: Boolean(select),
+        detailsCount,
+        overflow,
+        hasLegacyPromo: /no login needed|100% unlimited offline/i.test(text)
+      };
+    })()`);
+    const pickerLight = await inspectModelPicker();
+    await snap('20-model-picker-light.png');
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald');`);
+    await settle(250);
+    const pickerDark = await inspectModelPicker();
+    await snap('21-model-picker-dark.png');
+    await win.webContents.executeJavaScript(`window.__gravityAudit.openModelPicker(false);`);
+    await settle(150);
+    uiE2eResults.modelPickerAudit = {
+      light: pickerLight,
+      dark: pickerDark,
+      pass: Boolean(
+        [pickerLight, pickerDark].every((c) =>
+          c.open && c.hasAll && c.hasOnline && c.hasOffline &&
+          c.hasAnyCost && c.hasFree && c.hasPaid &&
+          c.hasAutoCard && c.hasPrefSelect && !c.overflow && !c.hasLegacyPromo
+        )
+      )
+    };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;
@@ -968,7 +1017,40 @@ function registerIpc() {
     return bridge.getStatus();
   });
 
-  ipcMain.handle('engine:models', async (_e, directory) => bridge.listModels(directory));
+  ipcMain.handle('engine:models', async (_e, directory) => {
+    const result = await bridge.listModels(directory);
+    const activeTier = geminiVault?.getPublicState?.().activeTier;
+    const models = Array.isArray(result?.models) ? result.models : [];
+    if (activeTier === 'free' || activeTier === 'paid') {
+      for (const model of models) {
+        if (model.providerID !== 'google') continue;
+        model.accessClass = activeTier;
+        model.accessType = activeTier === 'paid' ? 'paid-api' : 'free-tier';
+        model.accessLabel = activeTier === 'paid' ? 'Paid API key selected' : 'Free API tier selected';
+        model.isFree = activeTier === 'free';
+        model.accessSource = 'https://ai.google.dev/gemini-api/docs/pricing';
+        model.accessDetails = activeTier === 'paid'
+          ? 'The active Google key is marked Paid in your account settings. API requests may incur usage charges; check Google AI Studio billing and current model prices.'
+          : 'The active Google key is marked Free in your account settings. Free-tier limits and model eligibility vary; check Google AI Studio current terms.';
+      }
+    }
+    return result;
+  });
+  ipcMain.handle('engine:recommend-model', async (_e, payload = {}) => {
+    const { recommendModel, AUTO_MODEL_KEY } = require('./modelCapabilityProfiles.cjs');
+    const [modelResult, profiles] = await Promise.all([
+      bridge.listModels(payload.projectDir),
+      Promise.resolve(store.loadModelCapabilityProfiles())
+    ]);
+    const models = Array.isArray(modelResult?.models) ? modelResult.models : Array.isArray(modelResult) ? modelResult : [];
+    return recommendModel({
+      models: models.filter((model) => model.key !== AUTO_MODEL_KEY),
+      profiles,
+      prompt: payload.prompt,
+      preference: payload.preference,
+      hasImage: Boolean(payload.hasImage)
+    });
+  });
   ipcMain.handle('engine:mcp', async (_e, directory) => bridge.listMcpServers(directory));
 
   ipcMain.handle('chat:list-sessions', async (_e, directory) => bridge.listSessions(directory));
@@ -978,6 +1060,7 @@ function registerIpc() {
     bridge.setSessionModel(sessionID, model)
   );
   ipcMain.handle('chat:messages', async (_e, sessionID) => bridge.getMessages(sessionID));
+  ipcMain.handle('chat:local-tool-activities', async (_e, sessionID) => store.loadLocalToolActivities(sessionID));
   ipcMain.handle('chat:diffs', async (_e, sessionID) => bridge.getDiffs(sessionID));
   ipcMain.handle('chat:reply-permission', async (_e, { sessionID, requestID, decision, message }) =>
     bridge.replyPermission(sessionID, requestID, decision, message)
@@ -1546,6 +1629,7 @@ app.whenReady().then(async () => {
   });
 
   store = new StudioStore();
+  store.recoverInterruptedLocalToolActivities?.();
   geminiVault = new GeminiKeyVault();
   const vaultBoot = geminiVault.bootstrapFromEnv(process.env);
   if (vaultBoot.rawKey) {

@@ -1,6 +1,7 @@
 const { exec, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { createLocalActivityStore } = require('./localActivityStore.cjs');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const WORKSPACE_ROOT = path.resolve(APP_ROOT, '..');
@@ -11,6 +12,8 @@ const ORCHESTRATION_RUNS_FILE = path.join(DATA_DIR, 'orchestration-runs.json');
 const PARITY_FILE = path.join(DATA_DIR, 'parity-matrix.json');
 const TELEMETRY_FILE = path.join(DATA_DIR, 'telemetry.json');
 const TEST_RESULTS_FILE = path.join(DATA_DIR, 'test-results.json');
+const LOCAL_TOOL_ACTIVITIES_FILE = path.join(DATA_DIR, 'local-tool-activities.json');
+const MODEL_CAPABILITY_PROFILES_FILE = path.join(DATA_DIR, 'local-model-capability-profiles.json');
 const BACKUPS_DIR = path.join(APP_ROOT, '.spiral-backups');
 const GLOBAL_SKILLS_DIR = path.join(process.env.USERPROFILE || '', '.config', 'opencode', 'skills');
 const ANTIGRAVITY_SKILLS_DIR = path.join(process.env.USERPROFILE || '', '.gemini', 'config', 'skills');
@@ -207,6 +210,7 @@ const DEFAULT_STATE = {
     colorSeed: 'google-blue',
     density: 'comfortable',
     autoFailover: true,
+    autoModelNetworkPreference: 'either',
     intelligenceMode: 'orchestrated',
     effortLevel: 'standard',
     permissionPreset: 'auto',
@@ -330,6 +334,7 @@ function findSkillFilesRecursive(dir, maxDepth = 4, depth = 0) {
 class StudioStore {
   constructor() {
     ensureDir(DATA_DIR);
+    this.localActivityStore = createLocalActivityStore(LOCAL_TOOL_ACTIVITIES_FILE);
     seedStarterSkills();
     this.state = this.loadState();
   }
@@ -450,6 +455,26 @@ class StudioStore {
     ensureDir(DATA_DIR);
     fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
     return data;
+  }
+
+  loadLocalToolActivities(sessionID) {
+    return this.localActivityStore.loadSession(sessionID);
+  }
+
+  upsertLocalToolActivity(sessionID, activity) {
+    return this.localActivityStore.upsert(sessionID, activity);
+  }
+
+  recoverInterruptedLocalToolActivities() {
+    return this.localActivityStore.recoverInterrupted();
+  }
+
+  loadModelCapabilityProfiles() {
+    return this.loadJsonSafe(MODEL_CAPABILITY_PROFILES_FILE, {});
+  }
+
+  saveModelCapabilityProfiles(profiles) {
+    return this.saveJsonSafe(MODEL_CAPABILITY_PROFILES_FILE, profiles && typeof profiles === 'object' ? profiles : {});
   }
 
   loadSideAgents() {

@@ -8,4 +8,6 @@ data/side-agents.json
 data/orchestration-runs.json
 data/telemetry.json
 data/test-results.json
+data/local-tool-activities.json
+data/local-model-capability-profiles.json
 data/gemini-keys.vault.json
