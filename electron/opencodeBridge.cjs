@@ -2,6 +2,7 @@ const { execFile, spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
+const os = require('os');
 const path = require('path');
 const {
   syncOllamaModelsToOpenCodeConfig,
@@ -230,7 +231,7 @@ class OpencodeBridge {
     const env = {
       ...process.env,
       OPENCODE_PASSWORD: this.password,
-      OLLAMA_MODELS: process.env.OLLAMA_MODELS || 'M:\\OllamaModels',
+      OLLAMA_MODELS: process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models'),
       OLLAMA_CONTEXT_LENGTH: process.env.OLLAMA_CONTEXT_LENGTH || String(getConfiguredContextLength())
     };
 
@@ -700,16 +701,28 @@ class OpencodeBridge {
     // Also include live Ollama tags so any newly pulled model appears right away
     const localStatus = await fetchOllamaTags(2000);
     if (localStatus.running) {
+      for (const m of models) {
+        if (m.isOffline) m.runtimeReady = true;
+      }
       for (const m of localStatus.models || []) {
         const capability = await inspectOllamaModel(m.name);
         addLine(`ollama/${m.name}`, capability.available ? {
+          runtimeReady: true,
           capabilities: capability.capabilities,
           nativeToolCalling: capability.nativeToolCalling,
           vision: capability.vision,
           thinking: capability.thinking,
           contextLength: capability.contextLength,
           capabilitySource: capability.capabilitySource
-        } : null);
+        } : { runtimeReady: true });
+      }
+    } else {
+      for (const m of models) {
+        if (m.isOffline) {
+          m.runtimeReady = false;
+          m.badge = 'Offline · Engine Stopped';
+          m.bestFor = 'Ollama is not running yet — click Start / reconnect in Models to use it.';
+        }
       }
     }
 
@@ -939,9 +952,18 @@ class OpencodeBridge {
     if (result.requiresApproval) {
       const decision = await this.requestLocalToolApproval(sessionID, result, isCancelled);
       if (decision !== 'once') {
-        const error = isCancelled?.() ? 'The edit was stopped before approval.' : 'The edit was not approved, so the file was left unchanged.';
-        publish(isCancelled?.() ? 'error' : 'error', '', error);
-        return { handled: true, ok: false, error, tool: parsed.tool, path: result.path };
+        const cancelled = Boolean(isCancelled?.());
+        const error = cancelled ? 'The edit was stopped before approval.' : 'The edit was not approved, so the file was left unchanged.';
+        publish(cancelled ? 'cancelled' : 'error', '', error);
+        return {
+          handled: true,
+          ok: false,
+          userCancelled: cancelled,
+          userRejected: !cancelled,
+          error,
+          tool: parsed.tool,
+          path: result.path
+        };
       }
       result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, approved: true });
     }
@@ -1337,9 +1359,19 @@ class OpencodeBridge {
           });
           let turnResult = initialResult;
           if (candidate.providerID === 'ollama' && !initialResult.error && initialResult.hasOutput) {
+            const MAX_FALLBACK_TOOLS = 8;
             let fallbackTurns = 0;
-            while (fallbackTurns < 8) {
+            while (fallbackTurns <= MAX_FALLBACK_TOOLS) {
               const fallbackText = extractAssistantText(turnResult.assistant);
+              const parsedPreview = parseStructuredToolCall(fallbackText);
+              if (!parsedPreview) break;
+              if (fallbackTurns >= MAX_FALLBACK_TOOLS) {
+                turnResult = {
+                  ...turnResult,
+                  localToolFallbackError: 'The local model reached the safe-tool limit before finishing. No additional tool request was run.'
+                };
+                break;
+              }
               const fallback = await this.runLocalStructuredTool({
                 sessionID,
                 text: fallbackText,
@@ -1349,18 +1381,23 @@ class OpencodeBridge {
                 isChildSession
               });
               if (!fallback.handled) break;
-              if (isCancelled?.()) {
+              if (fallback.userCancelled || isCancelled?.()) {
                 return { ok: false, aborted: true, error: 'Stopped by user', messages: turnResult.messages, model: candidate };
+              }
+              if (fallback.userRejected) {
+                return {
+                  ok: false,
+                  userRejected: true,
+                  error: fallback.error,
+                  messages: turnResult.messages,
+                  model: candidate
+                };
               }
               if (!fallback.ok) {
                 turnResult = { ...turnResult, localToolFallbackError: fallback.error };
                 break;
               }
               fallbackTurns += 1;
-              if (fallbackTurns >= 8) {
-                turnResult = { ...turnResult, localToolFallbackError: 'The local model reached the safe-tool limit before finishing. No additional tool request was run.' };
-                break;
-              }
 
               const completedMessages = Array.isArray(turnResult.messages) ? turnResult.messages : [];
               const continuationIds = new Set(completedMessages.map((message) => message.id));

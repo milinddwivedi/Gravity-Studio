@@ -405,27 +405,23 @@ export default function App() {
     const saved = studioState?.settings.orchestrationModels || DEFAULT_ORCHESTRATION_MODELS;
     const defaults = DEFAULT_ORCHESTRATION_MODELS;
     const ranked = getRankedGoogleCodingModels(models);
+    const isOfflineSelected = selectedModelKey.startsWith('ollama/');
     const hasGoogleModel = selectedModelKey.startsWith('google/') && ranked.length > 0;
     const hasCustomModel = (role: keyof typeof defaults) =>
       Boolean(saved[role] && saved[role] !== defaults[role]);
 
+    const pickRole = (role: keyof typeof defaults, fallback: string) =>
+      hasCustomModel(role) ? saved[role] : isOfflineSelected ? selectedModelKey : fallback;
+
     return {
-      planner: hasCustomModel('planner') ? saved.planner : hasGoogleModel ? ranked[0].key : defaults.planner,
+      planner: pickRole('planner', hasGoogleModel ? ranked[0].key : defaults.planner),
       builder:
         studioState?.settings.builderFollowsChatModel === false
           ? saved.builder || defaults.builder
           : selectedModelKey || saved.builder || defaults.builder,
-      reviewer: hasCustomModel('reviewer')
-        ? saved.reviewer
-        : hasGoogleModel
-          ? (ranked[1] || ranked[0]).key
-          : defaults.reviewer,
-      visual: hasCustomModel('visual') ? saved.visual : hasGoogleModel ? ranked[0].key : defaults.visual,
-      researcher: hasCustomModel('researcher')
-        ? saved.researcher
-        : hasGoogleModel
-          ? (ranked[1] || ranked[0]).key
-          : defaults.researcher
+      reviewer: pickRole('reviewer', hasGoogleModel ? (ranked[1] || ranked[0]).key : defaults.reviewer),
+      visual: pickRole('visual', hasGoogleModel ? ranked[0].key : defaults.visual),
+      researcher: pickRole('researcher', hasGoogleModel ? (ranked[1] || ranked[0]).key : defaults.researcher)
     };
   }, [studioState?.settings.orchestrationModels, studioState?.settings.builderFollowsChatModel, models, selectedModelKey]);
   const effectiveOrchestrationModelsRef = useRef<any>(effectiveOrchestrationModels);

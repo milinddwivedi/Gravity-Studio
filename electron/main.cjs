@@ -1459,9 +1459,11 @@ function registerIpc() {
     });
     if (res?.ok && bridge) {
       try {
-        bridge.stop();
-        await bridge.start();
-        emitToRenderer({ type: 'engine-ready' });
+        if (bridge.activeRequestCount === 0) {
+          bridge.stop();
+          await bridge.start();
+          emitToRenderer({ type: 'engine-ready' });
+        }
       } catch {}
     }
     return res;
@@ -1471,9 +1473,11 @@ function registerIpc() {
     const res = await ollamaManager.deleteLocalModel(tag);
     if (res?.ok && bridge) {
       try {
-        bridge.stop();
-        await bridge.start();
-        emitToRenderer({ type: 'engine-ready' });
+        if (bridge.activeRequestCount === 0) {
+          bridge.stop();
+          await bridge.start();
+          emitToRenderer({ type: 'engine-ready' });
+        }
       } catch {}
     }
     return res;

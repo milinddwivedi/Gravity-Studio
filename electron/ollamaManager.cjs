@@ -273,7 +273,7 @@ async function getLocalModelCatalog() {
   const { running, models, error } = await fetchOllamaTags(2500);
   const installedTags = models.map((m) => String(m.name || '').trim()).filter(Boolean);
   const totalRamGb = Math.round(os.totalmem() / 1024 ** 3);
-  const modelsDir = process.env.OLLAMA_MODELS || 'M:\\OllamaModels';
+  const modelsDir = process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models');
   const capabilitiesByTag = {};
   if (running) {
     await Promise.all(installedTags.map(async (tag) => {
@@ -351,6 +351,16 @@ async function pullLocalModel(tag, onProgress) {
   emit({ status: 'Connecting to Ollama...', percent: 0, done: false });
 
   try {
+    const status = await fetchOllamaTags(1200);
+    if (!status.running) {
+      emit({ status: 'Starting local Ollama engine...', percent: 0, done: false });
+      const started = await startOllamaService();
+      if (!started.ok) {
+        const msg = started.error || describeOllamaConnectionError('ECONNREFUSED', getOllamaBaseUrl());
+        emit({ status: msg, percent: 0, done: true, error: msg });
+        return { ok: false, error: msg };
+      }
+    }
     const res = await fetch(`${getOllamaBaseUrl()}/api/pull`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -427,7 +437,7 @@ async function pullLocalModel(tag, onProgress) {
     const msg =
       err?.name === 'AbortError'
         ? 'Download cancelled'
-        : err?.message || 'Could not reach Ollama at http://127.0.0.1:11434';
+        : describeOllamaConnectionError(err?.message, getOllamaBaseUrl());
     emit({ status: msg, percent: 0, done: true, error: msg });
     return { ok: false, error: msg };
   } finally {

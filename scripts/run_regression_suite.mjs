@@ -1355,7 +1355,138 @@ async function main() {
           if (oldHost === undefined) delete process.env.OLLAMA_HOST;
           else process.env.OLLAMA_HOST = oldHost;
         }
-        return 'schema allowlist, malformed/shell rejection, project boundary, one-time approval, cancellation, model continuation, activity event, live capability metadata and host override passed';
+
+        // Sensitive files (.env, vaults, keys) blocked from read/list/search
+        fs.writeFileSync(path.join(tempRoot, '.env'), 'SECRET_TOKEN=should_never_leak\n', 'utf8');
+        fs.writeFileSync(path.join(tempRoot, 'gemini-keys.vault.json'), '{"keys":[]}\n', 'utf8');
+        const envRead = await localToolFallback.executeWorkspaceTool(
+          localToolFallback.parseStructuredToolCall('{"name":"read_file","arguments":{"path":".env"}}'),
+          { workspaceDir: tempRoot }
+        );
+        const vaultRead = await localToolFallback.executeWorkspaceTool(
+          localToolFallback.parseStructuredToolCall('{"name":"read_file","arguments":{"path":"gemini-keys.vault.json"}}'),
+          { workspaceDir: tempRoot }
+        );
+        if (envRead.ok || vaultRead.ok) {
+          throw new Error(`Sensitive files were not blocked: ${JSON.stringify({ envRead, vaultRead })}`);
+        }
+        const listed = await localToolFallback.executeWorkspaceTool(
+          localToolFallback.parseStructuredToolCall('{"name":"list_files","arguments":{"path":"."}}'),
+          { workspaceDir: tempRoot }
+        );
+        if (!listed.ok || listed.output.includes('.env') || listed.output.includes('gemini-keys.vault.json')) {
+          throw new Error(`Sensitive files leaked into list_files: ${JSON.stringify(listed)}`);
+        }
+
+        // Literal '$' characters ($&, $1, $') survive edit_file intact
+        const dollarPath = path.join(tempRoot, 'price.txt');
+        fs.writeFileSync(dollarPath, 'Price: OLD\n', 'utf8');
+        const dollarEdit = await localToolFallback.executeWorkspaceTool(
+          localToolFallback.parseStructuredToolCall(JSON.stringify({
+            name: 'edit_file',
+            arguments: { path: 'price.txt', oldText: 'OLD', newText: '$& $1 $100' }
+          })),
+          { workspaceDir: tempRoot, approved: true }
+        );
+        if (!dollarEdit.ok || fs.readFileSync(dollarPath, 'utf8') !== 'Price: $& $1 $100\n') {
+          throw new Error(`edit_file corrupted $-patterns: ${fs.readFileSync(dollarPath, 'utf8')}`);
+        }
+
+        // Missing file edit gives friendly message instead of ENOENT
+        const missingEdit = await localToolFallback.executeWorkspaceTool(
+          localToolFallback.parseStructuredToolCall(JSON.stringify({
+            name: 'edit_file',
+            arguments: { path: 'does-not-exist.txt', oldText: 'a', newText: 'b' }
+          })),
+          { workspaceDir: tempRoot, approved: true }
+        );
+        if (missingEdit.ok || !/does not exist/i.test(missingEdit.error || '')) {
+          throw new Error(`Missing file edit returned unfriendly error: ${JSON.stringify(missingEdit)}`);
+        }
+
+        // Cancelled approval emits status='cancelled'
+        const cancelActivityEvents = [];
+        const cancelStatusBridge = new OpencodeBridge({
+          cwd: tempRoot,
+          onEvent: (event) => {
+            if (event.type === 'local-tool-activity') cancelActivityEvents.push(event.activity);
+          }
+        });
+        const cancelStatusRes = await cancelStatusBridge.runLocalStructuredTool({
+          sessionID: 'fallback-cancel-status-test',
+          text: cancelText,
+          workspaceDir: tempRoot,
+          isCancelled: () => true
+        });
+        if (!cancelStatusRes.userCancelled || !cancelActivityEvents.some((a) => a.status === 'cancelled')) {
+          throw new Error(`Cancelled approval did not emit cancelled status: ${JSON.stringify({ cancelStatusRes, cancelActivityEvents })}`);
+        }
+
+        // User-rejected approval must NOT cool down the local model or fail over
+        let rejectBridge;
+        const rejectAttempts = [];
+        rejectBridge = new OpencodeBridge({
+          cwd: tempRoot,
+          onEvent: (event) => {
+            if (event.type === 'local-tool-approval-requested') {
+              rejectBridge.replyPermission(event.sessionID, event.permissions[0].id, 'reject').catch(() => {});
+            }
+          }
+        });
+        rejectBridge.getMessages = async () => [];
+        rejectBridge.sendPrompt = async ({ model }) => { rejectAttempts.push(`${model.providerID}/${model.id}`); return { ok: true }; };
+        rejectBridge.waitForTurnCompletion = async () => ({
+          messages: [{ id: 'r1', type: 'assistant', content: [{ type: 'text', text: cancelText }] }],
+          assistant: { id: 'r1', type: 'assistant', content: [{ type: 'text', text: cancelText }] },
+          hasOutput: true,
+          error: null
+        });
+        const realFetchReject = global.fetch;
+        try {
+          global.fetch = async (url) => {
+            if (String(url).endsWith('/api/tags')) return { ok: true, json: async () => ({ models: [{ name: 'qwen3:8b' }, { name: 'qwen2.5-coder:3b' }] }) };
+            if (String(url).endsWith('/api/show')) return { ok: true, json: async () => ({ capabilities: ['completion'], model_info: {} }) };
+            throw new Error(`Unexpected fetch: ${url}`);
+          };
+          const rejectResult = await rejectBridge.sendPromptAndWait({
+            sessionID: 'fallback-reject-test',
+            text: 'Edit cancel.txt',
+            model: 'ollama/qwen3:8b',
+            workspaceDir: tempRoot,
+            autoFailover: true
+          });
+          if (rejectResult.ok || !rejectResult.userRejected || rejectAttempts.length !== 1 || rejectBridge.isModelCoolingDown('ollama/qwen3:8b')) {
+            throw new Error(`Rejected edit should stop cleanly without failover or cooldown: ${JSON.stringify({ rejectResult, rejectAttempts })}`);
+          }
+        } finally {
+          global.fetch = realFetchReject;
+        }
+
+        // 8th safe tool completes and lets the model return its final answer
+        const eightBridge = new OpencodeBridge({ cwd: tempRoot });
+        eightBridge.getMessages = async () => [];
+        eightBridge.sendPrompt = async () => ({ ok: true });
+        let eightTurn = 0;
+        eightBridge.waitForTurnCompletion = async () => {
+          eightTurn += 1;
+          const text = eightTurn <= 8
+            ? '{"name":"read_file","arguments":{"path":"fixture.txt"}}'
+            : 'Completed after 8 safe tool reads.';
+          const assistant = { id: `e-${eightTurn}`, type: 'assistant', content: [{ type: 'text', text }] };
+          return { messages: [assistant], assistant, hasOutput: true, error: null };
+        };
+        const eightResult = await eightBridge.sendPromptAndWait({
+          sessionID: 'fallback-eight-turns-test',
+          text: 'Read fixture repeatedly',
+          model: 'ollama/qwen3:8b',
+          workspaceDir: tempRoot,
+          autoFailover: false
+        });
+        if (!eightResult.ok || eightTurn !== 9) {
+          throw new Error(`Expected 8 tool executions + final answer on turn 9, got ${JSON.stringify({ ok: eightResult.ok, error: eightResult.error, eightTurn })}`);
+        }
+
+        return 'schema allowlist, sensitive-file block, $-safe edit, friendly missing-file error, cancel status, reject no-cooldown, 8-tool limit, continuation, capability metadata and host override passed';
       } finally {
         fs.rmSync(tempRoot, { recursive: true, force: true });
       }
@@ -1389,7 +1520,22 @@ async function main() {
         if (!result.ok || attempts.length !== 2 || attempts.some((model) => !model.startsWith('ollama/')) || cloudFallbacks !== 0) {
           throw new Error(`Local selection crossed the offline boundary: ${JSON.stringify({ result, attempts, cloudFallbacks })}`);
         }
-        return `recovered with ${attempts.join(' then ')}; cloudFallbacks=${cloudFallbacks}`;
+        // Verify offline listModels() flags cached ollama/* entries as Engine Stopped
+        const stoppedBridge = new OpencodeBridge({ cwd: appRoot });
+        stoppedBridge.request = async () => { throw new Error('offline'); };
+        const listRes = await (async () => {
+          global.fetch = async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:11434'); };
+          return stoppedBridge.listModels(appRoot);
+        })();
+        const offlineEntries = (listRes.models || []).filter((m) => m.isOffline);
+        if (offlineEntries.some((m) => m.runtimeReady !== false || !/Engine Stopped/i.test(m.badge || ''))) {
+          throw new Error(`Stopped Ollama models were not flagged runtimeReady=false: ${JSON.stringify(offlineEntries.slice(0, 2))}`);
+        }
+        const appSrc = fs.readFileSync(path.join(appRoot, 'src', 'App.tsx'), 'utf8');
+        if (!/const isOfflineSelected = selectedModelKey\.startsWith\('ollama\/'\)/.test(appSrc) || !/isOfflineSelected \? selectedModelKey : fallback/.test(appSrc)) {
+          throw new Error('App.tsx effectiveOrchestrationModels missing offline privacy guard');
+        }
+        return `recovered with ${attempts.join(' then ')}; cloudFallbacks=${cloudFallbacks}; stoppedBadge=ok; offlineRoles=guarded`;
       } finally {
         global.fetch = realFetch;
       }

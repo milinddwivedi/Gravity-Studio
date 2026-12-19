@@ -194,6 +194,7 @@ export interface ModelInfo {
   bestFor: string;
   isOffline: boolean;
   isFree: boolean;
+  runtimeReady?: boolean;
   rank?: number;
   capabilities?: string[];
   nativeToolCalling?: boolean;

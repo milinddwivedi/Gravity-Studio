@@ -183,7 +183,12 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 3 }}>{m.name}</div>
                   <div style={{ fontSize: 11.5, opacity: 0.85, lineHeight: 1.4 }}>{m.bestFor}</div>
-                  {m.isOffline && m.nativeToolCalling !== undefined && (
+                  {m.isOffline && m.runtimeReady === false && (
+                    <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-error)', marginTop: 3 }}>
+                      Ollama is stopped — click Start / reconnect below to run this model.
+                    </div>
+                  )}
+                  {m.isOffline && m.runtimeReady !== false && m.nativeToolCalling !== undefined && (
                     <div style={{ fontSize: 10.5, opacity: 0.78, marginTop: 3 }}>
                       Ollama reports {m.nativeToolCalling ? 'native tool calling' : 'no native tool calling'}
                       {m.contextLength ? ` · ${m.contextLength.toLocaleString()} context tokens` : ''}
@@ -488,14 +493,14 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                           <button
                             className="m3-btn m3-btn-filled"
                             style={{ height: 28, fontSize: 11.5, padding: '0 12px' }}
-                            disabled={!catalogState.ollamaRunning}
+                            disabled={startingOllama}
                             onClick={async () => {
                               await window.gravityAPI.pullLocalModel(item.tag);
                               loadCatalog();
                               onModelsUpdated?.();
                             }}
                           >
-                            <Download size={12} /> Download ({item.sizeLabel})
+                            <Download size={12} /> {catalogState.ollamaRunning ? `Download (${item.sizeLabel})` : `Start & Download (${item.sizeLabel})`}
                           </button>
                         )}
                       </div>

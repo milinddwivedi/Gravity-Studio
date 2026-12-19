@@ -17,8 +17,41 @@ const TOOL_ALIASES = new Map([
   ['edit_file', 'edit_file']
 ]);
 
-const SKIP_DIRS = new Set(['.git', '.gravity-worktrees', 'node_modules', 'dist', 'build', 'coverage']);
+const SKIP_DIRS = new Set([
+  '.git',
+  '.gravity-worktrees',
+  '.spiral-backups',
+  '.gravity-artifacts',
+  'node_modules',
+  'dist',
+  'build',
+  'coverage'
+]);
+const BLOCKED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '.gravity-worktrees',
+  '.spiral-backups',
+  '.gravity-artifacts'
+]);
 const OUTER_KEYS = new Set(['name', 'tool', 'arguments', 'parameters', 'args', 'id', 'type']);
+
+function isSensitiveSegment(name) {
+  const lower = String(name || '').toLowerCase();
+  if (!lower) return false;
+  if (BLOCKED_DIRS.has(lower)) return true;
+  if (lower === '.env' || (lower.startsWith('.env.') && lower !== '.env.example' && lower !== '.env.template')) {
+    return true;
+  }
+  if (lower.endsWith('.vault.json') || lower === 'gemini-keys.vault.json') return true;
+  if (/\.(pem|key|pfx|p12|jks)$/.test(lower)) return true;
+  return false;
+}
+
+function isSensitiveRelativePath(relativePath) {
+  const parts = String(relativePath || '').split(/[\\/]/).filter(Boolean);
+  return parts.some((part) => isSensitiveSegment(part));
+}
 
 function isRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -120,8 +153,8 @@ function resolveWorkspacePath(workspaceDir, requestedPath, allowMissing = false)
   if (!isInside(root, resolved)) throw new Error('That path points outside the open project. The local tool was blocked.');
 
   const relativeParts = path.relative(root, resolved).split(path.sep);
-  if (relativeParts.some((part) => ['.git', 'node_modules', '.gravity-worktrees'].includes(part.toLowerCase()))) {
-    throw new Error('This local tool cannot access Git internals, dependencies, or isolated worktrees.');
+  if (relativeParts.some((part) => isSensitiveSegment(part))) {
+    throw new Error('This local tool cannot access sensitive files (secrets, vaults, keys), Git internals, dependencies, or isolated worktrees.');
   }
   if (fs.existsSync(resolved)) {
     const actual = fs.realpathSync(resolved);
@@ -146,7 +179,9 @@ function listFiles(root, maxResults) {
       if (entry.isDirectory() && !SKIP_DIRS.has(entry.name.toLowerCase()) && current.depth < 3) {
         queue.push({ directory: path.join(current.directory, entry.name), depth: current.depth + 1 });
       } else if (entry.isFile()) {
-        found.push(path.relative(root, path.join(current.directory, entry.name)).replace(/\\/g, '/'));
+        const rel = path.relative(root, path.join(current.directory, entry.name)).replace(/\\/g, '/');
+        if (isSensitiveRelativePath(rel)) continue;
+        found.push(rel);
         if (found.length >= maxResults) break;
       }
     }
@@ -208,6 +243,9 @@ async function executeWorkspaceTool(request, { workspaceDir, approved = false } 
       return { ok: true, tool: request.tool, path: target.relative || '.', output: matches.join('\n') || 'No matching text was found.' };
     }
     if (request.tool === 'edit_file') {
+      if (!fs.existsSync(target.resolved)) {
+        throw new Error(`The project file “${target.relative}” does not exist. Only existing files can be edited by this safe local tool.`);
+      }
       const stat = fs.statSync(target.resolved);
       if (!stat.isFile() || stat.size > 1_000_000) throw new Error('Only an existing project file under 1 MB can be changed by this fallback.');
       const original = fs.readFileSync(target.resolved, 'utf8');
@@ -222,7 +260,7 @@ async function executeWorkspaceTool(request, { workspaceDir, approved = false } 
           preview: { before: args.oldText.slice(0, 300), after: args.newText.slice(0, 300) }
         };
       }
-      const updated = original.replace(args.oldText, args.newText);
+      const updated = original.replace(args.oldText, () => args.newText);
       fs.writeFileSync(target.resolved, updated, 'utf8');
       return { ok: true, tool: request.tool, path: target.relative, output: `Updated ${target.relative} after one-time approval.` };
     }
