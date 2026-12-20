@@ -2556,6 +2556,203 @@ async function main() {
     })
   );
 
+  tests.push(
+    await runCase('T-24', 'File Safety Guard, Destructive Overwrite Block, Python AST Integrity & Coding Auto-Ranker', async () => {
+      const { execFileSync } = require('child_process');
+      const fileSafetyGuard = require(path.join(appRoot, 'electron', 'fileSafetyGuard.cjs'));
+      const { evaluatePermission } = require(path.join(appRoot, 'electron', 'permissionPolicy.cjs'));
+      const { runPostActionHooks } = require(path.join(appRoot, 'electron', 'hooksEngine.cjs'));
+      const { recommendModel } = require(path.join(appRoot, 'electron', 'modelCapabilityProfiles.cjs'));
+      const { SAFE_EDIT_MANDATE } = require(path.join(appRoot, 'electron', 'orchestrator.cjs'));
+
+      if (!/NEVER use `write`/i.test(SAFE_EDIT_MANDATE)) {
+        throw new Error('SAFE_EDIT_MANDATE missing explicit write-overwrite rule');
+      }
+
+      const buildBigPy = (line10Comment) => {
+        const lines = [
+          'import os',
+          'import sys',
+          'from pathlib import Path',
+          'class QWidget:',
+          '    pass',
+          'class HomePage(QWidget):',
+          '    pass',
+          'class DictPage(QWidget):',
+          '    pass',
+          `# ${line10Comment}`,
+          'class SnippetsPage(QWidget):',
+          '    pass',
+          'class StylePage(QWidget):',
+          '    pass',
+          'class InsightsPage(QWidget):',
+          '    pass'
+        ];
+        for (let i = 0; i < 290; i++) {
+          lines.push(`# filler line ${i} keeping file realistic and large`);
+        }
+        return lines.join('\n') + '\n';
+      };
+      const brokenStub = [
+        'class SnippetsPage(QWidget):',
+        '    def refresh(self):',
+        '        return True'
+      ].concat(Array.from({ length: 37 }, (_, i) => `    # stub line ${i}`)).join('\n') + '\n';
+
+      // 1. Git repo with uncommitted user edit on line 10
+      const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gravity-t24-git-'));
+      const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gravity-t24-nongit-'));
+      try {
+        const pyRel = 'src/hub_pages.py';
+        fs.mkdirSync(path.join(gitDir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(gitDir, pyRel), buildBigPy('committed baseline'), 'utf8');
+        execFileSync('git', ['init'], { cwd: gitDir, windowsHide: true });
+        execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitDir, windowsHide: true });
+        execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitDir, windowsHide: true });
+        execFileSync('git', ['add', '.'], { cwd: gitDir, windowsHide: true });
+        execFileSync('git', ['commit', '-m', 'init'], { cwd: gitDir, windowsHide: true });
+
+        // User makes an uncommitted edit on line 10 BEFORE the AI turn starts
+        const dirtyOriginal = buildBigPy('USER_UNCOMMITTED_EDIT_LINE_10');
+        fs.writeFileSync(path.join(gitDir, pyRel), dirtyOriginal, 'utf8');
+
+        // Capture turn baseline (must preserve uncommitted edit!)
+        const gitBaseline = await fileSafetyGuard.captureTurnBaseline(gitDir, [pyRel]);
+        if (!gitBaseline.isGit) throw new Error('Expected gitBaseline.isGit === true');
+
+        // Direct inspectFileIntegrity check
+        const directCheck = fileSafetyGuard.inspectFileIntegrity(dirtyOriginal, brokenStub, pyRel, {
+          userPrompt: 'optimize snippets area'
+        });
+        if (directCheck.ok || directCheck.reasons.length < 2) {
+          throw new Error(`Expected truncation + import wipe + symbol loss, got: ${JSON.stringify(directCheck)}`);
+        }
+
+        // Intentional rewrite prompt should NOT false-positive
+        const intentionalCheck = fileSafetyGuard.inspectFileIntegrity(dirtyOriginal, brokenStub, pyRel, {
+          userPrompt: 'rewrite the entire file from scratch'
+        });
+        if (!intentionalCheck.ok) {
+          throw new Error('Intentional rewrite prompt triggered false positive');
+        }
+
+        // Simulate model overwriting hub_pages.py with broken 40-line stub (valid Python syntax, undefined QWidget!)
+        fs.writeFileSync(path.join(gitDir, pyRel), brokenStub, 'utf8');
+
+        // Permission policy checks: hard deny on destructive write (even in Turbo) + ask on large blind write (in Auto)
+        const denyRes = evaluatePermission({
+          permission: { type: 'write', pattern: pyRel, metadata: { path: pyRel, content: brokenStub } },
+          preset: 'turbo',
+          projectDir: gitDir
+        });
+        // Note: on disk it's currently brokenStub (40 lines), so test against a 300-line file on disk
+        const refLargeRel = 'src/large_ref.py';
+        fs.writeFileSync(path.join(gitDir, refLargeRel), dirtyOriginal, 'utf8');
+        const denyLarge = evaluatePermission({
+          permission: { type: 'write', pattern: refLargeRel, metadata: { path: refLargeRel, content: brokenStub } },
+          preset: 'turbo',
+          projectDir: gitDir
+        });
+        if (denyLarge.decision !== 'deny') {
+          throw new Error(`Expected hard deny on destructive full-file write even in Turbo, got: ${JSON.stringify(denyLarge)}`);
+        }
+        const askBlind = evaluatePermission({
+          permission: { type: 'write', pattern: refLargeRel, metadata: { path: refLargeRel } },
+          preset: 'auto',
+          projectDir: gitDir
+        });
+        if (askBlind.decision !== 'ask') {
+          throw new Error(`Expected ask on blind full-file write to >=150-line file in Auto, got: ${JSON.stringify(askBlind)}`);
+        }
+        void denyRes;
+
+        // Run verification gate WITHOUT autoRestore: MUST fail BOTH file_integrity AND python_integrity (undefined QWidget)!
+        const gateNoRestore = await verifier.runVerificationGate(gitDir, 'standard', {
+          baseline: gitBaseline,
+          userPrompt: 'optimize snippets area',
+          autoRestoreTruncated: false
+        });
+        const integrityCheck = gateNoRestore.checks.find((c) => c.name === 'file_integrity');
+        const astCheck = gateNoRestore.checks.find((c) => c.name === 'python_integrity');
+        if (!integrityCheck || integrityCheck.ok) {
+          throw new Error(`Expected file_integrity FAIL, got: ${JSON.stringify(gateNoRestore.checks)}`);
+        }
+        if (astCheck && (astCheck.ok || !/QWidget/.test(astCheck.output || ''))) {
+          throw new Error(`Expected python_integrity NameError on QWidget, got: ${JSON.stringify(astCheck)}`);
+        }
+
+        // Run verification gate WITH autoRestore: MUST restore exact dirty pre-turn file incl. line 10 edit!
+        const gateRestore = await verifier.runVerificationGate(gitDir, 'standard', {
+          baseline: gitBaseline,
+          userPrompt: 'optimize snippets area',
+          autoRestoreTruncated: true
+        });
+        if (!gateRestore.safetyGuard || !gateRestore.safetyGuard.restoredFiles.includes(pyRel)) {
+          throw new Error(`Expected auto-restore of ${pyRel}, got: ${JSON.stringify(gateRestore.safetyGuard)}`);
+        }
+        const restoredContent = fs.readFileSync(path.join(gitDir, pyRel), 'utf8');
+        if (restoredContent !== dirtyOriginal || !restoredContent.includes('USER_UNCOMMITTED_EDIT_LINE_10')) {
+          throw new Error('Restored Git file did not match exact pre-turn uncommitted state!');
+        }
+
+        // 2. Non-Git workspace truncation & auto-restore
+        fs.mkdirSync(path.join(nonGitDir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(nonGitDir, pyRel), dirtyOriginal, 'utf8');
+        const nonGitBaseline = await fileSafetyGuard.captureTurnBaseline(nonGitDir, [pyRel]);
+        fs.writeFileSync(path.join(nonGitDir, pyRel), brokenStub, 'utf8');
+        const nonGitGate = await verifier.runVerificationGate(nonGitDir, 'standard', {
+          baseline: nonGitBaseline,
+          userPrompt: 'optimize snippets area',
+          autoRestoreTruncated: true
+        });
+        if (!nonGitGate.safetyGuard?.restoredFiles.includes(pyRel)) {
+          throw new Error(`Non-Git auto-restore failed: ${JSON.stringify(nonGitGate.safetyGuard)}`);
+        }
+        if (fs.readFileSync(path.join(nonGitDir, pyRel), 'utf8') !== dirtyOriginal) {
+          throw new Error('Non-Git restored file content mismatch!');
+        }
+
+        // 3. Post-action hooks detect Python error signatures
+        for (const sig of [
+          "NameError: name 'QWidget' is not defined",
+          "ImportError: cannot import name 'apply_snippets'",
+          'Traceback (most recent call last):\n  File "a.py", line 1'
+        ]) {
+          const hw = await runPostActionHooks({ action: 'bash', ok: true, output: sig, projectDir: nonGitDir });
+          if (hw.ok || hw.warnings.length === 0) {
+            throw new Error(`Post-action hook missed Python error signature: ${sig}`);
+          }
+        }
+
+        // 4. Auto coding router prefers fuller coding model over lightning variant
+        const sampleModels = [
+          { key: 'opencode/nemotron-3.5-lightning-free', id: 'nemotron-3.5-lightning-free', name: 'Nemotron 3.5 Lightning Free', providerID: 'opencode', isOffline: false, category: 'coding' },
+          { key: 'opencode/deepseek-v4.1-flash-free', id: 'deepseek-v4.1-flash-free', name: 'DeepSeek V4.1 Flash Free', providerID: 'opencode', isOffline: false, category: 'coding' }
+        ];
+        const sampleProfiles = {
+          'opencode/nemotron-3.5-lightning-free': { status: 'tested', capabilities: { conversation: { passed: true }, projectTask: { passed: true } }, scores: { coding: 100 }, metrics: { taskDurationMs: 5000 } },
+          'opencode/deepseek-v4.1-flash-free': { status: 'tested', capabilities: { conversation: { passed: true }, projectTask: { passed: true } }, scores: { coding: 100 }, metrics: { taskDurationMs: 12000 } }
+        };
+        const codingPick = recommendModel({
+          models: sampleModels,
+          profiles: sampleProfiles,
+          prompt: 'Fix and refactor the Snippets UI page',
+          preference: 'online',
+          activeGeminiTier: 'free',
+          effort: 'standard'
+        });
+        if (!codingPick.ok || codingPick.model !== 'opencode/deepseek-v4.1-flash-free') {
+          throw new Error(`Expected Auto to prefer deepseek over lightning for coding, got: ${JSON.stringify(codingPick)}`);
+        }
+
+        return 'file safety guard (git+dirty+nongit), destructive write block, py AST NameError check, py hook signatures & coding model ranking ok';
+      } finally {
+        fs.rmSync(gitDir, { recursive: true, force: true });
+        fs.rmSync(nonGitDir, { recursive: true, force: true });
+      }
+    })
+  );
+
   const passedCount = tests.filter((t) => t.status === 'pass').length;
   const failedCount = tests.filter((t) => t.status === 'fail').length;
   const skippedCount = tests.filter((t) => t.status === 'skipped').length;

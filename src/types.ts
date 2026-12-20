@@ -434,6 +434,8 @@ export interface OrchestrationStatus {
     checks: OrchestrationCheckSummary[];
     changedFiles: string[];
     hookWarnings?: string[];
+    safetyGuardTriggered?: boolean;
+    restoredFiles?: string[];
     timestamp: number;
   };
   startedAt?: number;

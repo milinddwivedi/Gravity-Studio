@@ -119,6 +119,12 @@ function scoreCandidateForTask(model, profile, task, activeGeminiTier, effort = 
     const speedDiv = effort === 'quick' ? 1400 : 2000;
     score += Math.max(0, speedCap - Math.round(durationMs / speedDiv));
   }
+  // Prefer fuller verified coding models over ultra-lightweight lightning/nano/mini/tiny variants for real edits
+  if (['coding', 'multiFile'].includes(task) && effort !== 'quick') {
+    if (/(?:^|[-_/])(?:lightning|nano|mini|tiny)(?:$|[-_/])/i.test(String(model.id || ''))) {
+      score -= 55;
+    }
+  }
   // Prefer cloud slightly over very slow >3m CPU-offloaded local when preference === 'either'
   if (model.isOffline && durationMs > 120000) score -= effort === 'deep' ? 15 : 40;
   // When user actively turned on Paid key, slightly boost Paid-verified flagship coding models on complex work

@@ -3718,6 +3718,24 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   return issueSummary ? ` Checks found an issue: ${issueSummary}` : '';
                 })()}
                 {orchestration.reviewSummary ? ` Reviewer: ${orchestration.reviewSummary}` : ''}
+                {orchestration.verificationSummary?.restoredFiles?.length ? (
+                  <div
+                    data-testid="safety-guard-notice"
+                    style={{
+                      marginTop: 6,
+                      padding: '6px 9px',
+                      borderRadius: 8,
+                      background: 'color-mix(in srgb, var(--md-sys-color-error) 10%, transparent)',
+                      border: '1px solid color-mix(in srgb, var(--md-sys-color-error) 28%, transparent)',
+                      color: 'var(--md-sys-color-on-surface)',
+                      fontSize: 11.5
+                    }}
+                  >
+                    Safety Guard protected your project: automatically restored{' '}
+                    <strong>{orchestration.verificationSummary.restoredFiles.join(', ')}</strong>{' '}
+                    after an accidental overwrite.
+                  </div>
+                ) : null}
               </div>
             ) : (
               <div style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.9 }}>
@@ -3732,6 +3750,24 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 {orchestration.modelsUsed?.length
                   ? ` Models: ${orchestration.modelsUsed.map((m) => m.split('/').pop()).join(', ')}.`
                   : ''}
+                {orchestration.verificationSummary?.restoredFiles?.length ? (
+                  <div
+                    data-testid="safety-guard-notice"
+                    style={{
+                      marginTop: 6,
+                      padding: '6px 9px',
+                      borderRadius: 8,
+                      background: 'color-mix(in srgb, var(--md-sys-color-error) 10%, transparent)',
+                      border: '1px solid color-mix(in srgb, var(--md-sys-color-error) 28%, transparent)',
+                      color: 'var(--md-sys-color-on-surface)',
+                      fontSize: 11.5
+                    }}
+                  >
+                    Safety Guard protected your project: automatically restored{' '}
+                    <strong>{orchestration.verificationSummary.restoredFiles.join(', ')}</strong>{' '}
+                    after an accidental overwrite.
+                  </div>
+                ) : null}
               </div>
             )}
 

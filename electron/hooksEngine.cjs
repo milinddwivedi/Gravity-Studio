@@ -219,7 +219,7 @@ async function runPreActionHooks({ action, target = '', command = '', permission
 }
 
 const SILENT_ERROR_RX =
-  /\b(?:UnhandledPromiseRejection|SyntaxError:|ReferenceError:|TypeError:|ENOENT:|EACCES:|SIGSEGV|SITE_CHECK_FAILED|FAIL\s+\w+\.test\.)/;
+  /\b(?:UnhandledPromiseRejection|SyntaxError:|ReferenceError:|TypeError:|NameError:|ImportError:|ModuleNotFoundError:|IndentationError:|TabError:|AttributeError:|ENOENT:|EACCES:|SIGSEGV|SITE_CHECK_FAILED|FAIL\s+\w+\.test\.|FAILED\s+\S+::)|Traceback \(most recent call last\):/;
 
 async function runPostActionHooks({ action, target = '', command = '', ok = true, output = '', error = '', projectDir = '' } = {}) {
   const warnings = [];

@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { isCodeFile, inspectFileIntegrity } = require('./fileSafetyGuard.cjs');
 
 const CATASTROPHIC_COMMAND_RX =
   /\b(?:rm\s+-rf\s+(?:\/|~|[a-z]:\\|\.\.)|format\s+[a-z]:|mkfs\b|del\s+\/s\s+\/q\s+[a-z]:\\|rmdir\s+\/s\s+\/q\s+[a-z]:\\|diskpart\b|reg\s+delete\s+hklm)\b/i;
@@ -166,6 +167,48 @@ function evaluatePermission({ permission, preset = 'auto', projectDir = '', work
   }
   if (category === 'terminal' && command && /\b(?:\.vault\.json|gemini-keys\.vault\.json|\.env\b(?!\.example|\.template))/i.test(command)) {
     return { decision: 'deny', category: 'terminal', reason: 'Blocked shell command referencing secret/vault file.' };
+  }
+
+  // 1b. Hard Built-In Guard against destructive full-file `write` overwrites on existing code files
+  const rawType = String(permission?.type || permission?.name || '').toLowerCase();
+  const isFullFileWrite = /^write(?:_file)?$/.test(rawType) || (category === 'create' && /\bwrite\b/.test(rawType));
+  if (isFullFileWrite && projectDir && target && !isOutsideWorkspace(projectDir, target) && isCodeFile(target)) {
+    try {
+      const absPath = path.resolve(projectDir, target);
+      if (fs.existsSync(absPath)) {
+        const stat = fs.statSync(absPath);
+        if (stat.isFile() && stat.size <= 2 * 1024 * 1024) {
+          const existing = fs.readFileSync(absPath, 'utf8');
+          const proposedContent =
+            permission?.metadata && typeof permission.metadata.content === 'string'
+              ? permission.metadata.content
+              : permission?.input && typeof permission.input.content === 'string'
+                ? permission.input.content
+                : null;
+          if (typeof proposedContent === 'string') {
+            const check = inspectFileIntegrity(existing, proposedContent, target);
+            if (!check.ok) {
+              return {
+                decision: 'deny',
+                category: 'edit',
+                reason: `Blocked destructive full-file overwrite: ${check.reasons.join('; ')}. Use targeted edit calls instead.`
+              };
+            }
+          } else {
+            const existingLines = existing.split(/\r?\n/).length;
+            if (existingLines >= 150 && preset !== 'turbo') {
+              return {
+                decision: 'ask',
+                category: 'edit',
+                reason: `Full-file overwrite on large existing file (${existingLines} lines) requires explicit approval — use targeted edit instead.`
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // Never block legitimate actions if stat/read fails unexpectedly
+    }
   }
 
   // 2. Hard Built-In ASK for destructive / deploy / irreversible actions (even in Turbo!)

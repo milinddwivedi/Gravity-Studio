@@ -16,6 +16,7 @@ const { loadProfiles, AUTO_MODEL_KEY } = require('./modelCapabilityProfiles.cjs'
 const { runPreActionHooks, runPostActionHooks } = require('./hooksEngine.cjs');
 const { EXCLUDED_MODEL_KEYS, isExcludedModelKey } = require('./modelCatalogPolicy.cjs');
 const { checkOllamaActiveModel } = require('./ollamaManager.cjs');
+const fileSafetyGuard = require('./fileSafetyGuard.cjs');
 
 const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
@@ -1218,6 +1219,8 @@ class OpencodeBridge {
     const filesInspected = new Set();
     const filesModified = new Set();
     const completedToolIds = new Set();
+    const checkedWritePartIds = new Set();
+    const safetyGuard = opts.safetyGuard && opts.safetyGuard.baseline ? opts.safetyGuard : null;
     const idleWaitMs = Number(opts.idleWaitMs) > 0 ? Number(opts.idleWaitMs) : timeoutMs;
     const lastToolStates = new Map();
     const isLocalModel = String(opts.modelKey || '').startsWith('ollama/');
@@ -1291,6 +1294,52 @@ class OpencodeBridge {
             if (tTarget) {
               if (/^(edit|write|patch|create|delete)/.test(tName)) filesModified.add(tTarget);
               else if (/^(read|list|glob|find|grep|search)/.test(tName)) filesInspected.add(tTarget);
+            }
+            // Mid-turn Safety Guard: catch destructive full-file `write` overwrites immediately BEFORE build/packaging runs!
+            if (
+              safetyGuard &&
+              (tName === 'write' || tName === 'write_file') &&
+              tTarget &&
+              !['running', 'streaming', 'pending'].includes(rawStatus) &&
+              !checkedWritePartIds.has(partId)
+            ) {
+              checkedWritePartIds.add(partId);
+              const check = await fileSafetyGuard
+                .inspectFileOnDiskAgainstBaseline(
+                  safetyGuard.projectDir,
+                  safetyGuard.baseline,
+                  tTarget,
+                  { userPrompt: safetyGuard.userPrompt || '' }
+                )
+                .catch(() => ({ ok: true }));
+              if (!check.ok) {
+                await this.interruptSession(sessionID).catch(() => {});
+                const restored = await fileSafetyGuard
+                  .restoreFileFromBaseline(
+                    safetyGuard.projectDir,
+                    safetyGuard.baseline,
+                    check.relPath
+                  )
+                  .catch(() => ({ ok: false }));
+                this.onEvent({
+                  type: 'safety-guard-triggered',
+                  sessionID,
+                  file: check.relPath,
+                  reasons: check.reasons,
+                  restored: Boolean(restored.ok)
+                });
+                return {
+                  messages,
+                  assistant: latest,
+                  hasOutput: true,
+                  truncationInterrupted: {
+                    file: check.relPath,
+                    reasons: check.reasons,
+                    restored: Boolean(restored.ok)
+                  },
+                  metrics: buildMetrics()
+                };
+              }
             }
           }
         }
@@ -1518,7 +1567,8 @@ class OpencodeBridge {
     onProgress = null,
     onModelChange = null,
     networkPreference = 'either',
-    allowPaidModels = false
+    allowPaidModels = false,
+    safetyGuard = null
   }) {
     const currentModel = parseModelRef(model);
     const requestedTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : null;
@@ -1701,7 +1751,8 @@ class OpencodeBridge {
             isChildSession,
             modelKey: candidateKey,
             onActivity,
-            onProgress
+            onProgress,
+            safetyGuard
           });
           mergeTurnMetrics(initialResult.metrics);
           let turnResult = initialResult;
@@ -1816,6 +1867,17 @@ class OpencodeBridge {
             }
           }
           const result = turnResult;
+          if (result.truncationInterrupted) {
+            return {
+              ok: false,
+              truncationInterrupted: result.truncationInterrupted,
+              error: `Safety Guard stopped an accidental overwrite of ${result.truncationInterrupted.file}: ${result.truncationInterrupted.reasons.join('; ')}`,
+              messages: result.messages,
+              assistant: result.assistant,
+              model: candidate,
+              metrics: snapshotMetrics()
+            };
+          }
           if (isAbortedError(result.error) || (typeof isCancelled === 'function' && isCancelled())) {
             return {
               ok: false,

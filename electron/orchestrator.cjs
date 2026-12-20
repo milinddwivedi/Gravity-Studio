@@ -13,6 +13,7 @@ const {
   extractMentionedFiles
 } = require('./contextEngine.cjs');
 const { selectAutoAgent } = require('./agentRouter.cjs');
+const fileSafetyGuard = require('./fileSafetyGuard.cjs');
 
 function isValidExplicitModel(key) {
   const s = String(key || '').trim();
@@ -91,6 +92,14 @@ const AUTONOMOUS_EXECUTION_MANDATE = [
   `- NEVER hand back a DIY action plan for the user to follow when you can do the work directly.`,
   `- Any skills listed under [Active In-Work Skills] are YOUR internal instructions to execute automatically — never ask the user to invoke them.`,
   `- When finished, report what YOU actually changed and verified in calm, plain English for a non-technical creator.`
+].join('\n');
+
+const SAFE_EDIT_MANDATE = [
+  `[SAFE EDIT & INTEGRITY RULES — MANDATORY]:`,
+  `- NEVER use \`write\` to overwrite an existing file larger than 80 lines after an \`edit\` fails — re-read the exact lines around your target and retry smaller targeted \`edit\` calls.`,
+  `- NEVER drop unrelated imports, classes, or functions when editing one section of a multi-class or large file.`,
+  `- For Python projects, use the project's \`.venv\` Python if present and verify real imports/tests rather than relying on \`py_compile\` alone.`,
+  `- NEVER run a build or packaging script (such as PyInstaller, \`build_vox.bat\`, or \`npm run build\`) if an edit failed or a verification check failed.`
 ].join('\n');
 
 function classifyUserIntent(userPrompt, opts = {}) {
@@ -1329,9 +1338,16 @@ class GravityOrchestrator {
         ];
         emitStatus('building', `Working on your request (${resolvedAgent?.name || 'Everyday Coder'})...`, steps);
 
+        let turnBaseline = null;
+        if (!explicitReadOnly && projectDir) {
+          turnBaseline = await fileSafetyGuard.captureTurnBaseline(projectDir, gathered?.relevantFiles || []).catch(() => null);
+          await verifier.createGitCheckpoint(projectDir, `pre-${runId}`).catch(() => {});
+        }
+        const safetyGuardOpt = turnBaseline ? { projectDir, baseline: turnBaseline, userPrompt } : null;
+
         const executionDirective = explicitReadOnly
           ? `[STRICT READ-ONLY CONSTRAINT]: Inspect and read workspace files ONLY. Do NOT edit, write, save, or modify any file.`
-          : AUTONOMOUS_EXECUTION_MANDATE;
+          : `${AUTONOMOUS_EXECUTION_MANDATE}\n\n${SAFE_EDIT_MANDATE}`;
         const inlinePlanNote = canFastTrackSameModel && !explicitReadOnly
           ? `[Direct Execution Optimization]: Before editing, briefly confirm the target files and plan, then apply minimal verified edits.`
           : '';
@@ -1358,6 +1374,7 @@ class GravityOrchestrator {
           model: model || models.builder,
           workspaceDir: projectDir,
           autoFailover,
+          safetyGuard: safetyGuardOpt,
           ...bridgePolicyOpts,
           isCancelled: () => runState.cancelled,
           onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
@@ -1380,6 +1397,11 @@ class GravityOrchestrator {
           return { ok: false, cancelled: true, runId, messages: res.messages };
         }
 
+        const restoredSet = new Set();
+        if (res.truncationInterrupted?.restored && res.truncationInterrupted.file) {
+          restoredSet.add(res.truncationInterrupted.file);
+        }
+
         // Zero-tool execution guard: if model handed back manual DIY instructions instead of using tools, force execution retry
         const firstText = extractAssistantText(res.assistant);
         if (
@@ -1392,11 +1414,12 @@ class GravityOrchestrator {
           emitStatus('building', 'Executing task directly with workspace tools...', steps);
           const enforceRes = await this.bridge.sendPromptAndWait({
             sessionID,
-            text: `You replied with manual instructions instead of executing the task. Invoke your real workspace tools RIGHT NOW in ${projectDir} to actually perform the user's request, then summarize what you changed.\n\nOriginal request:\n${userPrompt}`,
+            text: `You replied with manual instructions instead of executing the task. Invoke your real workspace tools RIGHT NOW in ${projectDir} to actually perform the user's request, then summarize what you changed.\n\n${SAFE_EDIT_MANDATE}\n\nOriginal request:\n${userPrompt}`,
             files,
             model: model || models.builder,
             workspaceDir: projectDir,
             autoFailover,
+            safetyGuard: safetyGuardOpt,
             ...bridgePolicyOpts,
             onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
             isCancelled: () => runState.cancelled,
@@ -1417,20 +1440,92 @@ class GravityOrchestrator {
           }
           if (enforceRes.model) modelsUsedSet.add(`${enforceRes.model.providerID}/${enforceRes.model.id}`);
           if (enforceRes.metrics) recordMetrics(enforceRes.metrics);
+          if (enforceRes.truncationInterrupted?.restored && enforceRes.truncationInterrupted.file) {
+            restoredSet.add(enforceRes.truncationInterrupted.file);
+          }
           if (enforceRes.messages) res = enforceRes;
         }
 
-        steps[0].status = res.ok ? 'done' : 'error';
-        if (!res.ok) {
+        if (!res.ok && !res.truncationInterrupted) {
+          steps[0].status = 'error';
           steps[1].status = 'error';
           emitStatus('error', res.error || 'Model could not finish this step', steps);
           return { ok: false, runId, messages: res.messages, activeSkills: activeSkillChips };
         }
 
+        steps[0].status = res.truncationInterrupted ? 'error' : 'done';
         steps[1].status = 'in_progress';
         emitStatus('verifying', 'Running Auto-Check (build & tests)...', steps);
 
-        const verification = await verifier.runVerificationGate(projectDir, effort);
+        let verification = await verifier.runVerificationGate(projectDir, effort, {
+          baseline: turnBaseline,
+          userPrompt,
+          extraModifiedFiles: Array.from(aggMetrics.filesModified),
+          autoRestoreTruncated: true
+        });
+        for (const rf of verification.safetyGuard?.restoredFiles || []) restoredSet.add(rf);
+
+        // 1-shot safe recovery if mid-turn or post-turn Safety Guard caught an accidental overwrite
+        let safetyRecoveryTried = false;
+        if (
+          !runState.cancelled &&
+          !explicitReadOnly &&
+          !safetyRecoveryTried &&
+          (res.truncationInterrupted || verification.safetyGuard?.ok === false)
+        ) {
+          safetyRecoveryTried = true;
+          const badFiles = Array.from(restoredSet);
+          const badDesc = res.truncationInterrupted
+            ? `${res.truncationInterrupted.file} (${res.truncationInterrupted.reasons.join('; ')})`
+            : (verification.safetyGuard?.violations || []).map((v) => `${v.relPath} (${v.reasons.join('; ')})`).join(', ');
+          emitStatus('fixing', 'Safety Guard restored truncated file — retrying safely with targeted edits...', steps);
+          const recoverRes = await this.bridge.sendPromptAndWait({
+            sessionID,
+            text: [
+              `[SAFETY GUARD INTERVENTION]: Your previous \`write\` call accidentally truncated or wiped imports from: ${badDesc}.`,
+              `Gravity Studio automatically restored ${badFiles.length ? badFiles.join(', ') : 'the affected file(s)'} back to their exact pre-turn content.`,
+              `Do NOT use \`write\` on existing files. Re-read the exact lines you need and apply minimal targeted \`edit\` calls ONLY.`,
+              `\n${SAFE_EDIT_MANDATE}`,
+              `\nOriginal Request:\n${userPrompt}`
+            ].join('\n'),
+            model: model || models.builder,
+            workspaceDir: projectDir,
+            autoFailover,
+            safetyGuard: safetyGuardOpt,
+            ...bridgePolicyOpts,
+            onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
+            isCancelled: () => runState.cancelled,
+            metadata: {
+              displayPrompt: 'Safety Guard safe-edit retry',
+              isInternalTurn: true,
+              agentId: resolvedAgent?.id,
+              agentName: resolvedAgent?.name
+            }
+          });
+          if (recoverRes.aborted || runState.cancelled) {
+            steps[1].status = 'cancelled';
+            emitStatus('cancelled', 'Stopped by user', steps);
+            return { ok: false, cancelled: true, runId, messages: recoverRes.messages };
+          }
+          if (recoverRes.model) modelsUsedSet.add(`${recoverRes.model.providerID}/${recoverRes.model.id}`);
+          if (recoverRes.metrics) recordMetrics(recoverRes.metrics);
+          if (recoverRes.truncationInterrupted?.restored && recoverRes.truncationInterrupted.file) {
+            restoredSet.add(recoverRes.truncationInterrupted.file);
+          }
+          if (recoverRes.messages) res = recoverRes;
+          verification = await verifier.runVerificationGate(projectDir, effort, {
+            baseline: turnBaseline,
+            userPrompt,
+            extraModifiedFiles: Array.from(aggMetrics.filesModified),
+            autoRestoreTruncated: true
+          });
+          for (const rf of verification.safetyGuard?.restoredFiles || []) restoredSet.add(rf);
+          if (recoverRes.truncationInterrupted) {
+            verification.ok = false;
+          }
+        }
+
+        const allRestoredFiles = Array.from(restoredSet);
         const fastCheckOut = (verification.checks || []).map((c) => `${c.name}: ${c.output || ''}`).join('\n');
         const fastPostHook = await runPostActionHooks({
           action: 'verification',
@@ -1456,15 +1551,22 @@ class GravityOrchestrator {
           })),
           changedFiles: verification.gitDiff?.changedFiles || [],
           ...(fastPostHook.warnings?.length ? { hookWarnings: fastPostHook.warnings } : {}),
+          ...(allRestoredFiles.length > 0 ? { safetyGuardTriggered: true, restoredFiles: allRestoredFiles } : {}),
           timestamp: verification.timestamp || Date.now()
         };
         this.emit({ type: 'verification-result', sessionID, verification });
+        steps[0].status = res.ok && !res.truncationInterrupted ? 'done' : 'error';
         steps[1].status = verification.ok ? 'done' : 'error';
 
-        const fastSuccess = Boolean(res.ok && verification.ok);
+        const guardBlockedFinal = Boolean(res.truncationInterrupted || verification.safetyGuard?.ok === false);
+        const fastSuccess = Boolean(res.ok && verification.ok && !guardBlockedFinal);
         emitStatus(
           fastSuccess ? 'done' : 'done_with_issues',
-          fastSuccess ? 'Done & checks passed' : 'Finished with build warnings',
+          guardBlockedFinal
+            ? 'Safety Guard restored accidentally truncated file(s) — please review before building'
+            : fastSuccess
+              ? 'Done & checks passed'
+              : 'Finished with build warnings',
           steps
         );
         this.store.recordTelemetry({
@@ -1476,7 +1578,7 @@ class GravityOrchestrator {
           failovers: res.failedOverFrom ? 1 : 0
         });
         return {
-          ok: res.ok,
+          ok: fastSuccess,
           runId,
           intent: intentInfo.intent,
           executionPattern: runState.executionPattern,
@@ -1488,7 +1590,12 @@ class GravityOrchestrator {
       }
 
       // MULTI-MODEL ORCHESTRATED / MAX TEAM PATH
-      // Save a safe Git recovery point before edits if repo exists
+      // Save a safe Git recovery point + pre-turn file safety baseline before edits
+      const turnBaseline = !explicitReadOnly && projectDir
+        ? await fileSafetyGuard.captureTurnBaseline(projectDir, gathered?.relevantFiles || []).catch(() => null)
+        : null;
+      const safetyGuardOpt = turnBaseline ? { projectDir, baseline: turnBaseline, userPrompt } : null;
+      const restoredFilesSet = new Set();
       await verifier.createGitCheckpoint(projectDir, `pre-${runId}`).catch(() => {});
 
       const steps = isDeepEffort
@@ -1722,7 +1829,7 @@ class GravityOrchestrator {
 
       const executionDirective = explicitReadOnly
         ? `[STRICT READ-ONLY CONSTRAINT]: Inspect and read workspace files ONLY. Do NOT edit, write, save, or modify any file.`
-        : AUTONOMOUS_EXECUTION_MANDATE;
+        : `${AUTONOMOUS_EXECUTION_MANDATE}\n\n${SAFE_EDIT_MANDATE}`;
 
       const builderPrompt = [
         `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
@@ -1749,6 +1856,7 @@ class GravityOrchestrator {
         model: models.builder,
         workspaceDir: projectDir,
         autoFailover,
+        safetyGuard: safetyGuardOpt,
         ...bridgePolicyOpts,
         isCancelled: () => runState.cancelled,
         onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
@@ -1765,6 +1873,9 @@ class GravityOrchestrator {
       if (buildRes.model) modelsUsedSet.add(`${buildRes.model.providerID}/${buildRes.model.id}`);
       recordMetrics(buildRes.metrics);
       if (resolvedAgent?.name) agentsUsedSet.add(resolvedAgent.name);
+      if (buildRes.truncationInterrupted?.restored && buildRes.truncationInterrupted.file) {
+        restoredFilesSet.add(buildRes.truncationInterrupted.file);
+      }
 
       if (buildRes.aborted || runState.cancelled) {
         steps[buildIdx].status = 'cancelled';
@@ -1815,10 +1926,11 @@ class GravityOrchestrator {
 
       let currentMessages = buildRes.messages;
       let builderText = extractAssistantText(buildRes.assistant);
+      let lastTruncationNotice = buildRes.truncationInterrupted || null;
       let failoversCount = buildRes.failedOverFrom ? 1 : 0;
-      steps[buildIdx].status = buildRes.ok ? 'done' : 'error';
+      steps[buildIdx].status = buildRes.ok && !lastTruncationNotice ? 'done' : 'error';
 
-      if (!buildRes.ok) {
+      if (!buildRes.ok && !lastTruncationNotice) {
         steps[verifyIdx].status = 'error';
         steps[reviewIdx].status = 'error';
         emitStatus('error', buildRes.error || 'Could not complete step with available models', steps);
@@ -1846,7 +1958,13 @@ class GravityOrchestrator {
         steps[verifyIdx].status = 'in_progress';
         emitStatus('verifying', 'Running Auto-Check (build & tests)...', steps);
 
-        verification = await verifier.runVerificationGate(projectDir, effort);
+        verification = await verifier.runVerificationGate(projectDir, effort, {
+          baseline: turnBaseline,
+          userPrompt,
+          extraModifiedFiles: Array.from(aggMetrics.filesModified),
+          autoRestoreTruncated: true
+        });
+        for (const rf of verification.safetyGuard?.restoredFiles || []) restoredFilesSet.add(rf);
         if (runState.cancelled) {
           steps[verifyIdx].status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
@@ -1867,6 +1985,7 @@ class GravityOrchestrator {
             if (hooksTriggered.length > 12) hooksTriggered.shift();
           }
         }
+        const restoredListNow = Array.from(restoredFilesSet);
         runState.verificationSummary = {
           ok: Boolean(verification.ok),
           summary: String(verification.summary || ''),
@@ -1877,6 +1996,7 @@ class GravityOrchestrator {
           })),
           changedFiles: verification.gitDiff?.changedFiles || [],
           ...(postHookRes.warnings?.length ? { hookWarnings: postHookRes.warnings } : {}),
+          ...(restoredListNow.length > 0 ? { safetyGuardTriggered: true, restoredFiles: restoredListNow } : {}),
           timestamp: verification.timestamp || Date.now()
         };
         this.emit({ type: 'verification-result', sessionID, verification });
@@ -2051,11 +2171,16 @@ class GravityOrchestrator {
         emitStatus('fixing', `Applying fix pass ${autoFixCount} from real errors & review...`, steps);
 
         const revisedPlanMatch = planMarkdown.match(/## Revised Recovery Plan[\s\S]*$/);
+        const truncationNoticeBlock = lastTruncationNotice
+          ? `[SAFETY GUARD INTERVENTION]: A previous \`write\` call accidentally truncated or wiped imports from \`${lastTruncationNotice.file}\` (${lastTruncationNotice.reasons.join('; ')}). Gravity Studio restored it to the exact pre-turn content. Do NOT use \`write\` on existing files — re-read exact lines and use minimal targeted \`edit\` calls ONLY.`
+          : '';
         const fixPrompt = [
+          truncationNoticeBlock,
           `Verification Gate Status: ${verification.summary}`,
           failedGate ? `Failed Command Output:\n${checksSection}` : '',
           revisedPlanMatch ? `[Planner Revised Recovery Plan]:\n${revisedPlanMatch[0].slice(0, 3500)}` : '',
           `Independent Reviewer Feedback:\n${reviewText}`,
+          SAFE_EDIT_MANDATE,
           `\nFix every concrete error or issue above carefully. After your edits, the Verification Gate and Reviewer will run again.`
         ]
           .filter(Boolean)
@@ -2067,6 +2192,7 @@ class GravityOrchestrator {
           model: models.builder,
           workspaceDir: projectDir,
           autoFailover,
+          safetyGuard: safetyGuardOpt,
           ...bridgePolicyOpts,
           onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
           isCancelled: () => runState.cancelled,
@@ -2077,6 +2203,10 @@ class GravityOrchestrator {
             agentName: resolvedAgent?.name
           }
         });
+        lastTruncationNotice = fixRes?.truncationInterrupted || null;
+        if (lastTruncationNotice?.restored && lastTruncationNotice.file) {
+          restoredFilesSet.add(lastTruncationNotice.file);
+        }
         if (fixRes?.aborted || runState.cancelled) {
           fixStep.status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
@@ -2103,7 +2233,7 @@ class GravityOrchestrator {
       }
 
       const reviewerPassed = verdict === 'PASS' || verdict === 'FIX_REQUIRED -> FIXED & VERIFIED';
-      const overallSuccess = Boolean(buildRes.ok && verification?.ok && reviewerPassed);
+      const overallSuccess = Boolean((buildRes.ok || autoFixCount > 0) && !lastTruncationNotice && verification?.ok && reviewerPassed);
       this.store.recordTelemetry({
         totalRuns: 1,
         successfulRuns: overallSuccess ? 1 : 0,
@@ -2163,5 +2293,6 @@ module.exports = {
   looksLikeManualDelegation,
   classifyReviewResult,
   ANTIGRAVITY_STYLE_GUIDE,
-  AUTONOMOUS_EXECUTION_MANDATE
+  AUTONOMOUS_EXECUTION_MANDATE,
+  SAFE_EDIT_MANDATE
 };
