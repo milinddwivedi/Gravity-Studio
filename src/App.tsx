@@ -66,6 +66,7 @@ declare global {
       verifyBrokenReplyDisclosure?: () => { ready: boolean };
       verifyHoverAndErrorCollapse?: () => { ok: boolean };
       verifyAntigravityWorkbench?: () => { ok: boolean };
+      verifyTurnGroupingAndPromptCleanliness?: () => { ok: boolean };
       verifyRunActivityAndStatus?: (recoveryRunId: string, reviewRunId: string) => Promise<{ ready: boolean; recoveredRunStage?: string; childAgentStatus?: string }>;
       verifyProviderHealth?: () => Promise<{ localReachable: boolean; localModelCount: number }>;
     };
@@ -256,6 +257,8 @@ export default function App() {
   const [busySessions, setBusySessions] = useState<Record<string, boolean>>({});
   const [busySessionProjectMap, setBusySessionProjectMap] = useState<Record<string, string>>({});
   const [liveModelBySession, setLiveModelBySession] = useState<Record<string, string>>({});
+  const liveModelBySessionRef = useRef<Record<string, string>>({});
+  liveModelBySessionRef.current = liveModelBySession;
   const [modelProgressBySession, setModelProgressBySession] = useState<Record<string, ModelProgress>>({});
   const [failoverHistoryBySession, setFailoverHistoryBySession] = useState<
     Record<string, Array<{ from: string; to: string; at: number }>>
@@ -410,9 +413,12 @@ export default function App() {
   const effectiveOrchestrationModels = useMemo(() => {
     const saved = studioState?.settings.orchestrationModels || DEFAULT_ORCHESTRATION_MODELS;
     const defaults = DEFAULT_ORCHESTRATION_MODELS;
-    const ranked = getRankedGoogleCodingModels(models);
+    const isPaidActive = geminiVault?.activeTier === 'paid';
+    const eligibleGoogle = getRankedGoogleCodingModels(models).filter(
+      (m) => isPaidActive || !m.freeTierZeroQuota
+    );
     const isOfflineSelected = selectedModelKey.startsWith('ollama/');
-    const hasGoogleModel = selectedModelKey.startsWith('google/') && ranked.length > 0;
+    const hasGoogleModel = selectedModelKey.startsWith('google/') && eligibleGoogle.length > 0;
     const hasCustomModel = (role: keyof typeof defaults) =>
       Boolean(saved[role] && saved[role] !== defaults[role]);
 
@@ -420,16 +426,16 @@ export default function App() {
       hasCustomModel(role) ? saved[role] : isOfflineSelected ? selectedModelKey : fallback;
 
     return {
-      planner: pickRole('planner', hasGoogleModel ? ranked[0].key : defaults.planner),
+      planner: pickRole('planner', hasGoogleModel ? eligibleGoogle[0].key : defaults.planner),
       builder:
         studioState?.settings.builderFollowsChatModel === false
           ? saved.builder || defaults.builder
           : selectedModelKey || saved.builder || defaults.builder,
-      reviewer: pickRole('reviewer', hasGoogleModel ? (ranked[1] || ranked[0]).key : defaults.reviewer),
-      visual: pickRole('visual', hasGoogleModel ? ranked[0].key : defaults.visual),
-      researcher: pickRole('researcher', hasGoogleModel ? (ranked[1] || ranked[0]).key : defaults.researcher)
+      reviewer: pickRole('reviewer', hasGoogleModel ? (eligibleGoogle[1] || eligibleGoogle[0]).key : defaults.reviewer),
+      visual: pickRole('visual', hasGoogleModel ? eligibleGoogle[0].key : defaults.visual),
+      researcher: pickRole('researcher', hasGoogleModel ? (eligibleGoogle[1] || eligibleGoogle[0]).key : defaults.researcher)
     };
-  }, [studioState?.settings.orchestrationModels, studioState?.settings.builderFollowsChatModel, models, selectedModelKey]);
+  }, [studioState?.settings.orchestrationModels, studioState?.settings.builderFollowsChatModel, models, selectedModelKey, geminiVault?.activeTier]);
   const effectiveOrchestrationModelsRef = useRef<any>(effectiveOrchestrationModels);
   effectiveOrchestrationModelsRef.current = effectiveOrchestrationModels;
 
@@ -566,10 +572,22 @@ export default function App() {
       if (vaultState) setGeminiVault(vaultState);
       if (modRes?.models) {
         setModels(modRes.models);
-        if (!userPickedModelRef.current) {
-          const geminiDefault = getRankedGoogleCodingModels(modRes.models)[0];
-          if (geminiDefault) {
-            setSelectedModelKey(geminiDefault.key);
+        const savedModel = window.localStorage.getItem('gravity-studio:selected-model');
+        const hasValidSaved = Boolean(
+          savedModel &&
+            (savedModel === 'gravity/auto' || modRes.models.some((m: ModelInfo) => m.key === savedModel))
+        );
+        if (!userPickedModelRef.current && !hasValidSaved) {
+          const isPaidActive = vaultState?.activeTier === 'paid';
+          const verifiedFreeCloud = modRes.models.find(
+            (m: ModelInfo) => m.key === 'opencode/deepseek-v4.1-flash-free'
+          );
+          const verifiedGoogle = getRankedGoogleCodingModels(modRes.models).find(
+            (m: ModelInfo) => isPaidActive || (!m.freeTierZeroQuota && m.capabilityTestOutcome === 'verified-coding')
+          );
+          const fallbackDefault = verifiedGoogle || verifiedFreeCloud || modRes.models.find((m: ModelInfo) => m.key !== 'gravity/auto');
+          if (fallbackDefault) {
+            setSelectedModelKey(fallbackDefault.key);
           }
         }
       }
@@ -698,10 +716,15 @@ export default function App() {
           const prior = localToolMessagesRef.current[sessionID] || [];
           const priorMessage = prior.find((message) => message.id === activity.id);
           const time = Number(activity.updatedAt || Date.now());
+          const rawModelKey = String(activity.model || liveModelBySessionRef.current[sessionID] || 'ollama/local');
+          const slashIdx = rawModelKey.indexOf('/');
+          const modelRef = slashIdx > 0
+            ? { providerID: rawModelKey.slice(0, slashIdx), id: rawModelKey.slice(slashIdx + 1) }
+            : { providerID: 'ollama', id: rawModelKey };
           const toolMessage: SessionMessage = {
             id: activity.id,
             type: 'assistant',
-            model: { providerID: 'ollama', id: 'local-tool-adapter' },
+            model: modelRef,
             content: [{
               type: 'tool',
               id: activity.id,
@@ -715,7 +738,7 @@ export default function App() {
               }
             }],
             time: {
-              created: priorMessage?.time?.created || time,
+              created: priorMessage?.time?.created || Number(activity.startedAt || time),
               ...(activity.status === 'running' ? {} : { completed: time })
             }
           };
@@ -725,10 +748,13 @@ export default function App() {
           if (sessionID === activeSessionIdRef.current) {
             setMessages((current) => {
               const next = [...current.filter((message) => message.id !== activity.id), toolMessage];
+              next.sort((a, b) => Number(a.time?.created || 0) - Number(b.time?.created || 0));
               lastMsgSigRef.current = msgSignature(next);
               return next;
             });
           }
+        } else if (evt.type === 'permission-policy-notice') {
+          notify(`Safety policy blocked ${evt.title || 'action'}: ${evt.reason || 'Restricted action'}`, 'error');
         } else if (evt.type === 'local-tool-approval-requested') {
           if (evt.sessionID === activeSessionIdRef.current && Array.isArray(evt.permissions)) {
             setPermissions((current) => [
@@ -914,10 +940,15 @@ export default function App() {
         const localMessages: SessionMessage[] = (activities || []).map((activity: any) => {
           const completed = Number(activity.updatedAt || Date.now());
           const status = String(activity.status || 'done');
+          const rawModelKey = String(activity.model || 'ollama/local');
+          const slashIdx = rawModelKey.indexOf('/');
+          const modelRef = slashIdx > 0
+            ? { providerID: rawModelKey.slice(0, slashIdx), id: rawModelKey.slice(slashIdx + 1) }
+            : { providerID: 'ollama', id: rawModelKey };
           return {
             id: String(activity.id),
             type: 'assistant',
-            model: { providerID: 'ollama', id: 'local-tool-adapter' },
+            model: modelRef,
             content: [{
               type: 'tool',
               id: String(activity.id),
@@ -937,7 +968,8 @@ export default function App() {
         for (const message of localToolMessagesRef.current[activeSessionId] || []) combinedLocal.set(message.id, message);
         const restoredLocal = Array.from(combinedLocal.values()).sort((a, b) => Number(a.time?.created || 0) - Number(b.time?.created || 0)).slice(-80);
         localToolMessagesRef.current[activeSessionId] = restoredLocal;
-        const merged = mergeWithOptimistic(activeSessionId, [...(msgs || []), ...restoredLocal]);
+        const merged = mergeWithOptimistic(activeSessionId, [...(msgs || []), ...restoredLocal])
+          .sort((a, b) => Number(a.time?.created || 0) - Number(b.time?.created || 0));
         lastMsgSigRef.current = msgSignature(merged);
         setMessages(merged);
       })
@@ -1184,6 +1216,58 @@ export default function App() {
               }
             })
           )
+        ];
+        lastMsgSigRef.current = msgSignature(sample);
+        setMessages(sample);
+        setBusySessions({});
+        setQueuedMessages([]);
+        return { ok: true };
+      },
+      verifyTurnGroupingAndPromptCleanliness: () => {
+        const sid = 'audit-turn-group-' + Date.now();
+        skipSessionLoadRef.current = sid;
+        setActiveSessionId(sid);
+        const now = Date.now();
+        const sample: SessionMessage[] = [
+          {
+            id: 'tg-u-1',
+            type: 'user',
+            text: '[Active Persona: Everyday Coder]\n[AUTONOMOUS EXECUTION MANDATE]\n\nUser Request:\nFix the discount bug in src/cart.js'
+          },
+          {
+            id: 'tg-a-1',
+            type: 'assistant',
+            model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' },
+            time: { created: now - 10000, completed: now - 8000 },
+            content: [
+              { type: 'reasoning', text: 'Checking cart.js first.' },
+              { type: 'tool', id: 't1', name: 'read', state: { status: 'completed', input: { filePath: 'src/cart.js' } } }
+            ]
+          },
+          {
+            id: 'tg-u-internal',
+            type: 'user',
+            text: '[Gravity Studio local tool result]\nResult: read finished',
+            metadata: { localToolContinuation: true, isInternalTurn: true }
+          },
+          {
+            id: 'tg-a-2',
+            type: 'assistant',
+            model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' },
+            time: { created: now - 7000, completed: now - 4000 },
+            content: [
+              { type: 'tool', id: 't2', name: 'edit', state: { status: 'completed', input: { filePath: 'src/cart.js', oldString: '+', newString: '-' } } }
+            ]
+          },
+          {
+            id: 'tg-a-3',
+            type: 'assistant',
+            model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' },
+            time: { created: now - 3000, completed: now },
+            content: [
+              { type: 'text', text: 'Fixed the discount subtraction bug in `src/cart.js` and verified tests pass.' }
+            ]
+          }
         ];
         lastMsgSigRef.current = msgSignature(sample);
         setMessages(sample);
@@ -1766,6 +1850,8 @@ export default function App() {
     setPlanApproval(null);
     setVerification(null);
 
+    let autoModelReason = '';
+    let autoRoleModels: Record<string, string> | null = null;
     if (requestModelKey === 'gravity/auto') {
       setFailoverBanner('Auto is checking which available model has passed the right capability test…');
       const decision = await window.gravityAPI.recommendModel({
@@ -1780,6 +1866,8 @@ export default function App() {
         return;
       }
       requestModelKey = decision.model;
+      autoModelReason = decision.reason || '';
+      autoRoleModels = decision.roleModels || null;
       setFailoverBanner(decision.reason);
     }
 
@@ -1857,7 +1945,12 @@ export default function App() {
           : activeAgent;
 
       const resolvedOrchestrationModels = shouldAutoSelectModel
-        ? Object.fromEntries(Object.keys(effectiveOrchestrationModelsRef.current || {}).map((role) => [role, requestModelKey]))
+        ? {
+            ...Object.fromEntries(Object.keys(effectiveOrchestrationModelsRef.current || {}).map((role) => [role, requestModelKey])),
+            ...(autoRoleModels
+              ? Object.fromEntries(Object.entries(autoRoleModels).filter(([, k]) => Boolean(k)))
+              : {})
+          }
         : Object.fromEntries(
             Object.entries(effectiveOrchestrationModelsRef.current || {}).map(([role, key]) => [
               role,
@@ -1880,7 +1973,10 @@ export default function App() {
         explicitSkillSlugs: attachedSkillIds,
         files,
         screenshotPreview: previewShot,
-        orchestrationModels: resolvedOrchestrationModels
+        orchestrationModels: resolvedOrchestrationModels,
+        autoModelReason,
+        networkPreference: studioState?.settings.autoModelNetworkPreference || 'either',
+        allowPaidModels: geminiVault?.activeTier === 'paid'
       });
 
       if (res?.messages && activeSessionIdRef.current === sessionId) {
@@ -2181,8 +2277,17 @@ export default function App() {
       case '/skills':
         setActiveNav('skills');
         break;
-      default:
+      default: {
+        const cleanSlug = cmd.replace(/^\//, '').toLowerCase();
+        const skillMatch = skills.find((s) => s.slug.toLowerCase() === cleanSlug);
+        if (skillMatch) {
+          setAttachedSkillIds((prev) =>
+            prev.includes(skillMatch.slug) ? prev : [...prev, skillMatch.slug]
+          );
+          notify(`Attached skill: ${skillMatch.name}`, 'success');
+        }
         break;
+      }
     }
   };
 

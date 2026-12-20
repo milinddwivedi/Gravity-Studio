@@ -1039,9 +1039,9 @@ class StudioStore {
   }
 
   readProjectDoc(projectDir, filename) {
-    const allowed = new Set(['AGENTS.md', 'PROJECT_MEMORY.md']);
+    const allowed = new Set(['AGENTS.md', 'GEMINI.md', 'PROJECT_MEMORY.md']);
     if (!projectDir || !allowed.has(filename)) {
-      throw new Error('Only AGENTS.md and PROJECT_MEMORY.md can be accessed here.');
+      throw new Error('Only AGENTS.md, GEMINI.md, and PROJECT_MEMORY.md can be accessed here.');
     }
     const target = path.join(projectDir, filename);
     if (!fs.existsSync(target)) return '';
@@ -1049,9 +1049,9 @@ class StudioStore {
   }
 
   writeProjectDoc(projectDir, filename, content) {
-    const allowed = new Set(['AGENTS.md', 'PROJECT_MEMORY.md']);
+    const allowed = new Set(['AGENTS.md', 'GEMINI.md', 'PROJECT_MEMORY.md']);
     if (!projectDir || !allowed.has(filename)) {
-      throw new Error('Only AGENTS.md and PROJECT_MEMORY.md can be updated here.');
+      throw new Error('Only AGENTS.md, GEMINI.md, and PROJECT_MEMORY.md can be updated here.');
     }
     const target = path.join(projectDir, filename);
     fs.writeFileSync(target, String(content || ''), 'utf8');

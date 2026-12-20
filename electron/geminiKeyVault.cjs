@@ -147,6 +147,15 @@ class GeminiKeyVault {
     return { entry: this._toPublicEntry(active), rawKey };
   }
 
+  getRawKeyByTier(tier) {
+    const targetTier = tier === 'paid' ? 'paid' : 'free';
+    const match = this.data.keys.find((k) => (k.tier === 'paid' ? 'paid' : 'free') === targetTier);
+    if (!match) return { entry: null, rawKey: null };
+    const rawKey = decryptSecret(match.secret);
+    if (!rawKey) return { entry: this._toPublicEntry(match), rawKey: null };
+    return { entry: this._toPublicEntry(match), rawKey };
+  }
+
   bootstrapFromEnv(env = process.env) {
     const envRaw = String(env.GOOGLE_GENERATIVE_AI_API_KEY || env.GEMINI_API_KEY || '').trim();
     if (this.data.keys.length === 0 && envRaw.length >= 10) {

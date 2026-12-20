@@ -1832,6 +1832,153 @@ async function main() {
     })
   );
 
+  tests.push(
+    await runCase('T-20', 'Antigravity Lifecycle: Intent Classifier, Permission Policy, Hooks & Context Engine', async () => {
+      const { classifyIntent, extractCleanUserPrompt } = require('../electron/intentClassifier.cjs');
+      const { evaluatePermission } = require('../electron/permissionPolicy.cjs');
+      const { runPreActionHooks, runPostActionHooks } = require('../electron/hooksEngine.cjs');
+      const { gatherRelevantContext, loadWorkspaceRules } = require('../electron/contextEngine.cjs');
+      const { getModelCapabilityTier, recommendModel } = require('../electron/modelCapabilityProfiles.cjs');
+
+      // 1. All 7 intents + hypothetical/read-only safety
+      const checks = [
+        ['Explain this screen.', 'explain', true],
+        ['Explain how to fix the login bug', 'explain', true],
+        ['What would happen if we delete the old database?', 'explain', true],
+        ['Find why login is failing.', 'investigate', true],
+        ['Review my code for bugs.', 'review', true],
+        ['Review my code and fix any issues.', 'execute_complex', false],
+        ['Fix the login issue.', 'execute_quick', false],
+        ['Improve this dashboard across multiple files.', 'execute_complex', false],
+        ['Build a new application.', 'execute_complex', false],
+        ['Delete the old database.', 'confirm_destructive', true],
+        ['Deploy this application to production.', 'confirm_destructive', true],
+        ['Swap the rocket icon for a sparkle.', 'execute_quick', false],
+        ['Propose an architecture plan before editing.', 'plan', true]
+      ];
+      for (const [prompt, expectedIntent, expectedReadOnly] of checks) {
+        const res = classifyIntent(prompt);
+        if (res.intent !== expectedIntent || res.readOnly !== expectedReadOnly) {
+          throw new Error(`Intent mismatch for "${prompt}": got ${res.intent} (readOnly=${res.readOnly}), expected ${expectedIntent} (readOnly=${expectedReadOnly})`);
+        }
+      }
+      const clean = extractCleanUserPrompt('[Active Persona: Everyday Coder]\n[AUTONOMOUS EXECUTION MANDATE]\n\nUser Request:\nFix cart.js');
+      if (clean !== 'Fix cart.js') throw new Error(`extractCleanUserPrompt leaked wrapper: ${JSON.stringify(clean)}`);
+
+      // 2. Permission policy Deny > Ask > Allow precedence (even in Turbo!)
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gravity-t20-'));
+      try {
+        if (evaluatePermission({ permission: { type: 'read', pattern: 'src/index.ts' }, preset: 'review', projectDir: tmpDir }).decision !== 'allow') {
+          throw new Error('Review preset must allow harmless read');
+        }
+        if (evaluatePermission({ permission: { type: 'edit', pattern: 'src/index.ts' }, preset: 'review', projectDir: tmpDir }).decision !== 'ask') {
+          throw new Error('Review preset must ask for edit');
+        }
+        if (evaluatePermission({ permission: { type: 'edit', pattern: 'src/index.ts' }, preset: 'turbo', projectDir: tmpDir }).decision !== 'allow') {
+          throw new Error('Turbo preset should allow safe workspace edit');
+        }
+        if (evaluatePermission({ permission: { type: 'bash', pattern: 'rm -rf src' }, preset: 'turbo', projectDir: tmpDir }).decision !== 'ask') {
+          throw new Error('Turbo preset MUST still ask for destructive rm -rf');
+        }
+        if (evaluatePermission({ permission: { type: 'bash', pattern: 'vercel --prod' }, preset: 'turbo', projectDir: tmpDir }).decision !== 'ask') {
+          throw new Error('Turbo preset MUST still ask for deploy');
+        }
+        if (evaluatePermission({ permission: { type: 'read', pattern: '.env' }, preset: 'turbo', projectDir: tmpDir }).decision !== 'deny') {
+          throw new Error('Sensitive .env must ALWAYS be denied');
+        }
+        if (evaluatePermission({ permission: { type: 'edit', pattern: '../outside.txt' }, preset: 'turbo', projectDir: tmpDir }).decision !== 'deny') {
+          throw new Error('Path traversal outside workspace must ALWAYS be denied');
+        }
+        fs.mkdirSync(path.join(tmpDir, '.agents', 'rules'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, '.agents', 'permissions.json'), JSON.stringify({ allow: ['*'], deny: ['src/secret.ts'] }), 'utf8');
+        if (evaluatePermission({ permission: { type: 'edit', pattern: 'src/secret.ts' }, preset: 'turbo', projectDir: tmpDir }).decision !== 'deny') {
+          throw new Error('Workspace deny rule must beat allow rule');
+        }
+        if (evaluatePermission({ permission: { type: 'read', pattern: '.env' }, preset: 'turbo', projectDir: tmpDir }).decision !== 'deny') {
+          throw new Error('Workspace allow * must NEVER override built-in .env deny');
+        }
+
+        // 3. Hooks engine pre-action & post-action checks
+        const preBlock = await runPreActionHooks({ action: 'read', target: '.env', projectDir: tmpDir, preset: 'turbo' });
+        if (preBlock.ok || preBlock.decision !== 'deny') throw new Error('Pre-action hook failed to block .env');
+        const postWarn = await runPostActionHooks({ action: 'bash', ok: true, output: 'TypeError: cannot read properties of undefined', projectDir: tmpDir });
+        if (postWarn.ok || postWarn.warnings.length === 0) throw new Error('Post-action hook missed silent TypeError');
+
+        // 4. Context engine rules discovery & @mention excerpting
+        fs.writeFileSync(path.join(tmpDir, 'AGENTS.md'), '# Project Test Rule\nAlways verify.', 'utf8');
+        fs.writeFileSync(path.join(tmpDir, 'GEMINI.md'), '# Gemini Test Rule\nKeep edits minimal.', 'utf8');
+        fs.writeFileSync(path.join(tmpDir, '.agents', 'rules', 'frontend.md'), '---\ndescription: styling rules\nglobs: "*.css"\n---\nUse M3 tokens.', 'utf8');
+        fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, 'src', 'cart.js'), 'export const tax = 0.1;', 'utf8');
+        const rulesRes = loadWorkspaceRules(tmpDir, { mentionedFiles: ['src/styles.css'], userPrompt: 'update styling' });
+        const loadedPaths = rulesRes.loadedRules.map((r) => r.path);
+        if (!loadedPaths.includes('AGENTS.md') || !loadedPaths.includes('GEMINI.md') || !loadedPaths.includes('.agents/rules/frontend.md')) {
+          throw new Error(`Missing discovered rules: ${JSON.stringify(loadedPaths)}`);
+        }
+        const ctx = gatherRelevantContext({ projectDir: tmpDir, userPrompt: 'Check @src/cart.js', modelKey: 'opencode/deepseek-v4.1-flash-free' });
+        if (!ctx.contextText.includes('export const tax = 0.1')) {
+          throw new Error('Context engine did not include @mentioned file excerpt');
+        }
+
+        // 5. Upgraded modelCapabilityProfiles: Free vs Paid tier + Offline boundary
+        const sampleModels = [
+          { key: 'google/gemini-4-neon', name: 'Neon', providerID: 'google', isOffline: false, freeTierZeroQuota: true, category: 'coding' },
+          { key: 'opencode/deepseek-v4.1-flash-free', name: 'DeepSeek', providerID: 'opencode', isOffline: false, category: 'coding' },
+          { key: 'ollama/qwen3-coder:30b', name: 'Qwen3 Coder 30B', providerID: 'ollama', isOffline: true, runtimeReady: true, category: 'coding' }
+        ];
+        const sampleProfiles = {
+          'google/gemini-4-neon': { status: 'tested', freeTierZeroQuota: true, capabilities: { conversation: { passed: false }, projectTask: { passed: false } }, paidTier: { status: 'tested', capabilities: { conversation: { passed: true }, projectTask: { passed: true }, multiFile: { passed: true } }, scores: { coding: 100, multiFile: 100 } } },
+          'opencode/deepseek-v4.1-flash-free': { status: 'tested', capabilities: { conversation: { passed: true }, projectTask: { passed: true } }, scores: { coding: 100 }, metrics: { taskDurationMs: 11000 } },
+          'ollama/qwen3-coder:30b': { status: 'tested', capabilities: { conversation: { passed: true }, projectTask: { passed: true } }, scores: { coding: 100 }, metrics: { taskDurationMs: 240000 } }
+        };
+        if (getModelCapabilityTier(sampleProfiles['google/gemini-4-neon'], 'coding', { activeGeminiTier: 'free', isGoogle: true }) !== 'unsupported') {
+          throw new Error('Neon on Free tier should report unsupported');
+        }
+        if (getModelCapabilityTier(sampleProfiles['google/gemini-4-neon'], 'coding', { activeGeminiTier: 'paid', isGoogle: true }) !== 'verified') {
+          throw new Error('Neon on Paid tier with paidTier.projectTask.passed should report verified');
+        }
+        const freePick = recommendModel({ models: sampleModels, profiles: sampleProfiles, prompt: 'Fix a bug', preference: 'online', activeGeminiTier: 'free' });
+        if (!freePick.ok || freePick.model !== 'opencode/deepseek-v4.1-flash-free') {
+          throw new Error(`Free routing picked wrong model: ${JSON.stringify(freePick)}`);
+        }
+        const offPick = recommendModel({ models: sampleModels, profiles: sampleProfiles, prompt: 'Fix a bug', preference: 'offline', activeGeminiTier: 'paid' });
+        if (!offPick.ok || offPick.model !== 'ollama/qwen3-coder:30b') {
+          throw new Error(`Offline routing leaked to cloud: ${JSON.stringify(offPick)}`);
+        }
+        const paidMultiPick = recommendModel({ models: sampleModels, profiles: sampleProfiles, prompt: 'Refactor across the project multi-file feature', preference: 'online', activeGeminiTier: 'paid' });
+        if (!paidMultiPick.ok || paidMultiPick.model !== 'google/gemini-4-neon') {
+          throw new Error(`Paid multi-file routing should pick Paid-verified Neon: ${JSON.stringify(paidMultiPick)}`);
+        }
+
+        // 6. Orchestrator destructive confirmation gate refuses edits when rejected
+        const events = [];
+        let bridgeCalled = false;
+        const mockOrch = new GravityOrchestrator({
+          bridge: { sendPromptAndWait: async () => { bridgeCalled = true; return { ok: true, messages: [] }; }, interruptSession: async () => {} },
+          store: {
+            getState: () => ({ customAgents: [] }),
+            loadSideAgents: () => [], saveSideAgents: () => {},
+            loadOrchestrationRuns: () => [], saveOrchestrationRuns: () => {}, upsertOrchestrationRun: () => {},
+            listSkills: () => [], matchAutoSkills: () => [], recordTelemetry: () => {}
+          },
+          onEvent: (evt) => {
+            events.push(evt);
+            if (evt.type === 'plan-approval-needed' && evt.approval?.kind === 'confirmation') {
+              mockOrch.resolvePlanApproval(evt.approval.runId, { approved: false, cancelled: true });
+            }
+          }
+        });
+        const destrRes = await mockOrch.runTask({ sessionID: 's-destr', projectDir: tmpDir, userPrompt: 'Delete the old database and drop all tables', mode: 'fast', permissionPreset: 'turbo' });
+        if (!destrRes.cancelled || !destrRes.requiresConfirmation || bridgeCalled) {
+          throw new Error(`Destructive gate did not block before tool execution: ${JSON.stringify({ destrRes, bridgeCalled })}`);
+        }
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+      return 'intent(13/13), permission(Deny>Ask>Allow + Turbo guards), hooks(pre/post), context(rules+@mention), routing(Free/Paid/Offline), destructive-gate passed';
+    })
+  );
+
   const passedCount = tests.filter((t) => t.status === 'pass').length;
   const failedCount = tests.filter((t) => t.status === 'fail').length;
   const skippedCount = tests.filter((t) => t.status === 'skipped').length;

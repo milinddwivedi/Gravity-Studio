@@ -66,6 +66,12 @@ import type {
   SkillItem,
   VerificationResult
 } from '../types';
+import {
+  detectBrokenAgentReply,
+  extractCleanUserDisplay,
+  groupConversationTurns,
+  type RenderMessage
+} from '../utils/chatTurns';
 
 export interface SlashCommandItem {
   cmd: string;
@@ -180,77 +186,7 @@ interface ChatCanvasProps {
   onDismissPaidStandbyOffer?: () => void;
 }
 
-function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: string; toolName?: string } {
-  const raw = String(text || '');
-  let trimmed = raw.trim();
-  if (!trimmed) return { isBroken: false };
-  const fenced = trimmed.match(/^```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```$/);
-  if (fenced) trimmed = fenced[1].trim();
-  if (/<(?:function=[\w.-]+|tool_call)\b[\s\S]*?<\/(?:function|tool_call)>/i.test(raw)) {
-    return { isBroken: true, reason: 'tool_json', toolName: 'tool_call' };
-  }
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const keys = Object.keys(parsed);
-        const hasName = (typeof parsed.name === 'string' && parsed.name.trim().length > 0) ||
-          (typeof parsed.tool === 'string' && parsed.tool.trim().length > 0);
-        const hasArgs =
-          (parsed.arguments !== undefined && (typeof parsed.arguments === 'object' || typeof parsed.arguments === 'string')) ||
-          (parsed.parameters !== undefined && (typeof parsed.parameters === 'object' || typeof parsed.parameters === 'string')) ||
-          (parsed.args !== undefined && (typeof parsed.args === 'object' || typeof parsed.args === 'string'));
-        const allowed = keys.every((k) => ['name', 'tool', 'arguments', 'parameters', 'args', 'id', 'type'].includes(k));
-        if (hasName && hasArgs && allowed) {
-          return { isBroken: true, reason: 'tool_json', toolName: parsed.name || parsed.tool };
-        }
-      }
-    } catch {
-      // JSON.parse failure is expected here — invalid JSON is not a broken-agent reply
-    }
-  }
 
-  const codeBlockRe = /```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```/g;
-  let match: RegExpExecArray | null;
-  while ((match = codeBlockRe.exec(raw)) !== null) {
-    try {
-      const parsed = JSON.parse(match[1].trim());
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        !Array.isArray(parsed) &&
-        (typeof parsed.name === 'string' || typeof parsed.tool === 'string') &&
-        /^(read|read_file|edit|edit_file|write|grep|search|search_files|glob|ls|list|list_files|patch|bash|shell|run|webfetch)$/i.test(String(parsed.name || parsed.tool).trim()) &&
-        (parsed.arguments !== undefined || parsed.parameters !== undefined || parsed.args !== undefined)
-      ) {
-        return { isBroken: true, reason: 'embedded_tool_json', toolName: parsed.name || parsed.tool };
-      }
-    } catch {}
-  }
-
-  if (
-    /\bas an ai(?:\s+language)?\s+model\b[\s\S]{0,180}\b(?:don't|do not|cannot|can't|unable to)\s+(?:have\s+)?(?:direct\s+)?access\s+to\s+(?:your\s+)?(?:codebase|files|repository|local|filesystem|computer|project)\b/i.test(
-      raw
-    )
-  ) {
-    return { isBroken: true, reason: 'false_refusal' };
-  }
-
-  const apologetic = /^(?:i'm sorry|sorry|unfortunately)\b/i.test(raw.trim());
-  const refusal = /\b(?:cannot|can't|unable to|couldn't)\b/i.test(raw);
-  const providerLimit = /\b(?:rate limit|quota|resource[_\s-]?exhausted|too many requests|429)\b/i.test(raw);
-  const upgradeOrWait = /\b(?:please upgrade|upgrade your (?:tier|plan)|try again later|wait for (?:the )?(?:limit|quota))\b/i.test(raw);
-  if (providerLimit && ((apologetic && refusal) || upgradeOrWait)) {
-    return { isBroken: true, reason: 'provider_limit_refusal' };
-  }
-
-  return { isBroken: false };
-}
-
-type RenderMessage = SessionMessage & {
-  _collapsedRetries?: number;
-  _groupedErrors?: SessionMessage[];
-};
 
 function formatTokenCount(n: number): string {
   if (!n || n <= 0) return '0';
@@ -390,52 +326,7 @@ function formatConciseErrorLine(m: SessionMessage): string {
 }
 
 function collapseVisibleMessages(raw: SessionMessage[]): RenderMessage[] {
-  const result: RenderMessage[] = [];
-  for (const m of raw) {
-    if (m.type !== 'user' && m.type !== 'assistant') continue;
-
-    if (m.type === 'user') {
-      if (m.metadata?.isFailoverRetry) continue;
-      const norm = (m.metadata?.displayPrompt || m.text || '').trim();
-      const prev = result[result.length - 1];
-      if (prev && prev.type === 'user') {
-        const prevNorm = (prev.metadata?.displayPrompt || prev.text || '').trim();
-        // Collapse consecutive identical user messages (deduplication)
-        if (norm && norm === prevNorm) {
-          prev._collapsedRetries = (prev._collapsedRetries || 1) + 1;
-          continue;
-        }
-        // Also collapse if both are empty/whitespace (prevent blank bubbles)
-        if (!norm && !prevNorm) {
-          prev._collapsedRetries = (prev._collapsedRetries || 1) + 1;
-          continue;
-        }
-      }
-      result.push({ ...m });
-      continue;
-    }
-
-    const parts = Array.isArray(m.content) ? m.content : [];
-    const hasReason = parts.some((p) => p.type === 'reasoning' && p.text && p.text.trim());
-    const hasTool = parts.some((p) => p.type === 'tool');
-    const hasText = parts.some((p) => p.type === 'text' && p.text && p.text.trim());
-    if (!hasReason && !hasTool && !hasText && !m.error && !m.metadata?.error) {
-      continue;
-    }
-
-    if (isErrorOnlyAssistant(m)) {
-      const prev = result[result.length - 1];
-      if (prev && prev.type === 'assistant' && prev._groupedErrors) {
-        prev._groupedErrors.push(m);
-      } else {
-        result.push({ ...m, _groupedErrors: [m] });
-      }
-      continue;
-    }
-
-    result.push({ ...m });
-  }
-  return result;
+  return groupConversationTurns(raw);
 }
 
 function getFileBadgeMeta(nameOrPath: string): { label: string; color: string } {
@@ -1316,10 +1207,16 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   };
 
   const slashFilter = draftText.startsWith('/') ? draftText.toLowerCase() : '/';
-  const matchingCommands = SLASH_COMMANDS.filter(
+  const skillSlashItems: SlashCommandItem[] = skills.slice(0, 20).map((sk) => ({
+    cmd: `/${sk.slug}`,
+    label: `${sk.name} (Skill)`,
+    desc: sk.description || 'Attach this skill to your next message'
+  }));
+  const allSlashItems = [...SLASH_COMMANDS, ...skillSlashItems];
+  const matchingCommands = allSlashItems.filter(
     (c) =>
       slashFilter === '/' ||
-      c.cmd.includes(slashFilter) ||
+      c.cmd.toLowerCase().includes(slashFilter) ||
       c.label.toLowerCase().includes(slashFilter.slice(1))
   );
   const matchingFiles = workspaceFiles
@@ -1358,7 +1255,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const shortLiveModelName = (
     effectiveModelInfo?.name ||
     effectiveModelKey.split('/').pop() ||
-    'Gemini 4 Neon'
+    'Select model'
   )
     .replace(/\s*\(AI Studio\)\s*/i, '')
     .replace(/^Offline\s+(?:Coding|Thinking\s*&\s*Tools)\s*-\s*/i, '');
@@ -2370,7 +2267,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         ) : (
           visibleMessages.map((msg, msgIdx) => {
             if (msg.type === 'user') {
-              const display = msg.metadata?.displayPrompt || msg.text || '';
+              const display = extractCleanUserDisplay(msg);
               const isSearchHit = chatSearchMatchIds.includes(msg.id);
               const isActiveSearchHit =
                 chatSearchMatchIds.length > 0 &&
@@ -2641,6 +2538,14 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             const activity = summarizeTurnActivity(msg, project?.path);
             const isTurnOpen = Boolean(expandedTurns[msg.id]);
             const isThinkingOpen = Boolean(expandedReason[msg.id]);
+            const turnModels = Array.isArray(msg._modelsUsed) && msg._modelsUsed.length > 0
+              ? msg._modelsUsed
+              : msg.model?.id && msg.model.id !== 'local-tool-adapter'
+                ? [msg.model.providerID ? `${msg.model.providerID}/${msg.model.id}` : msg.model.id]
+                : [];
+            const turnModelLabel = turnModels.length > 0
+              ? turnModels.map((mk) => mk.split('/').pop() || mk).join(' → ')
+              : '';
             const isAssistHit = chatSearchMatchIds.includes(msg.id);
             const isAssistActiveHit =
               chatSearchMatchIds.length > 0 &&
@@ -2680,6 +2585,24 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       {activity.timelineItems.length > 0 && !isTurnOpen && (
                         <span style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.72 }}>
                           {activity.summaryLabel}
+                        </span>
+                      )}
+
+                      {turnModelLabel && (
+                        <span
+                          data-testid="turn-model-badge"
+                          title={turnModels.join(' → ')}
+                          style={{
+                            fontSize: 10.5,
+                            fontFamily: 'var(--md-font-mono)',
+                            padding: '1px 7px',
+                            borderRadius: 9999,
+                            background: 'var(--md-sys-color-surface-container)',
+                            color: 'var(--md-sys-color-on-surface-variant)',
+                            border: '1px solid var(--md-sys-color-outline-variant)'
+                          }}
+                        >
+                          {turnModelLabel}
                         </span>
                       )}
                     </div>
@@ -2936,7 +2859,27 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   }
                   if (combinedText) {
                     return (
-                      <div className="md-prose">
+                      <div>
+                        {!activity.hasActivity && turnModelLabel && (
+                          <div style={{ marginBottom: 4 }}>
+                            <span
+                              data-testid="turn-model-badge"
+                              title={turnModels.join(' → ')}
+                              style={{
+                                fontSize: 10.5,
+                                fontFamily: 'var(--md-font-mono)',
+                                padding: '1px 7px',
+                                borderRadius: 9999,
+                                background: 'var(--md-sys-color-surface-container)',
+                                color: 'var(--md-sys-color-on-surface-variant)',
+                                border: '1px solid var(--md-sys-color-outline-variant)'
+                              }}
+                            >
+                              {turnModelLabel}
+                            </span>
+                          </div>
+                        )}
+                        <div className="md-prose">
                         <ReactMarkdown
                           remarkPlugins={[remarkGfm]}
                           components={{
@@ -3018,14 +2961,25 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         >
                           {combinedText}
                         </ReactMarkdown>
+                        </div>
                       </div>
                     );
                   }
-                  return (
-                    <div style={{ fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                      {msg.error ? `Error: ${JSON.stringify(msg.error)}` : 'Working on your request...'}
-                    </div>
-                  );
+                  if (msg.error) {
+                    return (
+                      <div style={{ fontSize: 13, color: 'var(--md-sys-color-error)' }}>
+                        Error: {JSON.stringify(msg.error)}
+                      </div>
+                    );
+                  }
+                  if (!msg.time?.completed && isBusy) {
+                    return (
+                      <div style={{ fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                        Working on your request...
+                      </div>
+                    );
+                  }
+                  return null;
                 })()}
 
                 {/* Subtle Fixed-Height Footer Bar (0px shift) */}
@@ -3145,6 +3099,22 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   <span />
                   <span />
                 </span>
+                {orchestration?.intent && (
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 600,
+                      textTransform: 'uppercase',
+                      letterSpacing: 0.3,
+                      padding: '1px 6px',
+                      borderRadius: 9999,
+                      background: 'var(--md-sys-color-primary-container)',
+                      color: 'var(--md-sys-color-on-primary-container)'
+                    }}
+                  >
+                    {orchestration.intent.replace('_', ' ')}
+                  </span>
+                )}
                 <span style={{ color: 'var(--md-sys-color-on-surface)', fontWeight: 500 }}>
                   {orchestration?.focusText || 'Working'}
                 </span>
@@ -3260,6 +3230,20 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   <summary style={{ cursor: 'pointer', fontSize: 11.5, display: 'flex', gap: 6, alignItems: 'center' }}>
                     {agent.status === 'running' ? <Loader2 size={12} className="pulse-dot" /> : agent.status === 'error' ? <ShieldAlert size={12} /> : agent.status === 'cancelled' || agent.status === 'interrupted' ? <Square size={11} /> : <CheckCircle2 size={12} />}
                     <strong>{agent.agentName}</strong>
+                    {agent.model && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontFamily: 'var(--md-font-mono)',
+                          padding: '0 6px',
+                          borderRadius: 9999,
+                          background: 'var(--md-sys-color-surface-container)',
+                          color: 'var(--md-sys-color-on-surface-variant)'
+                        }}
+                      >
+                        {agent.model.split('/').pop()}
+                      </span>
+                    )}
                     <span style={{ color: 'var(--md-sys-color-on-surface-variant)' }}>
                       {agent.status === 'interrupted' ? `Interrupted when app closed · last activity: ${latest?.title || 'Unknown activity'}` : agent.status === 'running' ? latest?.title || 'Working on your request' : agent.status === 'done' ? 'Finished' : agent.status === 'cancelled' ? 'Stopped' : 'Needs attention'}
                     </span>
@@ -3347,6 +3331,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 {changedFileCount > 0
                   ? ` ${changedFileCount} project file${changedFileCount === 1 ? '' : 's'} changed.`
                   : ''}
+                {orchestration.modelsUsed?.length
+                  ? ` Models: ${orchestration.modelsUsed.map((m) => m.split('/').pop()).join(', ')}.`
+                  : ''}
               </div>
             )}
 
@@ -3363,7 +3350,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               {!runHasIssues && changedFileCount > 0 && (
                 <button
                   className="m3-chip"
-                  data-testid="chat-model-picker-btn"
+                  data-testid="help-test-btn"
                   style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
                   onClick={() => {
                     onChangeDraft('Help me test the change you just made. Tell me what to click and what I should look for.');
@@ -3414,6 +3401,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             {runSummaryDetailsOpen && (runHasIssues || totalChecks > 0 || Boolean(orchestration.reviewVerdict)) && (
               <div className="ag-collapse-panel" style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11.5 }}>
                 <div>{orchestration.focusText}</div>
+                {orchestration.autoModelReason && <div>Routing: {orchestration.autoModelReason}</div>}
+                {orchestration.agentsUsed?.length ? <div>Agents: {orchestration.agentsUsed.join(', ')}</div> : null}
+                {orchestration.rulesLoaded?.length ? <div>Rules loaded: {orchestration.rulesLoaded.join(', ')}</div> : null}
                 {orchestration.reviewSummary && <div>Review result: {orchestration.reviewSummary}</div>}
                 {(runVerification?.checks || orchestration.verificationSummary?.checks || []).map((check, index) => (
                   <div key={`${check.name}-${index}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
@@ -3460,18 +3450,21 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </button>
         )}
 
-        {/* Interactive Plan Approval Gate */}
+        {/* Interactive Plan / Confirmation Approval Gate */}
         {planApproval && (
           <div
+            data-testid={planApproval.kind === 'confirmation' ? 'destructive-confirmation-card' : 'plan-approval-card'}
             className="m3-card"
             style={{
               padding: 16,
-              border: '2px solid var(--md-sys-color-primary)',
-              background: 'var(--md-sys-color-surface-container-low)'
+              border: `2px solid ${planApproval.kind === 'confirmation' ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-primary)'}`,
+              background: planApproval.kind === 'confirmation' ? 'var(--md-sys-color-error-container)' : 'var(--md-sys-color-surface-container-low)'
             }}
           >
             <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <ShieldCheck size={17} color="var(--md-sys-color-primary)" />
+              {planApproval.kind === 'confirmation'
+                ? <ShieldAlert size={17} color="var(--md-sys-color-error)" />
+                : <ShieldCheck size={17} color="var(--md-sys-color-primary)" />}
               {planApproval.title}
             </div>
             <div
@@ -3508,13 +3501,18 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               />
               <button
                 className="m3-btn m3-btn-filled"
-                style={{ height: 34 }}
+                style={{
+                  height: 34,
+                  ...(planApproval.kind === 'confirmation'
+                    ? { background: 'var(--md-sys-color-error)', color: 'var(--md-sys-color-on-error)' }
+                    : {})
+                }}
                 onClick={() => {
                   onRespondPlanApproval(true, planFeedback);
                   setPlanFeedback('');
                 }}
               >
-                Approve &amp; Build
+                {planApproval.kind === 'confirmation' ? 'Confirm & Proceed' : 'Approve & Build'}
               </button>
               <button
                 className="m3-btn m3-btn-outlined"
@@ -4146,7 +4144,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 >
                   <Sparkles size={12} color="var(--md-sys-color-primary)" />
                   <span style={{ minWidth: 0, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {selectedModel?.name || 'Gemini 4 Neon'}
+                    {selectedModel?.name || 'Auto (Smart)'}
                     {isBusy && liveModelKey && selectedModel?.key && liveModelKey !== selectedModel.key
                       ? ` → ${shortLiveModelName}`
                       : ''}

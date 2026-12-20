@@ -44,6 +44,7 @@ async function applyActiveGeminiKey(entry, rawKey, { restartBridge = true } = {}
 }
 
 const isAuditMode = process.argv.includes('--audit-screenshots');
+const isPaidModelAuditMode = process.argv.includes('--run-paid-model-audit');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 
 function emitToRenderer(payload) {
@@ -53,16 +54,17 @@ function emitToRenderer(payload) {
   if (
     payload.type === 'session-messages-updated' &&
     orchestrator &&
-    (orchestrator.activePermissionPolicy === 'turbo' ||
-      orchestrator.activePermissionPolicy === 'auto') &&
     Array.isArray(payload.permissions) &&
     payload.permissions.length > 0
   ) {
+    const policyPreset = orchestrator.getPermissionPolicyForSession
+      ? orchestrator.getPermissionPolicyForSession(payload.sessionID)
+      : orchestrator.activePermissionPolicy || 'auto';
     orchestrator
       .enforcePermissionPreset(
         payload.sessionID,
         payload.permissions,
-        orchestrator.activePermissionPolicy
+        policyPreset
       )
       .catch(() => {});
   }
@@ -1026,6 +1028,45 @@ async function runVisualAudit(win) {
         pickerPaid.hasKeyTierBanner && pickerPaid.noDuplicateBanner
       )
     };
+    // 21. Turn Grouping, Zero System-Prompt Leakage & Universal Model Badge
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue'); window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness && window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness();`);
+    await settle(300);
+    const inspectTurnGrouping = () => win.webContents.executeJavaScript(`(() => {
+      const userBubbles = document.querySelectorAll('[data-testid="chat-user-message"]');
+      const toggles = document.querySelectorAll('[data-testid="turn-activity-toggle"]');
+      const modelBadges = document.querySelectorAll('[data-testid="turn-model-badge"]');
+      const bodyText = document.querySelector('main.center-stage')?.innerText || '';
+      const hasLeakedPrompt = /\\[Active Persona:|\\[AUTONOMOUS EXECUTION MANDATE|\\[Gravity Studio local tool result\\]|\\[QUESTION & INVESTIGATION MODE\\]/i.test(bodyText);
+      const hasStuckWorking = /working on your request\\.\\.\\./i.test(bodyText);
+      return {
+        userBubbleCount: userBubbles.length,
+        turnToggleCount: toggles.length,
+        modelBadgeCount: modelBadges.length,
+        hasLeakedPrompt,
+        hasStuckWorking,
+        firstUserText: userBubbles[0]?.innerText || ''
+      };
+    })()`);
+    const groupingLight = await inspectTurnGrouping();
+    await snap('23-turn-grouping-light.png');
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald');`);
+    await settle(250);
+    const groupingDark = await inspectTurnGrouping();
+    await snap('24-turn-grouping-dark.png');
+    uiE2eResults.turnGroupingAndPromptCleanliness = {
+      light: groupingLight,
+      dark: groupingDark,
+      pass: Boolean(
+        [groupingLight, groupingDark].every((c) =>
+          c.userBubbleCount === 1 &&
+          c.turnToggleCount === 1 &&
+          c.modelBadgeCount >= 1 &&
+          !c.hasLeakedPrompt &&
+          !c.hasStuckWorking &&
+          c.firstUserText.includes('Fix the discount bug')
+        )
+      )
+    };
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;
@@ -1044,7 +1085,7 @@ function registerIpc() {
     return bridge.getStatus();
   });
 
-  ipcMain.handle('engine:models', async (_e, directory) => {
+  async function listEnrichedModels(directory) {
     const result = await bridge.listModels(directory);
     const vaultState = geminiVault?.getPublicState?.();
     const keys = Array.isArray(vaultState?.keys) ? vaultState.keys : [];
@@ -1100,19 +1141,23 @@ function registerIpc() {
       }
     }
     return result;
-  });
+  }
+
+  ipcMain.handle('engine:models', async (_e, directory) => listEnrichedModels(directory));
   ipcMain.handle('engine:recommend-model', async (_e, payload = {}) => {
     const { recommendModel, AUTO_MODEL_KEY } = require('./modelCapabilityProfiles.cjs');
     const [modelResult, profiles] = await Promise.all([
-      bridge.listModels(payload.projectDir),
+      listEnrichedModels(payload.projectDir),
       Promise.resolve(store.loadModelCapabilityProfiles())
     ]);
     const models = Array.isArray(modelResult?.models) ? modelResult.models : Array.isArray(modelResult) ? modelResult : [];
+    const activeTier = geminiVault?.getPublicState?.()?.activeTier === 'paid' ? 'paid' : 'free';
     return recommendModel({
       models: models.filter((model) => model.key !== AUTO_MODEL_KEY),
       profiles,
       prompt: payload.prompt,
       preference: payload.preference,
+      activeGeminiTier: activeTier,
       hasImage: Boolean(payload.hasImage)
     });
   });
@@ -1401,7 +1446,46 @@ function registerIpc() {
       await bridge.start();
       emitToRenderer({ type: 'engine-ready' });
       return { ok: true };
-    } catch (err) {
+      // 21. Turn Grouping, Zero System-Prompt Leakage & Universal Model Badge
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue'); window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness && window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness();`);
+    await settle(300);
+    const inspectTurnGrouping = () => win.webContents.executeJavaScript(`(() => {
+      const userBubbles = document.querySelectorAll('[data-testid="chat-user-message"]');
+      const toggles = document.querySelectorAll('[data-testid="turn-activity-toggle"]');
+      const modelBadges = document.querySelectorAll('[data-testid="turn-model-badge"]');
+      const bodyText = document.querySelector('main.center-stage')?.innerText || '';
+      const hasLeakedPrompt = /\\[Active Persona:|\\[AUTONOMOUS EXECUTION MANDATE|\\[Gravity Studio local tool result\\]|\\[QUESTION & INVESTIGATION MODE\\]/i.test(bodyText);
+      const hasStuckWorking = /working on your request\\.\\.\\./i.test(bodyText);
+      return {
+        userBubbleCount: userBubbles.length,
+        turnToggleCount: toggles.length,
+        modelBadgeCount: modelBadges.length,
+        hasLeakedPrompt,
+        hasStuckWorking,
+        firstUserText: userBubbles[0]?.innerText || ''
+      };
+    })()`);
+    const groupingLight = await inspectTurnGrouping();
+    await snap('23-turn-grouping-light.png');
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald');`);
+    await settle(250);
+    const groupingDark = await inspectTurnGrouping();
+    await snap('24-turn-grouping-dark.png');
+    uiE2eResults.turnGroupingAndPromptCleanliness = {
+      light: groupingLight,
+      dark: groupingDark,
+      pass: Boolean(
+        [groupingLight, groupingDark].every((c) =>
+          c.userBubbleCount === 1 &&
+          c.turnToggleCount === 1 &&
+          c.modelBadgeCount >= 1 &&
+          !c.hasLeakedPrompt &&
+          !c.hasStuckWorking &&
+          c.firstUserText.includes('Fix the discount bug')
+        )
+      )
+    };
+  } catch (err) {
       return { ok: false, error: err?.message || 'Restart failed' };
     }
   });
@@ -1595,7 +1679,46 @@ function registerIpc() {
           await bridge.start();
           emitToRenderer({ type: 'engine-ready' });
         }
-      } catch (err) {
+        // 21. Turn Grouping, Zero System-Prompt Leakage & Universal Model Badge
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue'); window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness && window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness();`);
+    await settle(300);
+    const inspectTurnGrouping = () => win.webContents.executeJavaScript(`(() => {
+      const userBubbles = document.querySelectorAll('[data-testid="chat-user-message"]');
+      const toggles = document.querySelectorAll('[data-testid="turn-activity-toggle"]');
+      const modelBadges = document.querySelectorAll('[data-testid="turn-model-badge"]');
+      const bodyText = document.querySelector('main.center-stage')?.innerText || '';
+      const hasLeakedPrompt = /\\[Active Persona:|\\[AUTONOMOUS EXECUTION MANDATE|\\[Gravity Studio local tool result\\]|\\[QUESTION & INVESTIGATION MODE\\]/i.test(bodyText);
+      const hasStuckWorking = /working on your request\\.\\.\\./i.test(bodyText);
+      return {
+        userBubbleCount: userBubbles.length,
+        turnToggleCount: toggles.length,
+        modelBadgeCount: modelBadges.length,
+        hasLeakedPrompt,
+        hasStuckWorking,
+        firstUserText: userBubbles[0]?.innerText || ''
+      };
+    })()`);
+    const groupingLight = await inspectTurnGrouping();
+    await snap('23-turn-grouping-light.png');
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald');`);
+    await settle(250);
+    const groupingDark = await inspectTurnGrouping();
+    await snap('24-turn-grouping-dark.png');
+    uiE2eResults.turnGroupingAndPromptCleanliness = {
+      light: groupingLight,
+      dark: groupingDark,
+      pass: Boolean(
+        [groupingLight, groupingDark].every((c) =>
+          c.userBubbleCount === 1 &&
+          c.turnToggleCount === 1 &&
+          c.modelBadgeCount >= 1 &&
+          !c.hasLeakedPrompt &&
+          !c.hasStuckWorking &&
+          c.firstUserText.includes('Fix the discount bug')
+        )
+      )
+    };
+  } catch (err) {
         return { ...result, warning: `Ollama is reachable, but the model list could not refresh: ${err?.message || err}` };
       }
     }
@@ -1697,6 +1820,16 @@ app.whenReady().then(async () => {
   store.recoverInterruptedLocalToolActivities?.();
   geminiVault = new GeminiKeyVault();
   const vaultBoot = geminiVault.bootstrapFromEnv(process.env);
+  if (isPaidModelAuditMode) {
+    try {
+      const { runPaidModelAudit } = require('./paidModelAudit.cjs');
+      await runPaidModelAudit({ appRoot: APP_ROOT, geminiVault });
+    } catch (err) {
+      console.error('PAID_AUDIT_ERROR:', err?.message || err);
+    }
+    app.quit();
+    return;
+  }
   if (vaultBoot.rawKey) {
     process.env.GOOGLE_GENERATIVE_AI_API_KEY = vaultBoot.rawKey;
     process.env.GEMINI_API_KEY = vaultBoot.rawKey;
@@ -1737,7 +1870,11 @@ app.whenReady().then(async () => {
   await createWindow();
 
   if (!isAuditMode) {
-    bridge.start().then(() => {
+    bridge.start().then(async () => {
+      if (vaultBoot.rawKey) {
+        await bridge.connectProviderKey('google', vaultBoot.rawKey).catch(() => {});
+        bridge.clearProviderCooldowns('google');
+      }
       emitToRenderer({ type: 'engine-ready' });
     }).catch((err) => {
       emitToRenderer({ type: 'engine-error', message: err.message });

@@ -13,6 +13,7 @@ const {
 } = require('./ollamaManager.cjs');
 const { parseStructuredToolCall, executeWorkspaceTool } = require('./localToolFallback.cjs');
 const { loadProfiles, AUTO_MODEL_KEY } = require('./modelCapabilityProfiles.cjs');
+const { runPreActionHooks, runPostActionHooks } = require('./hooksEngine.cjs');
 
 const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
@@ -730,16 +731,32 @@ class OpencodeBridge {
       const isProviderFree = providerID === 'opencode' && /(?:^|[-/:])free(?:$|[-/:])/i.test(id);
       const { category, categoryLabel } = classifyModelCategory(key, providerID, id);
       const freeTierZeroQuota = Boolean(profile?.freeTierZeroQuota);
+      const paidVerifiedCoding = Boolean(
+        isGoogle &&
+          (profile?.paidTier?.capabilities?.projectTask?.passed ||
+            profile?.paidTier?.capabilities?.uiEditTask?.passed ||
+            Number(profile?.paidTier?.scores?.coding || 0) >= 100)
+      );
+      const paidVerifiedChat = Boolean(
+        isGoogle &&
+          profile?.paidTier?.status === 'tested' &&
+          profile?.paidTier?.capabilities?.conversation?.passed &&
+          ['specialized', 'research'].includes(category)
+      );
       const capabilityTestOutcome =
-        profile?.capabilities?.projectTask?.passed || Number(profile?.scores?.coding || 0) >= 100
+        profile?.capabilities?.projectTask?.passed || profile?.capabilities?.uiEditTask?.passed || Number(profile?.scores?.coding || 0) >= 100
           ? 'verified-coding'
-          : profile?.status === 'tested' && profile?.capabilities?.conversation?.passed && ['specialized', 'research'].includes(category)
-            ? 'verified-chat'
-            : freeTierZeroQuota
-              ? 'paid-only-on-free'
-              : profile?.status === 'tested'
-                ? 'failed'
-                : 'untested';
+          : paidVerifiedCoding
+            ? 'verified-coding'
+            : profile?.status === 'tested' && profile?.capabilities?.conversation?.passed && ['specialized', 'research'].includes(category)
+              ? 'verified-chat'
+              : paidVerifiedChat
+                ? 'verified-chat'
+                : freeTierZeroQuota
+                  ? 'paid-only-on-free'
+                  : profile?.status === 'tested'
+                    ? 'failed'
+                    : 'untested';
       models.push({
         key,
         providerID,
@@ -972,7 +989,7 @@ class OpencodeBridge {
     return this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/interrupt`, {});
   }
 
-  emitLocalToolActivity(sessionID, id, name, status, input, output = '', error = '') {
+  emitLocalToolActivity(sessionID, id, name, status, input, output = '', error = '', model = '') {
     const activity = {
       id,
       name,
@@ -981,6 +998,7 @@ class OpencodeBridge {
       input,
       output,
       error,
+      ...(model ? { model } : {}),
       ...(status === 'running' ? { startedAt: Date.now() } : {}),
       updatedAt: Date.now()
     };
@@ -1026,7 +1044,7 @@ class OpencodeBridge {
     return 'reject';
   }
 
-  async runLocalStructuredTool({ sessionID, text, workspaceDir, isCancelled, onActivity, isChildSession = false }) {
+  async runLocalStructuredTool({ sessionID, text, workspaceDir, isCancelled, onActivity, isChildSession = false, model = '' }) {
     const parsed = parseStructuredToolCall(text);
     if (!parsed) return { handled: false };
     if (!parsed.ok) return { handled: true, ok: false, error: parsed.error };
@@ -1040,14 +1058,26 @@ class OpencodeBridge {
     }
     const activityId = `local-tool-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     const input = { ...parsed.arguments };
-    const startedActivity = this.emitLocalToolActivity(sessionID, activityId, parsed.tool, 'running', input);
+    const preHook = await runPreActionHooks({
+      action: parsed.tool,
+      target: parsed.arguments?.path || '',
+      command: parsed.arguments?.check || '',
+      projectDir: root,
+      preset: 'review'
+    });
+    if (!preHook.ok || preHook.decision === 'deny') {
+      const reason = preHook.reason || 'Blocked by Gravity Studio pre-action safety hook.';
+      this.emitLocalToolActivity(sessionID, activityId, parsed.tool, 'failed', input, '', reason, model);
+      return { handled: true, ok: false, status: 'failed', error: reason, tool: parsed.tool, hookLogs: preHook.hookLogs };
+    }
+    const startedActivity = this.emitLocalToolActivity(sessionID, activityId, parsed.tool, 'running', input, '', '', model);
     if (typeof onActivity === 'function') {
       try {
-        onActivity({ id: activityId, title: startedActivity.title, name: parsed.tool, status: 'running', updatedAt: startedActivity.updatedAt });
+        onActivity({ id: activityId, title: startedActivity.title, name: parsed.tool, status: 'running', model, updatedAt: startedActivity.updatedAt });
       } catch {}
     }
     const publish = (status, output, error = '') => {
-      const activity = this.emitLocalToolActivity(sessionID, activityId, parsed.tool, status, input, output, error);
+      const activity = this.emitLocalToolActivity(sessionID, activityId, parsed.tool, status, input, output, error, model);
       if (typeof onActivity === 'function') {
         try {
           onActivity({
@@ -1055,6 +1085,7 @@ class OpencodeBridge {
             title: activity.title,
             name: parsed.tool,
             status,
+            model,
             result: output,
             error,
             updatedAt: activity.updatedAt,
@@ -1084,22 +1115,35 @@ class OpencodeBridge {
       }
       result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, approved: true, isCancelled });
     }
+    const postHook = await runPostActionHooks({
+      action: parsed.tool,
+      target: result.path || parsed.arguments?.path || '',
+      command: result.command || '',
+      ok: Boolean(result.ok),
+      output: result.output || '',
+      error: result.error || '',
+      projectDir: root
+    }).catch(() => ({ ok: true, warnings: [], hookLogs: [] }));
     if (!result.ok) {
       const status = result.status === 'cancelled' || isCancelled?.() ? 'cancelled' : 'failed';
       if (result.command) input.command = result.command;
       publish(status, result.output || '', result.error || 'The local tool could not finish.');
-      return { handled: true, ok: false, status, userCancelled: status === 'cancelled', error: result.error || 'The local tool could not finish.', tool: parsed.tool };
+      return { handled: true, ok: false, status, userCancelled: status === 'cancelled', error: result.error || 'The local tool could not finish.', tool: parsed.tool, hookLogs: [...(preHook.hookLogs || []), ...(postHook.hookLogs || [])] };
     }
     if (result.command) input.command = result.command;
-    publish('done', result.output || `${parsed.tool.replace(/_/g, ' ')} finished for ${result.path || '.'}.`);
+    const outputWithWarnings = postHook.warnings?.length
+      ? `${result.output || ''}\n[Post-action check: ${postHook.warnings.join('; ')}]`.trim()
+      : (result.output || `${parsed.tool.replace(/_/g, ' ')} finished for ${result.path || '.'}.`);
+    publish('done', outputWithWarnings);
     return {
       handled: true,
       ok: true,
       tool: parsed.tool,
       path: result.path,
       command: result.command,
-      output: result.output || '',
-      status: result.status || 'done'
+      output: outputWithWarnings,
+      status: result.status || 'done',
+      hookLogs: [...(preHook.hookLogs || []), ...(postHook.hookLogs || [])]
     };
   }
 
@@ -1366,19 +1410,25 @@ class OpencodeBridge {
     isCancelled = null,
     onActivity = null,
     onProgress = null,
-    onModelChange = null
+    onModelChange = null,
+    networkPreference = 'either',
+    allowPaidModels = false
   }) {
     const currentModel = parseModelRef(model);
     const requestedTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : null;
     const candidates = [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];
 
-    const reqIsOffline = currentModel.providerID === 'ollama';
+    const reqIsOffline = currentModel.providerID === 'ollama' || networkPreference === 'offline';
+    const allowLocalBackups = networkPreference !== 'online';
     if (autoFailover) {
+      const loadedProfiles = loadProfiles();
       let installedLocal = [];
-      try {
-        const status = await fetchOllamaTags(1500);
-        installedLocal = (status.models || []).map((m) => String(m.name || '').trim()).filter(Boolean);
-      } catch {}
+      if (allowLocalBackups) {
+        try {
+          const status = await fetchOllamaTags(1500);
+          installedLocal = (status.models || []).map((m) => String(m.name || '').trim()).filter(Boolean);
+        } catch {}
+      }
       const prefOrder = [
         'qwen3-coder:30b', 'devstral:24b', 'qwen3:14b', 'qwen2.5-coder:14b',
         'qwen3:8b', 'qwen2.5-coder:7b', 'qwen3:1.7b', 'qwen2.5-coder:3b'
@@ -1392,16 +1442,25 @@ class OpencodeBridge {
         providerID: 'ollama', id: tag, label: `Offline PC (${tag})`
       }));
 
-      // A locally selected model is a privacy boundary: its prompt must never be
-      // sent to Google, OpenCode-hosted, or another cloud provider as failover.
+      // A locally selected model (or offline preference) is a strict privacy boundary:
+      // prompts must never be sent to Google, OpenCode-hosted, or any cloud provider.
+      const googleBackups =
+        process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY
+          ? this.getBestGoogleModels(5).filter((item) => {
+              if (allowPaidModels) return true;
+              const p = loadedProfiles[`${item.providerID}/${item.id}`];
+              return !p?.freeTierZeroQuota && !p?.retired;
+            })
+          : [];
+      const cloudBackups = [
+        ...googleBackups,
+        ...DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID !== 'ollama')
+      ].slice(0, 5);
       const backups = reqIsOffline
         ? dynamicLocalBackups
         : [
-            ...(process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY
-              ? this.getBestGoogleModels(5)
-              : []),
-            ...DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID !== 'ollama'),
-            ...dynamicLocalBackups
+            ...cloudBackups,
+            ...(allowLocalBackups ? dynamicLocalBackups.slice(0, 2) : [])
           ];
       for (const item of backups) {
         if (candidates.some((c) => c.providerID === item.providerID && c.id === item.id)) continue;
@@ -1551,7 +1610,8 @@ class OpencodeBridge {
                   workspaceDir,
                   isCancelled,
                   onActivity,
-                  isChildSession
+                  isChildSession,
+                  model: candidateKey
                 });
                 if (fallback.ok) {
                   completedFallbackActions.set(fingerprint, fallback);
@@ -1596,6 +1656,7 @@ class OpencodeBridge {
                   ...(metadata || {}),
                   displayPrompt: toolSummary,
                   localToolContinuation: true,
+                  isInternalTurn: true,
                   turnGroupId
                 }
               });

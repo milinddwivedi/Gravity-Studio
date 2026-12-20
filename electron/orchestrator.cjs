@@ -1,6 +1,14 @@
 const path = require('path');
 const { extractAssistantText } = require('./opencodeBridge.cjs');
 const verifier = require('./verifier.cjs');
+const { classifyIntent, isExplicitReadOnlyPrompt: _isExplicitReadOnly } = require('./intentClassifier.cjs');
+const { evaluatePermission } = require('./permissionPolicy.cjs');
+const { runPreActionHooks } = require('./hooksEngine.cjs');
+const {
+  gatherRelevantContext,
+  resolveProgressiveSkills,
+  buildProgressiveSkillContext
+} = require('./contextEngine.cjs');
 
 function normalizeDir(p) {
   return path.resolve(String(p || '')).toLowerCase();
@@ -50,30 +58,12 @@ const AUTONOMOUS_EXECUTION_MANDATE = [
 ].join('\n');
 
 function classifyUserIntent(userPrompt, opts = {}) {
-  const raw = String(userPrompt || '').trim();
-  const stripped = raw
-    .replace(/\b(?:do\s+not|don't|never)\s+(?:modify|edit|write|change|touch|alter|create|delete|run)[^.!?\n]*/gi, '')
-    .trim();
-  const text = stripped.toLowerCase();
-  const taskVerbRx =
-    /\b(fix|build|create|add|edit|update|change|modify|implement|remove|delete|refactor|debug|make|wire|upgrade|enhance|install|run|test|write|design|replicate|solve|resolve|apply|replace|rename|move|setup|configure|connect|deploy|polish|open|click|navigate|check\s+and\s+fix|optimize|swap|switch|tweak|adjust|relabel|reword|restyle|convert|should\s+say|should\s+be)\b/i;
-
-  if (opts.isSelfEnhance) return 'task';
-  if (opts.hasScreenshot && taskVerbRx.test(text)) return 'task';
-  if (taskVerbRx.test(text)) return 'task';
-
-  const questionRx =
-    /\b(what|why|how\s+does|how\s+do|explain|describe|tell\s+me|can\s+we|is\s+it\s+possible|where\s+is|summarize|compare|difference\s+between|understand)\b/i;
-  if (questionRx.test(text) || raw.endsWith('?')) {
-    return 'question';
-  }
-  return 'task';
+  const res = classifyIntent(userPrompt, opts);
+  return res.readOnly ? 'question' : 'task';
 }
 
 function isExplicitReadOnlyPrompt(userPrompt) {
-  return /\b(?:do\s+not|don't|never)\s+(?:modify|edit|write|change|touch|alter|create|delete)(?:\s+or\s+(?:modify|edit|write|change|touch|alter|create|delete))*\s+(?:any\s+)?files?\b/i.test(
-    String(userPrompt || '')
-  );
+  return _isExplicitReadOnly(userPrompt);
 }
 
 function looksLikeManualDelegation(text) {
@@ -258,7 +248,15 @@ class GravityOrchestrator {
     this.activeRuns = new Map();
     this.approvalWaiters = new Map();
     this.runningSideAgents = new Map();
+    this.permissionPolicyBySession = new Map();
     this.activePermissionPolicy = 'auto';
+  }
+
+  getPermissionPolicyForSession(sessionID) {
+    if (sessionID && this.permissionPolicyBySession.has(sessionID)) {
+      return this.permissionPolicyBySession.get(sessionID);
+    }
+    return this.activePermissionPolicy || 'auto';
   }
 
   persistRunStatus(status) {
@@ -337,24 +335,41 @@ class GravityOrchestrator {
     return saved;
   }
 
-  async enforcePermissionPreset(sessionID, permissions, preset) {
+  async enforcePermissionPreset(sessionID, permissions, preset, projectDir = '') {
     if (!Array.isArray(permissions) || permissions.length === 0) return;
-    if (preset === 'turbo') {
-      for (const perm of permissions) {
-        if (!isDestructivePermission(perm)) {
-          try {
-            await this.bridge.replyPermission(sessionID, perm.id, 'once');
-          } catch {}
+    const effectivePreset = preset || this.getPermissionPolicyForSession(sessionID);
+    const resolvedDir =
+      projectDir ||
+      (this.activeRuns.size > 0
+        ? Array.from(this.activeRuns.values()).find((r) => r.sessionID === sessionID || r.childSessionIDs?.has(sessionID))?.projectDir || ''
+        : '');
+
+    for (const perm of permissions) {
+      try {
+        const pre = await runPreActionHooks({
+          action: perm?.type || 'tool',
+          permission: perm,
+          projectDir: resolvedDir,
+          preset: effectivePreset
+        });
+        if (pre.decision === 'deny') {
+          await this.bridge.replyPermission(sessionID, perm.id, 'reject', pre.reason || 'Blocked by Gravity Studio safety policy.');
+          this.emit({
+            type: 'permission-policy-notice',
+            sessionID,
+            decision: 'deny',
+            category: pre.category,
+            title: perm?.title || perm?.type || 'Action',
+            reason: pre.reason
+          });
+        } else if (pre.decision === 'allow') {
+          await this.bridge.replyPermission(sessionID, perm.id, 'once');
         }
-      }
-    } else if (preset === 'auto') {
-      const readOnlyRx = /\b(read|list|glob|grep|search|find)\b/i;
-      for (const perm of permissions) {
-        const hay = `${perm?.type || ''} ${perm?.title || ''}`;
-        if (!isDestructivePermission(perm) && readOnlyRx.test(hay)) {
-          try {
-            await this.bridge.replyPermission(sessionID, perm.id, 'once');
-          } catch {}
+        // 'ask' leaves the permission pending for explicit user approval in chat
+      } catch {
+        // Fallback: preserve conservative behavior on unexpected errors
+        if (effectivePreset === 'turbo' && !isDestructivePermission(perm)) {
+          try { await this.bridge.replyPermission(sessionID, perm.id, 'once'); } catch {}
         }
       }
     }
@@ -518,6 +533,8 @@ class GravityOrchestrator {
         isChildSession: true,
         emitSessionUpdates: false,
         isCancelled: () => Boolean(runState?.cancelled || saCtrl.cancelled),
+        networkPreference: runState?.networkPreference || 'either',
+        allowPaidModels: Boolean(runState?.allowPaidModels),
         onActivity: (activity) => {
           const current = this.sideAgents.find((item) => item.id === id);
           const previous = Array.isArray(current?.activities) ? current.activities : [];
@@ -547,6 +564,7 @@ class GravityOrchestrator {
           });
         },
         onModelChange: ({ model: activeModel, previousModel }) => {
+          if (activeModel && runState?.modelsUsed) runState.modelsUsed.add(activeModel);
           const updates = { id, model: activeModel, lastActivityAt: Date.now() };
           if (previousModel && previousModel !== activeModel) {
             const current = this.sideAgents.find((item) => item.id === id);
@@ -773,33 +791,13 @@ class GravityOrchestrator {
   }
 
   resolveSkillsForTurn({ userPrompt, projectDir, explicitSkillSlugs = [], autoSkills = true }) {
-    const allSkills = this.store.listSkills(projectDir);
-    const bySlug = new Map(allSkills.map((s) => [s.slug, s]));
-    const selected = [];
-    const seen = new Set();
-
-    for (const slug of explicitSkillSlugs) {
-      const sk = bySlug.get(slug);
-      if (sk && !seen.has(sk.slug)) {
-        seen.add(sk.slug);
-        selected.push({
-          ...sk,
-          instructions: String(sk.instructions || '').slice(0, 4000),
-          autoMatched: false
-        });
-      }
-    }
-
-    if (autoSkills) {
-      const matched = this.store.matchAutoSkills(userPrompt, projectDir, 2);
-      for (const sk of matched) {
-        if (!seen.has(sk.slug)) {
-          seen.add(sk.slug);
-          selected.push({ ...sk, autoMatched: true });
-        }
-      }
-    }
-    return selected;
+    return resolveProgressiveSkills({
+      store: this.store,
+      userPrompt,
+      projectDir,
+      explicitSkillSlugs,
+      autoSkills
+    });
   }
 
   async runTask({
@@ -818,16 +816,32 @@ class GravityOrchestrator {
     explicitSkillSlugs = [],
     files = [],
     screenshotPreview = null,
-    orchestrationModels = {}
+    orchestrationModels = {},
+    autoModelReason = '',
+    networkPreference = 'either',
+    allowPaidModels = false
   }) {
     const runId = `run-${Date.now()}`;
     const allAgents = this.store.getState().customAgents || [];
     const isAutoAgent = !agent || agent.id === 'auto';
+    const intentInfo = classifyIntent(userPrompt, {
+      grillOnly,
+      hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
+      isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
+    });
     const autoPick = isAutoAgent
-      ? selectAutoAgent(userPrompt, allAgents, {
-          hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
-          isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
-        })
+      ? selectAutoAgent(
+          intentInfo.intent === 'review'
+            ? `review audit ${userPrompt}`
+            : intentInfo.intent === 'investigate' || intentInfo.intent === 'explain'
+              ? `explain research ${userPrompt}`
+              : userPrompt,
+          allAgents,
+          {
+            hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
+            isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
+          }
+        )
       : { agent, reason: '' };
     const resolvedAgent = autoPick.agent;
     const autoRoutedAgent = isAutoAgent
@@ -853,10 +867,19 @@ class GravityOrchestrator {
       name: s.name,
       autoMatched: Boolean(s.autoMatched)
     }));
-    const skillContext = buildSkillContext(activeSkills);
-    const repoContext = buildRepoContext(projectDir);
+    const skillContext = buildProgressiveSkillContext(activeSkills);
+    const gathered = gatherRelevantContext({
+      projectDir,
+      userPrompt,
+      modelKey: model || models.builder,
+      files
+    });
+    const repoContext = gathered.contextText;
 
     const startedAt = Date.now();
+    const modelsUsedSet = new Set();
+    const agentsUsedSet = new Set();
+    const hooksTriggered = [];
     const runState = {
       runId,
       sessionID,
@@ -870,13 +893,22 @@ class GravityOrchestrator {
       mode,
       effort,
       permissionPreset,
+      intent: intentInfo.intent,
       activeSkillChips,
       autoRoutedAgent,
+      autoModelReason: autoModelReason || '',
+      networkPreference,
+      allowPaidModels,
+      rulesLoaded: gathered.rulesLoaded || [],
+      modelsUsed: modelsUsedSet,
+      agentsUsed: agentsUsedSet,
+      hooksTriggered,
       reviewVerdict: null,
       reviewSummary: '',
       verificationSummary: null
     };
     this.activeRuns.set(runId, runState);
+    this.permissionPolicyBySession.set(sessionID, permissionPreset);
     this.activePermissionPolicy = permissionPreset;
 
     const emitStatus = (stage, focusText, steps) => {
@@ -890,11 +922,17 @@ class GravityOrchestrator {
           mode,
           effort,
           permissionPreset,
+          intent: intentInfo.intent,
           stage,
           focusText,
           steps: runState.steps,
           activeSkills: activeSkillChips,
           autoRoutedAgent,
+          autoModelReason: runState.autoModelReason || undefined,
+          modelsUsed: Array.from(modelsUsedSet),
+          agentsUsed: Array.from(agentsUsedSet),
+          rulesLoaded: runState.rulesLoaded.map((r) => r.path),
+          hooksTriggered: hooksTriggered.slice(-12),
           reviewVerdict: runState.reviewVerdict,
           reviewSummary: runState.reviewSummary,
           verificationSummary: runState.verificationSummary,
@@ -905,19 +943,56 @@ class GravityOrchestrator {
     };
 
     const explicitReadOnly = isExplicitReadOnlyPrompt(userPrompt);
-    const intent = classifyUserIntent(userPrompt, {
-      hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
-      isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
-    });
+    const bridgePolicyOpts = { networkPreference, allowPaidModels };
 
-    emitStatus('starting', 'Getting your request ready...', []);
+    emitStatus('starting', `Understanding request (${intentInfo.intent.replace('_', ' ')})...`, []);
 
     try {
+      // DESTRUCTIVE / DEPLOY CONFIRMATION GATE: Stop BEFORE any edits or tool calls!
+      if (intentInfo.requiresConfirmation && !grillOnly) {
+        const confirmSteps = [
+          { id: 'confirm', title: 'Confirm high-impact action', status: 'in_progress', model: 'policy' }
+        ];
+        const confirmMarkdown = [
+          `### ${intentInfo.confirmationKind === 'deploy' ? 'Deployment Confirmation' : 'Destructive Action Confirmation'}`,
+          '',
+          intentInfo.confirmationSummary,
+          '',
+          `**Request:** ${userPrompt}`,
+          '',
+          'No files, databases, or deployments have been modified yet.'
+        ].join('\n');
+        const approvalPromise = new Promise((resolve) => {
+          this.approvalWaiters.set(runId, { resolve });
+        });
+        emitStatus('awaiting_approval', 'Waiting for your confirmation before proceeding...', confirmSteps);
+        this.emit({
+          type: 'plan-approval-needed',
+          approval: {
+            runId,
+            kind: 'confirmation',
+            title: intentInfo.confirmationKind === 'deploy'
+              ? 'Confirm Deployment Before Proceeding'
+              : 'Confirm Destructive Action Before Proceeding',
+            planMarkdown: confirmMarkdown,
+            checklist: [intentInfo.confirmationSummary]
+          }
+        });
+        const decision = await approvalPromise;
+        if (!decision?.approved || runState.cancelled) {
+          confirmSteps[0].status = 'cancelled';
+          emitStatus('cancelled', 'Cancelled before making any changes', confirmSteps);
+          return { ok: false, cancelled: true, requiresConfirmation: true, runId, intent: intentInfo.intent };
+        }
+        confirmSteps[0].status = 'done';
+      }
+
       // HARD-GATED /grill MODE: Strictly read-only alignment questions, no edits!
       if (grillOnly) {
         const steps = [
           { id: 'grill', title: 'Interview & clarify requirements', status: 'in_progress', model: models.planner }
         ];
+        agentsUsedSet.add('Requirements Coach (/grill)');
         emitStatus('grilling', 'Asking clarifying questions before any code edits...', steps);
 
         const grillPrompt = [
@@ -938,7 +1013,9 @@ class GravityOrchestrator {
           model: models.planner,
           workspaceDir: projectDir,
           autoFailover,
+          ...bridgePolicyOpts,
           isCancelled: () => runState.cancelled,
+          onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
           metadata: {
             displayPrompt: userPrompt,
             agentId: 'requirements-coach',
@@ -947,10 +1024,11 @@ class GravityOrchestrator {
             activeSkills: activeSkillChips
           }
         });
+        if (res.model) modelsUsedSet.add(`${res.model.providerID}/${res.model.id}`);
         if (res.aborted || runState.cancelled) {
           steps[0].status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
-          return { ok: false, cancelled: true, runId, messages: res.messages };
+          return { ok: false, cancelled: true, runId, messages: res.messages, intent: intentInfo.intent };
         }
         steps[0].status = res.ok ? 'done' : 'error';
         emitStatus(res.ok ? 'done' : 'error', res.ok ? 'Waiting for your answers before coding' : (res.error || 'The model could not complete the interview'), steps);
@@ -960,23 +1038,65 @@ class GravityOrchestrator {
           failedRuns: res.ok ? 0 : 1,
           failovers: res.failedOverFrom ? 1 : 0
         });
-        return { ok: res.ok, runId, messages: res.messages, activeSkills: activeSkillChips };
+        return { ok: res.ok, runId, messages: res.messages, activeSkills: activeSkillChips, intent: intentInfo.intent };
       }
 
-      // QUESTION / EXPLANATION ROUTE (like Antigravity: answer & inspect cleanly without editing files)
-      if (!grillOnly && intent === 'question' && !explicitReadOnly && mode !== 'council') {
-        const steps = [
-          { id: 'answer', title: 'Investigate & answer', status: 'in_progress', model: model || models.planner }
-        ];
-        emitStatus('investigating', 'Investigating your question...', steps);
+      // READ-ONLY ROUTE (explain / investigate / review / read-only plan):
+      // Never sends simple questions or read-only reviews through unnecessary builder/verifier pipelines!
+      if (
+        !grillOnly &&
+        !intentInfo.requiresConfirmation &&
+        (intentInfo.intent === 'explain' ||
+          intentInfo.intent === 'investigate' ||
+          intentInfo.intent === 'review' ||
+          (intentInfo.intent === 'plan' && !/\/grill/i.test(userPrompt)))
+      ) {
+        const readModel = model || (intentInfo.intent === 'review' ? models.reviewer : models.planner);
+        const stepTitle =
+          intentInfo.intent === 'review'
+            ? 'Inspect & review code (read-only)'
+            : intentInfo.intent === 'investigate'
+              ? 'Investigate root cause (read-only)'
+              : intentInfo.intent === 'plan'
+                ? 'Draft implementation plan (read-only)'
+                : 'Investigate & explain (read-only)';
+        const readAgentName =
+          intentInfo.intent === 'review'
+            ? 'Independent Code Reviewer'
+            : intentInfo.intent === 'plan'
+              ? 'Chief Architect & Planner'
+              : 'Codebase Researcher';
+        agentsUsedSet.add(readAgentName);
+        const steps = [{ id: 'answer', title: stepTitle, status: 'in_progress', model: readModel }];
+        emitStatus(
+          intentInfo.intent === 'review' ? 'reviewing' : 'investigating',
+          `${stepTitle}...`,
+          steps
+        );
+
+        let diffContext = '';
+        if (intentInfo.intent === 'review' && projectDir) {
+          const gd = await verifier.getFullGitDiff(projectDir).catch(() => null);
+          if (gd?.isGit && (gd.changedFiles?.length || gd.fullDiff)) {
+            diffContext = `\n\n[Current Git Diff (${gd.changedFiles.length} changed files)]:\n${String(gd.fullDiff || '').slice(0, 8000)}`;
+          }
+        }
+
+        const modeHeader =
+          intentInfo.intent === 'review'
+            ? `[Code Review Mode — READ-ONLY]: Review the project and any Git diff carefully for bugs, edge cases, security risks, and clarity. Do NOT modify any files.`
+            : intentInfo.intent === 'investigate'
+              ? `[QUESTION & INVESTIGATION MODE]: Trace and find the root cause using read-only tools (read, grep, glob, list). Do NOT edit, write, or modify any workspace files.`
+              : intentInfo.intent === 'plan'
+                ? `[STRICT READ-ONLY PLANNING MODE]: Draft a concrete, step-by-step plan in Markdown with exact file names and verification steps. Do NOT edit or write any files yet.`
+                : `[QUESTION & INVESTIGATION MODE]: The user is asking for an explanation — DO NOT edit, write, or modify workspace files. Use read-only tools if needed to verify exact files and facts before answering.`;
 
         const answerPrompt = [
-          `[QUESTION & INVESTIGATION MODE]`,
-          `The user is asking a question or seeking an explanation — DO NOT edit, write, or modify workspace files unless explicitly requested.`,
-          `Use read-only tools (read, grep, glob, list) if needed to verify exact files, symbols, and facts before answering.`,
+          modeHeader,
           ANTIGRAVITY_STYLE_GUIDE,
           skillContext,
           repoContext,
+          diffContext,
           `\nUser Question:\n${userPrompt}`
         ]
           .filter(Boolean)
@@ -986,30 +1106,41 @@ class GravityOrchestrator {
           sessionID,
           text: answerPrompt,
           files,
-          model: model || models.planner,
+          model: readModel,
           workspaceDir: projectDir,
           autoFailover,
+          ...bridgePolicyOpts,
           isCancelled: () => runState.cancelled,
+          onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
           metadata: {
             displayPrompt: userPrompt,
-            agentId: resolvedAgent?.id,
-            agentName: resolvedAgent?.name,
-            autoRoutedReason: autoPick.reason || undefined,
+            agentId: intentInfo.intent === 'review' ? 'independent-critic' : resolvedAgent?.id,
+            agentName: readAgentName,
+            autoRoutedReason: autoPick.reason || intentInfo.reason,
             screenshotPreview,
             activeSkills: activeSkillChips
           }
         });
+        if (ansRes.model) modelsUsedSet.add(`${ansRes.model.providerID}/${ansRes.model.id}`);
 
         if (ansRes.aborted || runState.cancelled) {
           steps[0].status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
-          return { ok: false, cancelled: true, runId, messages: ansRes.messages };
+          return { ok: false, cancelled: true, runId, messages: ansRes.messages, intent: intentInfo.intent };
         }
 
         steps[0].status = ansRes.ok ? 'done' : 'error';
         emitStatus(
           ansRes.ok ? 'done' : 'error',
-          ansRes.ok ? 'Answered question' : ansRes.error || 'Could not answer question',
+          ansRes.ok
+            ? intentInfo.intent === 'review'
+              ? 'Code review complete (no files changed)'
+              : intentInfo.intent === 'investigate'
+                ? 'Investigation complete (no files changed)'
+                : intentInfo.intent === 'plan'
+                  ? 'Plan ready (no files changed)'
+                  : 'Answered question'
+            : ansRes.error || 'Could not complete read-only request',
           steps
         );
         this.store.recordTelemetry({
@@ -1021,6 +1152,8 @@ class GravityOrchestrator {
         return {
           ok: ansRes.ok,
           runId,
+          intent: intentInfo.intent,
+          readOnly: true,
           messages: ansRes.messages,
           activeSkills: activeSkillChips
         };
@@ -1028,11 +1161,7 @@ class GravityOrchestrator {
 
       // Effective approval & effort behavior
       const effectiveApproval =
-        permissionPreset === 'review'
-          ? true
-          : permissionPreset === 'turbo'
-            ? false
-            : requirePlanApproval;
+        permissionPreset === 'review' ? true : Boolean(requirePlanApproval);
 
       const isQuickEffort = effort === 'quick' || mode === 'fast';
       const isDeepEffort = effort === 'deep' || mode === 'council';
@@ -1072,7 +1201,9 @@ class GravityOrchestrator {
           model: model || models.builder,
           workspaceDir: projectDir,
           autoFailover,
+          ...bridgePolicyOpts,
           isCancelled: () => runState.cancelled,
+          onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
           metadata: {
             displayPrompt: userPrompt,
             agentId: resolvedAgent?.id,
@@ -1082,6 +1213,8 @@ class GravityOrchestrator {
             activeSkills: activeSkillChips
           }
         });
+        if (res.model) modelsUsedSet.add(`${res.model.providerID}/${res.model.id}`);
+        if (resolvedAgent?.name) agentsUsedSet.add(resolvedAgent.name);
 
         if (res.aborted || runState.cancelled) {
           steps[0].status = 'cancelled';
@@ -1107,14 +1240,15 @@ class GravityOrchestrator {
             workspaceDir: projectDir,
             autoFailover,
             isCancelled: () => runState.cancelled,
-            metadata: {
-              isFailoverRetry: true,
-              displayPrompt: userPrompt,
-              agentId: resolvedAgent?.id,
-              agentName: resolvedAgent?.name,
-              screenshotPreview,
-              activeSkills: activeSkillChips
-            }
+          metadata: {
+            isFailoverRetry: true,
+            isInternalTurn: true,
+            displayPrompt: userPrompt,
+            agentId: resolvedAgent?.id,
+            agentName: resolvedAgent?.name,
+            screenshotPreview,
+            activeSkills: activeSkillChips
+          }
           });
           if (enforceRes.aborted || runState.cancelled) {
             steps[0].status = 'cancelled';
@@ -1245,6 +1379,10 @@ class GravityOrchestrator {
 
         const reports = await Promise.all(parallelTasks);
         if (runState.cancelled) return { ok: false, cancelled: true, runId };
+        for (const r of reports) {
+          if (r?.agentName) agentsUsedSet.add(r.agentName);
+          if (r?.model) modelsUsedSet.add(r.model);
+        }
 
         const goodReports = reports.filter(
           (r) => r && r.status === 'done' && !/^Error:/i.test(String(r.fullOutput || '').trim())
@@ -1292,6 +1430,8 @@ class GravityOrchestrator {
         autoFailover,
         runState
       });
+      agentsUsedSet.add('Chief Architect & Planner');
+      if (plannerResult?.model) modelsUsedSet.add(plannerResult.model);
       if (runState.cancelled) return { ok: false, cancelled: true, runId };
 
       let planMarkdown = String(plannerResult.fullOutput || '').trim();
@@ -1401,7 +1541,9 @@ class GravityOrchestrator {
         model: models.builder,
         workspaceDir: projectDir,
         autoFailover,
+        ...bridgePolicyOpts,
         isCancelled: () => runState.cancelled,
+        onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
         metadata: {
           displayPrompt: userPrompt,
           agentId: resolvedAgent?.id,
@@ -1412,6 +1554,8 @@ class GravityOrchestrator {
           planArtifactId: planArtifact?.id
         }
       });
+      if (buildRes.model) modelsUsedSet.add(`${buildRes.model.providerID}/${buildRes.model.id}`);
+      if (resolvedAgent?.name) agentsUsedSet.add(resolvedAgent.name);
 
       if (buildRes.aborted || runState.cancelled) {
         steps[buildIdx].status = 'cancelled';
@@ -1439,6 +1583,7 @@ class GravityOrchestrator {
           isCancelled: () => runState.cancelled,
           metadata: {
             isFailoverRetry: true,
+            isInternalTurn: true,
             displayPrompt: userPrompt,
             agentId: resolvedAgent?.id,
             agentName: resolvedAgent?.name,
@@ -1552,6 +1697,8 @@ class GravityOrchestrator {
           autoFailover,
           runState
         });
+        agentsUsedSet.add('Independent Code Reviewer');
+        if (reviewResult?.model) modelsUsedSet.add(reviewResult.model);
         if (runState.cancelled || reviewResult?.status === 'cancelled') {
           steps[reviewIdx].status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
@@ -1616,6 +1763,7 @@ class GravityOrchestrator {
           isCancelled: () => runState.cancelled,
           metadata: {
             displayPrompt: `Auto-fix pass ${autoFixCount} from Auto-Check & Reviewer`,
+            isInternalTurn: true,
             agentId: resolvedAgent?.id,
             agentName: resolvedAgent?.name
           }
@@ -1687,7 +1835,10 @@ class GravityOrchestrator {
     } finally {
       this.activeRuns.delete(runId);
       this.approvalWaiters.delete(runId);
-      this.activePermissionPolicy = 'auto';
+      this.permissionPolicyBySession.delete(sessionID);
+      this.activePermissionPolicy = this.permissionPolicyBySession.size > 0
+        ? Array.from(this.permissionPolicyBySession.values()).pop()
+        : 'auto';
     }
   }
 }
@@ -1698,6 +1849,7 @@ module.exports = {
   isDestructivePermission,
   selectAutoAgent,
   classifyUserIntent,
+  classifyIntent,
   looksLikeManualDelegation,
   classifyReviewResult,
   ANTIGRAVITY_STYLE_GUIDE,

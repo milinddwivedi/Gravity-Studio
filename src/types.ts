@@ -287,6 +287,8 @@ export interface SessionMessage {
     turnGroupId?: string;
     isFailoverRetry?: boolean;
     failoverAttempt?: number;
+    localToolContinuation?: boolean;
+    isInternalTurn?: boolean;
     error?: any;
   };
   agent?: string;
@@ -378,11 +380,17 @@ export interface OrchestrationStatus {
   mode: IntelligenceMode;
   effort?: EffortLevel;
   permissionPreset?: PermissionPreset;
+  intent?: string;
   stage: string;
   focusText: string;
   steps: OrchestrationStep[];
   activeSkills: Array<{ slug: string; name: string; autoMatched?: boolean }>;
   autoRoutedAgent?: { id: string; name: string; reason: string };
+  autoModelReason?: string;
+  modelsUsed?: string[];
+  agentsUsed?: string[];
+  rulesLoaded?: string[];
+  hooksTriggered?: string[];
   reviewVerdict?: string;
   reviewSummary?: string;
   verificationSummary?: {
@@ -460,6 +468,7 @@ export interface SideAgentRecord {
 
 export interface PlanApprovalRequest {
   runId: string;
+  kind?: 'plan' | 'confirmation';
   title: string;
   planMarkdown: string;
   checklist: string[];

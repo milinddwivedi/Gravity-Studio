@@ -1,7 +1,7 @@
 {
-  "version": "1.3.0",
+  "version": "1.4.0",
   "referenceVersion": "Antigravity 44.9.1",
-  "updatedAt": "2026-12-19T00:10:00Z",
+  "updatedAt": "2026-12-20T04:46:00Z",
   "releaseDefects": {
     "P0": 0,
     "P1": 0,
@@ -38,12 +38,12 @@
       "category": "Accuracy & Agents",
       "name": "Automatic Smart Agent Router & Editorial Response Format",
       "reference": "Automatically selects the right specialist agent per prompt and replies in clear structured Antigravity style",
-      "current": "Auto (Smart Router) selects specialists automatically; specialist selection preserves the composer-selected model; chat shows live orchestration progress, collapsible tool cards, child-agent activity/progress/model updates, and persistent plain-language run summaries. Local Ollama raw tool-shaped JSON can use a validated workspace-only fallback and return its result to the same model.",
+      "current": "Auto (Smart Router) selects specialists using 6-tier verified capability profiles (verified/partial/chat-only/unsupported/failed/not-tested), respects Offline/Online and Free/Paid activeGeminiTier preferences, and returns roleModels. Consecutive tool steps collapse into one clean turn (src/utils/chatTurns.ts) with universal turn-model-badge, zero leaked prompt wrappers, and no stuck waiting text.",
       "status": "Working",
       "severity": "P2",
-      "evidence": "T-07 routing and T-15 child activity/model propagation passed. Two live T-05 Plan/Build/Verify/Review runs completed: the final run reviewer returned PASS, while an earlier NEEDS_ATTENTION was surfaced accurately. T-17 verified safe fallback continuation. Actual offline qwen3:8b bridge task edited a disposable fixture, ran its verification command, read back the file and returned a correct summary in about 8m18s; it repeated edit/check once. T-06 light/dark audit had consoleErrors=0.",
-      "missing": "Per-model real tool-use coverage; fallback activity persistence",
-      "testId": "T-05, T-06, T-07, T-15, T-17"
+      "evidence": "T-17, T-20, S08 (79s, modelsUsed/agentsUsed), S09 (206s, 5 specialists), and Electron visual audit Check #21 (turnGroupingAndPromptCleanliness, screenshots 23/24) passed with consoleErrors=0.",
+      "missing": "S14 PNG vision test returned empty reply on opencode/nemotron-3.5-super-vl-free",
+      "testId": "T-05, T-06, T-07, T-15, T-17, T-18, T-20"
     },
     {
       "id": "AG-CONV-01",
@@ -98,12 +98,12 @@
       "category": "Accuracy & Agents",
       "name": "Verification Gate + Full-Diff Independent Review",
       "reference": "Runs typecheck/build/tests, feeds real errors + full git diff to Reviewer",
-      "current": "Runs real typecheck & build, captures the diff, passes outputs + diff to Independent Code Reviewer with auto-repair loop; workflow role models resolve independently, with Build following the chat model by default or using an explicit assignment; run status, verification summary, reviewer verdict and explanation remain in chat; unclear review is never reported as a clean pass",
+      "current": "Real backend-controlled lifecycle (intentClassifier.cjs, contextEngine.cjs, permissionPolicy.cjs, hooksEngine.cjs): 7 intents (read-only explain/investigate/review/plan, confirm_destructive, execute_quick/execute_complex), honors requirePlanApproval even in turbo, attaches git diff on review, runs typecheck/build/tests + independent full-diff review, tracks intent/modelsUsed/agentsUsed/rulesLoaded/hooksTriggered/autoModelReason.",
       "status": "Working",
       "severity": "P1",
-      "evidence": "npm run verify passed. Final live T-05 Plan/Build/Verify/Review passed with reviewer PASS; a previous run NEEDS_ATTENTION was surfaced rather than hidden. T-15 checked review failure, disconnect, timeout and restart recovery. The real offline qwen3:8b task completed its project verification and final summary; T-17 verified fallback tool results continue back to the model. T-06 had consoleErrors=0.",
-      "missing": "",
-      "testId": "T-02, T-05, T-06, T-15, T-17"
+      "evidence": "T-20 (13/13 intents, destructive gate, routing), S01-S05 PASS, S07 PASS, S08 PASS (79s, awaiting_approval observed in turbo), S09 PASS (206s, 5 specialists), S10 PASS. See docs/reports/2026-12-20-end-to-end-execution-and-parity.md.",
+      "missing": "S14 PNG vision test failed on opencode/nemotron-3.5-super-vl-free",
+      "testId": "T-02, T-05, T-06, T-15, T-17, T-20"
     },
     {
       "id": "AG-ORCH-02",
@@ -170,12 +170,12 @@
       "category": "Skills & Rules",
       "name": "Multi-Source Skills, AGENTS.md & Parity Guard",
       "reference": "96+ skills, AGENTS.md rules, ag-parity-guard scope gate",
-      "current": "97 skills discovered across project, global, Antigravity, and plugin scopes + AGENTS.md + ag-parity-guard",
+      "current": "contextEngine.cjs discovers global + project AGENTS.md, GEMINI.md, .agents/rules/*.md (YAML frontmatter globs), and PROJECT_MEMORY.md; resolves progressive skills (/<skill-slug> + supporting files); hooksEngine.cjs runs built-in and .agents/hooks.json pre/post hooks with redacted env.",
       "status": "Working",
       "severity": "P2",
-      "evidence": "Verified in T-03: 97 skills, 4 scopes, matched website-experience-audit & found ag-parity-guard",
+      "evidence": "T-03 (97 skills, 4 scopes), T-20 (rules discovery + @mention excerpt + pre/post hooks), S08 (rules=['AGENTS.md']), S10 (hookDecision=deny, rules=AGENTS.md).",
       "missing": "",
-      "testId": "T-03"
+      "testId": "T-03, T-20"
     },
     {
       "id": "AG-GIT-01",
@@ -194,24 +194,24 @@
       "category": "Controls",
       "name": "Permission Presets (Review / Auto / Turbo)",
       "reference": "Selectable Review, Auto, Turbo modes with destructive safeguards",
-      "current": "Review / Auto / Turbo presets retain destructive-command guardrails; model-size-aware wait windows, plain-language wait progress, cancellation, structured provider errors and recovery are available. Selecting Ollama keeps automatic recovery local-only; safe JSON-tool edits require one-time approval. The model picker can start/reconnect local Ollama.",
+      "current": "permissionPolicy.cjs enforces 10 action categories with strict Deny > Ask > Allow precedence (including optional .agents/permissions.json), built-in denies (.env, .git/, *.vault.json, path traversal), hard asks (irreversible/deploy even in turbo), and runPreActionHooks across all presets. Offline ollama/* stays strictly local across chat, failover, and workflow roles.",
       "status": "Working",
       "severity": "P2",
-      "evidence": "T-09/T-12 cancellation, T-10 adaptive waits, T-15 timeout/disconnect/restart handling, T-16 provider status, T-17 one-time approval/cancel guards and T-18 local-only failover passed. Actual qwen3:8b offline edit/verify/final-answer cycle passed in about 8m18s. Ollama remained active in logs during inference; a forced live outage/cold start was not performed.",
-      "missing": "Test cold-start/port conflict; persist local tool activity",
-      "testId": "T-05, T-06, T-09, T-10, T-12, T-15, T-16, T-17, T-18"
+      "evidence": "T-09, T-10, T-12, T-15..T-20, S07 (destructive confirmation gate cancelled safely), and S10 (hookDecision=deny) all passed.",
+      "missing": "Forced live Ollama kill/outage not executed on user's active process",
+      "testId": "T-05, T-06, T-09, T-10, T-12, T-15, T-16, T-17, T-18, T-19, T-20"
     },
     {
       "id": "AG-QUAL-01",
       "category": "Quality",
       "name": "Live Antigravity Parity Dashboard & Regression Suite",
       "reference": "In-app live matrix, telemetry, test runner, visual audit",
-      "current": "Live ParityDashboardView, telemetry tracking, npm run verify, and the automated T-01..T-18 regression/Electron audit suite.",
+      "current": "Live ParityDashboardView, telemetry tracking, npm run verify, run_regression_suite.mjs (T-01..T-20), run_e2e_acceptance_suite.mjs (S01-S15), paidModelAudit.cjs (budget-capped, non-mutating vault), and Electron visual audit (21 checks incl. turnGroupingAndPromptCleanliness).",
       "status": "Working",
       "severity": "P2",
-      "evidence": "npm run verify passed; full regression suite passed 18/18 with zero skips. T-06 light/dark Electron audit passed with empty console error list and screenshots 18/19 reviewed. Real local qwen3:8b tool ? command ? continuation ? final-response proof passed.",
-      "missing": "",
-      "testId": "T-01..T-18"
+      "evidence": "npm.cmd run verify PASS; --quick 18/18 PASS (2 skipped); visual audit 19/20 PASS (CONSOLE_ERRORS=0) + screenshots 23/24; S01-S05, S07, S08, S09, S10 PASS; Paid audit ran cleanly (est. ₹1.68, gemini-3.8-flash PASS, 5 Paid-only models returned Free-tier limit: 0 proving Gravity Studio key lacks active billing).",
+      "missing": "S14 vision PNG failed; Gravity Studio key needs Paid billing enabled in AI Studio; agentActivityRecovery needs seeded CLI run IDs",
+      "testId": "T-01..T-20"
     },
     {
       "id": "AG-VOICE-01",
