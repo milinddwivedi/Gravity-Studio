@@ -34,7 +34,7 @@ build/        # Build icons and assets
 
 ## Runtime State & Keys
 
-- Runtime state (`studio-state.json`, `side-agents.json`, `orchestration-runs.json`, `telemetry.json`) lives in `M:\Free and more usage -AG\.spiral-backups\` or is managed by the app at startup.
+- Runtime state (`studio-state.json`, `side-agents.json`, `orchestration-runs.json`, `telemetry.json`) is managed by the app at startup and stored in the user data directory.
 - API keys (Gemini vault) are stored in `data/gemini-keys.vault.json` — **this file is git-ignored** and must never be committed.
 - Model capability profiles and acceptance test data are also ignored at runtime.
 

@@ -15,3 +15,4 @@ data/e2e-acceptance-*.json
 data/paid-gemini-acceptance.json
 data/real-world-validation-*.json
 data/gemini-keys.vault.json
+.env*
