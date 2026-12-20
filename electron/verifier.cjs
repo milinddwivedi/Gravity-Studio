@@ -466,8 +466,41 @@ async function createGitCheckpoint(projectDir, label = 'checkpoint') {
   };
 }
 
+const _repoMapCache = new Map();
+const REPO_MAP_TTL_MS = 6000;
+
+function invalidateRepoMapCache(projectDir) {
+  if (!projectDir) {
+    _repoMapCache.clear();
+    return;
+  }
+  const prefix = path.resolve(projectDir).toLowerCase() + '|';
+  for (const key of Array.from(_repoMapCache.keys())) {
+    if (key.startsWith(prefix)) _repoMapCache.delete(key);
+  }
+}
+
+function getRepoMapDirStamp(projectDir) {
+  try {
+    const rootMtime = fs.statSync(projectDir).mtimeMs;
+    const srcDir = path.join(projectDir, 'src');
+    const srcMtime = fs.existsSync(srcDir) ? fs.statSync(srcDir).mtimeMs : 0;
+    const memFile = path.join(projectDir, 'PROJECT_MEMORY.md');
+    const memMtime = fs.existsSync(memFile) ? fs.statSync(memFile).mtimeMs : 0;
+    return `${rootMtime}|${srcMtime}|${memMtime}`;
+  } catch {
+    return '';
+  }
+}
+
 function getRepoMap(projectDir, maxPaths = 60) {
   if (!projectDir || !fs.existsSync(projectDir)) return { files: [], memory: '' };
+  const cacheKey = `${path.resolve(projectDir).toLowerCase()}|${maxPaths}`;
+  const dirStamp = getRepoMapDirStamp(projectDir);
+  const cached = _repoMapCache.get(cacheKey);
+  if (cached && cached.stamp === dirStamp && Date.now() - cached.at < REPO_MAP_TTL_MS) {
+    return cached.value;
+  }
   const ignore = new Set([
     'node_modules',
     '.git',
@@ -523,7 +556,13 @@ function getRepoMap(projectDir, maxPaths = 60) {
       memory = fs.readFileSync(memPath, 'utf8').slice(0, 3500);
     } catch {}
   }
-  return { files, memory };
+  const result = { files, memory };
+  _repoMapCache.set(cacheKey, { at: Date.now(), stamp: dirStamp, value: result });
+  if (_repoMapCache.size > 16) {
+    const oldest = _repoMapCache.keys().next().value;
+    _repoMapCache.delete(oldest);
+  }
+  return result;
 }
 
 async function runVerificationGate(projectDir, effort = 'standard', options = {}) {
@@ -701,6 +740,7 @@ module.exports = {
   getFullGitDiff,
   createGitCheckpoint,
   getRepoMap,
+  invalidateRepoMapCache,
   resolvePythonExecutable,
   runPythonAstIntegrityCheck,
   runVerificationGate

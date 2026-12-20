@@ -308,6 +308,7 @@ export interface SessionMessage {
     failoverAttempt?: number;
     localToolContinuation?: boolean;
     isInternalTurn?: boolean;
+    internalRole?: 'planner' | 'replan' | 'fix';
     error?: any;
   };
   agent?: string;
@@ -510,6 +511,7 @@ export interface SideAgentRecord {
 
 export interface PlanApprovalRequest {
   runId: string;
+  sessionID?: string;
   kind?: 'plan' | 'confirmation';
   title: string;
   planMarkdown: string;

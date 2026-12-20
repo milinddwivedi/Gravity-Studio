@@ -82,9 +82,24 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   deleteFile: (payload) => ipcRenderer.invoke('files:delete', payload),
   revealFile: (targetPath) => ipcRenderer.invoke('files:reveal', targetPath),
 
-  // Embedded Browser Capture & App/Plugins/Project Docs
+  // Embedded Browser Capture, Interaction & App/Plugins/Project Docs
   captureWebview: (webContentsId) => ipcRenderer.invoke('browser:capture', webContentsId),
   inspectWebviewDom: (webContentsId) => ipcRenderer.invoke('browser:inspect-dom', webContentsId),
+  clickWebview: (payload) => ipcRenderer.invoke('browser:click', payload),
+  fillWebview: (payload) => ipcRenderer.invoke('browser:fill', payload),
+  waitForWebview: (payload) => ipcRenderer.invoke('browser:wait-for', payload),
+  // Managed Local OCR & Document Tools
+  getDocRuntimeStatus: (opts) => ipcRenderer.invoke('doc:status', opts),
+  setupDocRuntime: () => ipcRenderer.invoke('doc:setup-runtime'),
+  runOcr: (payload) => ipcRenderer.invoke('doc:run-ocr', payload),
+  cancelOcr: (jobId) => ipcRenderer.invoke('doc:cancel-ocr', jobId),
+  extractPdfText: (inputPath) => ipcRenderer.invoke('doc:extract-pdf', inputPath),
+  createPdfDoc: (payload) => ipcRenderer.invoke('doc:create-pdf', payload),
+  createXlsxDoc: (payload) => ipcRenderer.invoke('doc:create-xlsx', payload),
+  readXlsxDoc: (inputPath) => ipcRenderer.invoke('doc:read-xlsx', inputPath),
+  createDocxDoc: (payload) => ipcRenderer.invoke('doc:create-docx', payload),
+  editDocxDoc: (payload) => ipcRenderer.invoke('doc:edit-docx', payload),
+  readDocxDoc: (inputPath) => ipcRenderer.invoke('doc:read-docx', inputPath),
   getPluginsConfigPreview: () => ipcRenderer.invoke('plugins:config-preview'),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   openPath: (dirPath) => ipcRenderer.invoke('shell:open-path', dirPath),
@@ -93,6 +108,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   readProjectDoc: (payload) => ipcRenderer.invoke('project-doc:read', payload),
   writeProjectDoc: (payload) => ipcRenderer.invoke('project-doc:write', payload),
   listPlugins: (options) => ipcRenderer.invoke('plugins:list', options),
+  warmMcp: (directory) => ipcRenderer.invoke('plugins:warm-mcp', directory),
   togglePluginMcp: (payload) => ipcRenderer.invoke('plugins:toggle-mcp', payload),
   connectPluginToken: (payload) => ipcRenderer.invoke('plugins:connect-token', payload),
   launchGitHubLogin: () => ipcRenderer.invoke('plugins:github-login'),

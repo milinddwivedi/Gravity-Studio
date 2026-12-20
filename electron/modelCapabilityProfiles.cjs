@@ -31,7 +31,7 @@ function classifyTask(prompt, { hasImage = false } = {}) {
   if (/\b(review|audit|diff|critic|security|edge cases?)\b/.test(text) && !/\b(and fix|then fix|fix it)\b/.test(text)) return 'review';
   if (/\b(plan|architecture|design|compare|reason|strategy|trade.?off|propose)\b/.test(text)) return 'planning';
   if (/\b(multi.?file|across the project|refactor|build a new|dashboard|feature|implement)\b/.test(text)) return 'multiFile';
-  if (/\b(fix|change|edit|modify|debug|test|verify|code|swap|rename|update|button)\b/.test(text)) return 'coding';
+  if (/\b(fix|change|edit|modify|debug|test|verify|code|swap|rename|update|button|package|executable|installer|script|pdf|excel|xlsx|docx|csv|json|python|html|css|sql|git|push|commit|publish|readme|export|generate)\b/.test(text)) return 'coding';
   if (text.length < 100 && /\b(what|why|how|explain|hello|hi|quick|short|summarize)\b/.test(text)) return 'fast';
   return 'everyday';
 }

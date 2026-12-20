@@ -1020,8 +1020,27 @@ class StudioStore {
     if (stat.isDirectory()) {
       throw new Error('Cannot open a directory as a text file.');
     }
+    const ext = path.extname(String(filePath || '')).toLowerCase();
+    const sizeKb = Math.max(1, Math.round(stat.size / 1024));
+    const binaryExtRx = /\.(?:png|jpe?g|webp|gif|ico|bmp|pdf|docx?|xlsx?|pptx?|zip|tar|gz|7z|rar|exe|dll|pyd|so|dylib|whl|mp3|wav|ogg|mp4|mov|avi|ttf|otf|woff2?|sqlite|db)$/i;
+    if (binaryExtRx.test(ext)) {
+      throw new Error(`BINARY_FILE: Binary or non-text file (${ext}, ${sizeKb} KB). Open with your system app instead of the text editor.`);
+    }
     if (stat.size > 512 * 1024) {
       throw new Error('File is larger than 512 KB');
+    }
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const probeLen = Math.min(4096, stat.size);
+      if (probeLen > 0) {
+        const probe = Buffer.alloc(probeLen);
+        fs.readSync(fd, probe, 0, probeLen, 0);
+        if (probe.includes(0)) {
+          throw new Error(`BINARY_FILE: Binary or non-text file (${ext || 'binary'}, ${sizeKb} KB). Open with your system app instead of the text editor.`);
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
     }
     return fs.readFileSync(filePath, 'utf8');
   }

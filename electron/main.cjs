@@ -14,6 +14,41 @@ const terminal = require('./terminal.cjs');
 const worktrees = require('./worktrees.cjs');
 const ollamaManager = require('./ollamaManager.cjs');
 const { GeminiKeyVault } = require('./geminiKeyVault.cjs');
+const { isSensitivePath } = require('./permissionPolicy.cjs');
+const docEngine = require('./docEngine.cjs');
+
+function assertSafeWorkspaceFileAccess(filePath, { allowReadOnlyArtifact = true } = {}) {
+  const raw = String(filePath || '').trim();
+  if (!raw) throw new Error('File path is required.');
+  const abs = path.resolve(raw);
+  if (isSensitivePath(abs)) {
+    throw new Error(`Blocked access to sensitive path: ${path.basename(abs)}`);
+  }
+  const projectRoots = [
+    ...((store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean)),
+    APP_ROOT,
+    path.resolve(APP_ROOT, '..')
+  ];
+  const insideAny = projectRoots.some((root) => {
+    try {
+      const resolvedRoot = path.resolve(String(root));
+      const rel = path.relative(resolvedRoot, abs);
+      if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+        return false;
+      }
+      if (!allowReadOnlyArtifact && rel.replace(/\\/g, '/').startsWith('.gravity-artifacts/')) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (!insideAny) {
+    throw new Error('Blocked access to file outside registered project folders.');
+  }
+  return abs;
+}
 
 let mainWindow = null;
 let bridge = null;
@@ -1156,6 +1191,136 @@ async function runVisualAudit(win) {
         )
       )
     };
+    // 22. Phase 2: Real Localhost Interactive Browser E2E (fill, click, DOM update, screenshot, error badge, load-error) & OCR UI check
+    {
+      const http = require('http');
+      const localHtml = `<!doctype html><html><head><title>Gravity Browser E2E</title></head><body>
+        <h1>Interactive Test App</h1>
+        <form id="f"><input id="item" placeholder="Item name" /><button id="addBtn" type="submit">Add Item</button></form>
+        <ul id="list"></ul>
+        <button id="errBtn" type="button">Trigger Error</button>
+        <script>
+          document.getElementById('f').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const val = document.getElementById('item').value.trim();
+            if (val) { const li = document.createElement('li'); li.textContent = val; document.getElementById('list').appendChild(li); }
+          });
+          document.getElementById('errBtn').addEventListener('click', () => { console.error('E2E_SIMULATED_CONSOLE_ERROR'); });
+        </script>
+      </body></html>`;
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(localHtml);
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = server.address().port;
+      const appUrl = `http://127.0.0.1:${port}/`;
+      let navLoaded = false;
+      let fillOk = false;
+      let clickOk = false;
+      let domUpdated = false;
+      let captureOk = false;
+      let errorBadgeShown = false;
+      let loadErrorShown = false;
+      try {
+        await win.webContents.executeJavaScript(`window.__gravityAudit && window.__gravityAudit.setRightTab('browser')`);
+        await settle(300);
+        await win.webContents.executeJavaScript(`(() => {
+          const inp = document.querySelector('[data-testid="browser-url-input"]');
+          if (inp) {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(inp, ${JSON.stringify(appUrl)});
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          const go = document.querySelector('[data-testid="browser-go"]');
+          if (go) go.click();
+        })()`);
+        let wvWcId = null;
+        for (let i = 0; i < 20; i++) {
+          await settle(250);
+          const allWc = webContents.getAllWebContents();
+          const guest = allWc.find((c) => c.getType() === 'webview' && c.getURL().startsWith(appUrl));
+          if (guest && !guest.isLoading()) {
+            wvWcId = guest.id;
+            navLoaded = true;
+            break;
+          }
+        }
+        if (wvWcId !== null) {
+          const guest = webContents.fromId(wvWcId);
+          const fillRes = await guest.executeJavaScript(`(() => {
+            const el = document.querySelector('#item');
+            if (!el) return false;
+            el.value = 'Denim Jacket';
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+          })()`).catch(() => false);
+          fillOk = Boolean(fillRes);
+          const clickRes = await guest.executeJavaScript(`(() => {
+            const btn = document.querySelector('#addBtn');
+            if (!btn) return false;
+            btn.click();
+            return true;
+          })()`).catch(() => false);
+          clickOk = Boolean(clickRes);
+          await settle(200);
+          const listText = await guest.executeJavaScript(`(document.querySelector('#list')?.innerText || '')`).catch(() => '');
+          domUpdated = listText.includes('Denim Jacket');
+          const shot = await guest.capturePage();
+          captureOk = shot.toDataURL().startsWith('data:image/png;base64,');
+          await guest.executeJavaScript(`document.querySelector('#errBtn')?.click()`).catch(() => {});
+          await settle(300);
+          errorBadgeShown = await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-testid="browser-error-badge"]'))`);
+          await snap('25-browser-interactive-local.png');
+        }
+        // Check unreachable closed high port load-error overlay (real ERR_CONNECTION_REFUSED)
+        const closedProbe = http.createServer();
+        await new Promise((resolve) => closedProbe.listen(0, '127.0.0.1', resolve));
+        const closedPort = closedProbe.address().port;
+        await new Promise((resolve) => closedProbe.close(resolve));
+        const badUrl = `http://127.0.0.1:${closedPort}/`;
+        await win.webContents.executeJavaScript(`(() => {
+          const inp = document.querySelector('[data-testid="browser-url-input"]');
+          if (inp) {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(inp, ${JSON.stringify(badUrl)});
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          const go = document.querySelector('[data-testid="browser-go"]');
+          if (go) go.click();
+        })()`);
+        for (let i = 0; i < 16; i++) {
+          await settle(250);
+          loadErrorShown = await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-testid="browser-load-error"]'))`);
+          if (loadErrorShown) break;
+        }
+        // Check Playwright status badge inside Browser ⋮ menu
+        await win.webContents.executeJavaScript(`(() => {
+          document.querySelector('[data-testid="browser-more-menu-btn"]')?.click();
+        })()`);
+        await settle(150);
+        await win.webContents.executeJavaScript(`(() => {
+          const btn = Array.from(document.querySelectorAll('[data-testid="browser-more-menu"] button')).find((b) => /Ask AI to Click/i.test(b.innerText || ''));
+          if (btn) btn.click();
+        })()`);
+        await settle(200);
+        const pwBadgeText = await win.webContents.executeJavaScript(`(document.querySelector('[data-testid="playwright-status-badge"]')?.innerText || '')`);
+        uiE2eResults.browserInteractiveAndOcr = {
+          navLoaded,
+          fillOk,
+          clickOk,
+          domUpdated,
+          captureOk,
+          errorBadgeShown,
+          loadErrorShown,
+          pwBadgePresent: Boolean(pwBadgeText),
+          pwBadgeText,
+          pass: Boolean(navLoaded && fillOk && clickOk && domUpdated && captureOk && errorBadgeShown && loadErrorShown && pwBadgeText)
+        };
+      } finally {
+        server.close();
+      }
+    }
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;
@@ -1329,7 +1494,17 @@ function registerIpc() {
   ipcMain.handle('chat:send-prompt', async (_e, payload) => bridge.sendPromptAndWait(payload));
 
   // Orchestrator, Side Agents & Artifacts
-  ipcMain.handle('orchestrator:run', async (_e, payload) => orchestrator.runTask(payload));
+  ipcMain.handle('orchestrator:run', async (_e, payload) => {
+    try {
+      return await orchestrator.runTask(payload);
+} catch (err) {
+      console.error('[orchestrator:run]', err);
+      return {
+        ok: false,
+        error: err?.message || 'Could not complete request.'
+      };
+    }
+  });
   ipcMain.handle('orchestrator:approve-plan', async (_e, { runId, approved, feedback }) =>
     orchestrator.resolvePlanApproval(runId, { approved, feedback })
   );
@@ -1472,20 +1647,19 @@ function registerIpc() {
   ipcMain.handle('files:list', async (_e, dirPath) => store.listFiles(dirPath));
   ipcMain.handle('files:index', async (_e, dirPath) => store.listAllWorkspaceFiles(dirPath));
   ipcMain.handle('files:read', async (_e, filePath) => {
-    if (/(?:^|[\\/])(?:gemini-keys\.vault\.json|[^\\/]+\.vault\.json)$/i.test(String(filePath || ''))) {
-      throw new Error('Blocked reading secret vault file from editor.');
-    }
-    return store.readTextFile(filePath);
+    const safePath = assertSafeWorkspaceFileAccess(filePath, { allowReadOnlyArtifact: true });
+    return store.readTextFile(safePath);
   });
   ipcMain.handle('files:read-data-url', async (_e, filePath) => {
-    if (!filePath || !fs.existsSync(filePath)) {
+    const safePath = assertSafeWorkspaceFileAccess(filePath, { allowReadOnlyArtifact: true });
+    if (!fs.existsSync(safePath)) {
       throw new Error('File not found');
     }
-    const stat = fs.statSync(filePath);
+    const stat = fs.statSync(safePath);
     if (stat.size > 8 * 1024 * 1024) {
       throw new Error('Image exceeds 8 MB preview limit');
     }
-    const ext = path.extname(filePath).toLowerCase();
+    const ext = path.extname(safePath).toLowerCase();
     const mimeMap = {
       '.png': 'image/png',
       '.jpg': 'image/jpeg',
@@ -1498,18 +1672,16 @@ function registerIpc() {
     if (!mime) {
       throw new Error(`Unsupported image extension: ${ext}`);
     }
-    const buf = fs.readFileSync(filePath);
+    const buf = fs.readFileSync(safePath);
     return {
       dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
-      label: path.basename(filePath),
-      fullPath: filePath
+      label: path.basename(safePath),
+      fullPath: safePath
     };
   });
   ipcMain.handle('files:write', async (_e, { filePath, content }) => {
-    if (/(?:^|[\\/])(?:gemini-keys\.vault\.json|[^\\/]+\.vault\.json)$/i.test(String(filePath || ''))) {
-      throw new Error('Blocked writing secret vault file from editor.');
-    }
-    return store.writeTextFile(filePath, content);
+    const safePath = assertSafeWorkspaceFileAccess(filePath, { allowReadOnlyArtifact: false });
+    return store.writeTextFile(safePath, content);
   });
   ipcMain.handle('files:create', async (_e, { dirPath, relativePath, initialContent }) =>
     store.createNewFile(dirPath, relativePath, initialContent)
@@ -1611,7 +1783,7 @@ function registerIpc() {
       await bridge.start();
       emitToRenderer({ type: 'engine-ready' });
       return { ok: true };
-    } catch (err) {
+} catch (err) {
       return { ok: false, error: err?.message || 'Restart failed' };
     }
   });
@@ -1649,6 +1821,114 @@ function registerIpc() {
       screenshotDataUrl: dataUrl
     };
   });
+
+  ipcMain.handle('browser:click', async (_e, { webContentsId, selector, text } = {}) => {
+    const wc = webContents.fromId(Number(webContentsId));
+    if (!wc || wc.isDestroyed()) throw new Error('Browser view is not ready yet');
+    const res = await wc.executeJavaScript(`((sel, txt) => {
+      let el = null;
+      if (sel) el = document.querySelector(sel);
+      if (!el && txt) {
+        const needle = String(txt).trim().toLowerCase();
+        const nodes = Array.from(document.querySelectorAll('button,a,input[type="submit"],input[type="button"],[role="button"]'));
+        el = nodes.find((n) => ((n.innerText || n.value || n.getAttribute('aria-label') || '').trim().toLowerCase().includes(needle)));
+      }
+      if (!el) return { ok: false, error: 'Element not found' };
+      el.scrollIntoView({ block: 'center' });
+      el.click();
+      return { ok: true, tag: el.tagName, text: (el.innerText || el.value || '').trim().slice(0, 120) };
+    })(${JSON.stringify(selector || '')}, ${JSON.stringify(text || '')})`);
+    return res;
+  });
+
+  ipcMain.handle('browser:fill', async (_e, { webContentsId, selector, value, submit = false } = {}) => {
+    const wc = webContents.fromId(Number(webContentsId));
+    if (!wc || wc.isDestroyed()) throw new Error('Browser view is not ready yet');
+    const res = await wc.executeJavaScript(`((sel, val, doSubmit) => {
+      const el = document.querySelector(sel);
+      if (!el) return { ok: false, error: 'Input not found: ' + sel };
+      el.focus();
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, String(val));
+      else el.value = String(val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      if (doSubmit) {
+        if (el.form && typeof el.form.requestSubmit === 'function') el.form.requestSubmit();
+        else if (el.form) el.form.submit();
+        else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      }
+      return { ok: true, value: String(el.value) };
+    })(${JSON.stringify(selector || '')}, ${JSON.stringify(value ?? '')}, ${Boolean(submit)})`);
+    return res;
+  });
+
+  ipcMain.handle('browser:wait-for', async (_e, { webContentsId, selector, text, timeoutMs = 5000 } = {}) => {
+    const wc = webContents.fromId(Number(webContentsId));
+    if (!wc || wc.isDestroyed()) throw new Error('Browser view is not ready yet');
+    const deadline = Date.now() + Math.max(250, Math.min(20000, Number(timeoutMs) || 5000));
+    while (Date.now() < deadline) {
+      const found = await wc.executeJavaScript(`((sel, txt) => {
+        if (sel && document.querySelector(sel)) return true;
+        if (txt && (document.body?.innerText || '').includes(txt)) return true;
+        return false;
+      })(${JSON.stringify(selector || '')}, ${JSON.stringify(text || '')})`).catch(() => false);
+      if (found) return { ok: true };
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    return { ok: false, error: 'Timed out waiting for element/text.' };
+  });
+
+  // Managed Local OCR & Document Tools IPC
+  ipcMain.handle('doc:status', async (_e, opts) => docEngine.getDocRuntimeStatus({ force: Boolean(opts?.force) }));
+  ipcMain.handle('doc:setup-runtime', async () =>
+    docEngine.setupDocRuntime((progress) => emitToRenderer({ type: 'doc-setup-progress', ...progress }))
+  );
+  ipcMain.handle('doc:run-ocr', async (_e, payload = {}) => {
+    const safeInput = assertSafeWorkspaceFileAccess(payload.inputPath, { allowReadOnlyArtifact: true });
+    const exportTextPath = payload.exportTextPath
+      ? assertSafeWorkspaceFileAccess(payload.exportTextPath, { allowReadOnlyArtifact: false })
+      : '';
+    const exportSearchablePdfPath = payload.exportSearchablePdfPath
+      ? assertSafeWorkspaceFileAccess(payload.exportSearchablePdfPath, { allowReadOnlyArtifact: false })
+      : '';
+    return docEngine.runOcr({
+      jobId: payload.jobId || null,
+      inputPath: safeInput,
+      exportTextPath,
+      exportSearchablePdfPath,
+      dpi: payload.dpi || 200,
+      lowConfidenceThreshold: payload.lowConfidenceThreshold || 0.72,
+      onProgress: (progress) => emitToRenderer({ type: 'doc-ocr-progress', ...progress })
+    });
+  });
+  ipcMain.handle('doc:cancel-ocr', async (_e, jobId) => docEngine.cancelOcr(jobId));
+  ipcMain.handle('doc:extract-pdf', async (_e, inputPath) =>
+    docEngine.extractPdfText(assertSafeWorkspaceFileAccess(inputPath, { allowReadOnlyArtifact: true }))
+  );
+  ipcMain.handle('doc:create-pdf', async (_e, { outputPath, spec } = {}) =>
+    docEngine.createPdf(assertSafeWorkspaceFileAccess(outputPath, { allowReadOnlyArtifact: false }), spec || {})
+  );
+  ipcMain.handle('doc:create-xlsx', async (_e, { outputPath, spec } = {}) =>
+    docEngine.createXlsx(assertSafeWorkspaceFileAccess(outputPath, { allowReadOnlyArtifact: false }), spec || {})
+  );
+  ipcMain.handle('doc:read-xlsx', async (_e, inputPath) =>
+    docEngine.readXlsx(assertSafeWorkspaceFileAccess(inputPath, { allowReadOnlyArtifact: true }))
+  );
+  ipcMain.handle('doc:create-docx', async (_e, { outputPath, spec } = {}) =>
+    docEngine.createDocx(assertSafeWorkspaceFileAccess(outputPath, { allowReadOnlyArtifact: false }), spec || {})
+  );
+  ipcMain.handle('doc:edit-docx', async (_e, { inputPath, outputPath, spec } = {}) =>
+    docEngine.editDocx(
+      assertSafeWorkspaceFileAccess(inputPath, { allowReadOnlyArtifact: true }),
+      outputPath ? assertSafeWorkspaceFileAccess(outputPath, { allowReadOnlyArtifact: false }) : '',
+      spec || {}
+    )
+  );
+  ipcMain.handle('doc:read-docx', async (_e, inputPath) =>
+    docEngine.readDocx(assertSafeWorkspaceFileAccess(inputPath, { allowReadOnlyArtifact: true }))
+  );
 
   ipcMain.handle('shell:open-external', async (_e, url) => {
     if (url && /^https?:\/\//i.test(url)) {
@@ -1728,9 +2008,16 @@ function registerIpc() {
     integrations.listPlugins({
       bridge,
       directory: (opts && opts.directory) || APP_ROOT,
-      liveProbe: Boolean(opts && opts.liveProbe)
+      liveProbe: Boolean(opts && opts.liveProbe),
+      warmUp: Boolean(opts && opts.warmUp)
     })
   );
+  ipcMain.handle('plugins:warm-mcp', async (_e, directory) => {
+    const targetDir = directory || APP_ROOT;
+    const pw = await integrations.ensurePlaywrightMcpReady({ bridge, directory: targetDir });
+    const list = await integrations.listPlugins({ bridge, directory: targetDir, liveProbe: false, warmUp: true });
+    return { ...list, playwrightReady: pw };
+  });
   ipcMain.handle('plugins:toggle-mcp', async (_e, { pluginId, enabled, directory }) => {
     const targetDir = directory || APP_ROOT;
     const res = await integrations.togglePluginMcp(pluginId, enabled, {
@@ -1894,7 +2181,7 @@ function registerIpc() {
           await bridge.start();
           emitToRenderer({ type: 'engine-ready' });
         }
-      } catch (err) {
+} catch (err) {
         return { ...result, warning: `Ollama is reachable, but the model list could not refresh: ${err?.message || err}` };
       }
     }
@@ -2000,7 +2287,7 @@ app.whenReady().then(async () => {
     try {
       const { runPaidModelAudit } = require('./paidModelAudit.cjs');
       await runPaidModelAudit({ appRoot: APP_ROOT, geminiVault });
-    } catch (err) {
+} catch (err) {
       console.error('PAID_AUDIT_ERROR:', err?.message || err);
     }
     app.quit();

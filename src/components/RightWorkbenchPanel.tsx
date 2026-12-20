@@ -43,6 +43,7 @@ import {
 import { BrowserPanel } from './BrowserPanel';
 import { CustomizePanel } from './CustomizePanel';
 import { FilesPanel } from './FilesPanel';
+import { OcrToolsBar } from './OcrToolsBar';
 import { NotepadPanel } from './NotepadPanel';
 import { PlanArtifactsPanel } from './PlanArtifactsPanel';
 import { SideAgentsPanel } from './SideAgentsPanel';
@@ -217,6 +218,8 @@ interface RightWorkbenchPanelProps {
   onOpenBrowserUrl: (url: string) => void;
   onOpenPluginsView: () => void;
   playwrightConnected?: boolean;
+  playwrightStatus?: string;
+  onStartPlaywright?: () => Promise<any>;
   workspaceFiles: string[];
   changedFilesCount: number;
   backgroundTasks: BackgroundTaskEntry[];
@@ -296,6 +299,8 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     onOpenBrowserUrl,
     onOpenPluginsView,
     playwrightConnected,
+    playwrightStatus,
+    onStartPlaywright,
     workspaceFiles,
     changedFilesCount,
     backgroundTasks,
@@ -630,7 +635,12 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
       await refreshPerFileDiff(filePath);
     } catch (err: any) {
       if (seq !== fileLoadSeqRef.current) return;
-      setFileError(err?.message || 'File not found or binary');
+      const msg = String(err?.message || 'File not found or binary');
+      setFileError(
+        msg.includes('BINARY_FILE:')
+          ? msg.replace(/^.*BINARY_FILE:\s*/i, '')
+          : msg
+      );
       setFileContent('');
       setPerFileDiff(null);
     } finally {
@@ -2042,8 +2052,41 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                     <Loader2 size={13} className="pulse-dot" /> Loading file...
                   </div>
                 ) : fileError ? (
-                  <div style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: 'var(--md-sys-color-error)' }}>
-                    {fileError}
+                  <div style={{ padding: 28, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, textAlign: 'center', fontSize: 12.5 }}>
+                    <span className="m3-chip" style={{ fontSize: 11, fontFamily: 'var(--md-font-mono)' }}>
+                      {(activeTab.filePath?.split('.').pop() || 'FILE').toUpperCase()}
+                    </span>
+                    <div style={{ color: 'var(--md-sys-color-on-surface)', fontWeight: 500 }}>
+                      {activeTab.filePath?.split(/[\\/]/).pop()}
+                    </div>
+                    <div style={{ color: 'var(--md-sys-color-on-surface-variant)', maxWidth: 320 }}>
+                      {fileError}
+                    </div>
+                    {activeTab.filePath && (
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                        <button
+                          className="m3-btn m3-btn-filled"
+                          style={{ height: 30, fontSize: 12, padding: '0 12px' }}
+                          onClick={() => window.gravityAPI.openPath(resolveAbsPath(projectPath, activeTab.filePath!))}
+                        >
+                          Open with System App
+                        </button>
+                        <button
+                          className="m3-chip"
+                          style={{ height: 30, fontSize: 12, padding: '0 12px' }}
+                          onClick={() => window.gravityAPI.revealFile(resolveAbsPath(projectPath, activeTab.filePath!))}
+                        >
+                          <FolderOpen size={12} /> Show in Folder
+                        </button>
+                      </div>
+                    )}
+                    {activeTab.filePath && (
+                      <OcrToolsBar
+                        filePath={resolveAbsPath(projectPath, activeTab.filePath)}
+                        onSendToChat={(text) => onInsertMention(`${activeTab.filePath}\n\n${text.slice(0, 2000)}`)}
+                        onNotify={onNotify}
+                      />
+                    )}
                   </div>
                 ) : fileViewMode === 'diff' && perFileDiff ? (
                   <pre style={{ margin: 0, padding: '8px 0', fontFamily: 'var(--md-font-mono)', fontSize: 11.5, lineHeight: 1.5 }}>
@@ -2937,6 +2980,9 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
               isActive={activeTab.kind === 'browser'}
               onNotify={onNotify}
               playwrightConnected={playwrightConnected}
+              playwrightStatus={playwrightStatus}
+              onStartPlaywright={onStartPlaywright}
+              onOpenPluginsView={onOpenPluginsView}
             />
           </div>
         )}

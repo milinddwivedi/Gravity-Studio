@@ -118,7 +118,7 @@ function runHookProcess(command, cwd, payload, timeoutMs = 8000) {
   return new Promise((resolve) => {
     const isWin = process.platform === 'win32';
     const bin = isWin ? process.env.ComSpec || 'cmd.exe' : '/bin/sh';
-    const args = isWin ? ['/d', '/s', '/c', command] : ['-c', command];
+    const args = isWin ? ['/d', '/s', '/c', `"${command}"`] : ['-c', command];
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -133,6 +133,7 @@ function runHookProcess(command, cwd, payload, timeoutMs = 8000) {
         cwd: cwd || process.cwd(),
         env: getSafeEnv(),
         windowsHide: true,
+        windowsVerbatimArguments: isWin,
         stdio: ['pipe', 'pipe', 'pipe']
       });
     } catch (err) {
@@ -260,8 +261,32 @@ async function runPostActionHooks({ action, target = '', command = '', ok = true
   return { ok: warnings.length === 0, warnings, hookLogs };
 }
 
+async function runStopHooks({ projectDir = '', ok = true, summary = '', intent = '' } = {}) {
+  const hookLogs = [];
+  const discovered = discoverHooks(projectDir);
+  if (!Array.isArray(discovered.stopHooks) || discovered.stopHooks.length === 0) {
+    return { ok: true, hookLogs };
+  }
+  for (const hook of discovered.stopHooks) {
+    const res = await runHookProcess(
+      hook.command,
+      projectDir,
+      { phase: 'Stop', ok: Boolean(ok), summary: String(summary || '').slice(0, 500), intent: String(intent || '') },
+      Math.min(5000, Number(hook.timeoutMs) || 5000)
+    );
+    hookLogs.push({
+      hook: hook.name || hook.command,
+      phase: 'Stop',
+      status: res.ok ? 'ok' : 'warning',
+      reason: res.ok ? 'Passed' : (res.stderr || res.stdout || `exit ${res.exitCode}`).slice(0, 180)
+    });
+  }
+  return { ok: hookLogs.every((h) => h.status === 'ok'), hookLogs };
+}
+
 module.exports = {
   discoverHooks,
   runPreActionHooks,
-  runPostActionHooks
+  runPostActionHooks,
+  runStopHooks
 };

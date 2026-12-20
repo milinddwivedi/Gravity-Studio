@@ -14,6 +14,7 @@ const VERCEL_MCP_URL = 'https://mcp.vercel.com';
 const SUPABASE_MCP_URL = 'https://mcp.supabase.com/mcp';
 const CONTEXT7_MCP_URL = 'https://mcp.context7.com/mcp';
 const VERCEL_REST_MCP_SCRIPT = path.resolve(__dirname, 'vercelRestMcp.cjs');
+const GRAVITY_TOOLS_MCP_SCRIPT = path.resolve(__dirname, 'gravityToolsMcp.cjs');
 
 const BUILTIN_PLUGINS = [
   {
@@ -181,6 +182,28 @@ const BUILTIN_PLUGINS = [
     docsUrl: 'https://github.com/modelcontextprotocol/servers-archived/tree/main/src/postgres',
     tokenUrl: 'https://supabase.com/dashboard',
     tokenPlaceholder: 'postgresql://user:pass@host:5432/db'
+  },
+  {
+    id: 'gravity-tools',
+    name: 'Local OCR & Document Tools',
+    category: 'custom',
+    description:
+      'Runs 100% local, offline OCR (PDF/images + searchable PDF export), styled PDF reports, formula-bearing Excel (.xlsx), Word (.docx), ZIP, and batch file tools.',
+    mcpServerName: 'gravity-tools',
+    transportLabel: 'Local MCP (Built-in)',
+    authType: 'mcp-only',
+    domains: ['Local Machine (Offline)'],
+    quickPrompts: [
+      'Check if my local OCR and document engine is ready',
+      'Run offline OCR on a scanned PDF and export a searchable PDF',
+      'Generate a styled PDF report and Excel inventory workbook'
+    ],
+    skillPluginNames: [],
+    permissionsSummary: {
+      read: 'Read PDFs, images, Office files, and ZIP archives inside your project (zero cloud uploads).',
+      write: 'Create/export OCR text, searchable PDFs, styled PDF/XLSX/DOCX files, ZIP archives, and batch edits.'
+    },
+    docsUrl: 'https://github.com/milinddwivedi/Gravity-Studio'
   }
 ];
 
@@ -328,6 +351,40 @@ function launchGitHubBrowserLogin() {
 function isLocalVercelBridgeCfg(serverCfg) {
   if (!serverCfg || serverCfg.type !== 'local' || !Array.isArray(serverCfg.command)) return false;
   return serverCfg.command.some((arg) => String(arg || '').toLowerCase().includes('vercelrestmcp.cjs'));
+}
+
+function isLocalGravityToolsBridgeCfg(serverCfg) {
+  if (!serverCfg || serverCfg.type !== 'local' || !Array.isArray(serverCfg.command)) return false;
+  return serverCfg.command.some((arg) => String(arg || '').toLowerCase().includes('gravitytoolsmcp.cjs'));
+}
+
+function getLocalGravityTools() {
+  try {
+    const mod = require('./gravityToolsMcp.cjs');
+    return (mod.getGravityToolsMcpTools() || []).map((t) => t.name);
+  } catch {
+    return [];
+  }
+}
+
+function ensureGravityToolsMcpConfigured() {
+  try {
+    if (!fs.existsSync(GRAVITY_TOOLS_MCP_SCRIPT)) return false;
+    const cfg = readOpenCodeConfig();
+    if (!cfg.mcp) cfg.mcp = {};
+    if (!cfg.mcp.servers) cfg.mcp.servers = {};
+    const cur = cfg.mcp.servers['gravity-tools'];
+    if (cur && (cur.disabled === true || cur.enabled === false)) return false;
+    const desired = { type: 'local', command: ['node', GRAVITY_TOOLS_MCP_SCRIPT] };
+    if (!cur || JSON.stringify(cur.command) !== JSON.stringify(desired.command)) {
+      cfg.mcp.servers['gravity-tools'] = desired;
+      writeOpenCodeConfig(cfg);
+      return true;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function getLocalVercelTools() {
@@ -501,17 +558,68 @@ function normalizeLiveMcpItems(raw) {
   return map;
 }
 
-async function getLiveMcpMap(bridge, directory) {
+async function getLiveMcpMap(bridge, directory, { warmUp = false, expectedServers = [] } = {}) {
   if (!bridge || !bridge.started || typeof bridge.listMcpServers !== 'function') {
     return { available: false, map: new Map() };
   }
   try {
-    const raw = await bridge.listMcpServers(directory);
-    const map = normalizeLiveMcpItems(raw);
+    let raw = await bridge.listMcpServers(directory);
+    let map = normalizeLiveMcpItems(raw);
+    const missingExpected = expectedServers.filter((name) => !map.has(name));
+    if (warmUp && (map.size === 0 || missingExpected.length > 0) && typeof bridge.warmUpMcp === 'function') {
+      await bridge.warmUpMcp(directory, { waitMs: 6500, expectedServers });
+      raw = await bridge.listMcpServers(directory);
+      map = normalizeLiveMcpItems(raw);
+    }
     return { available: true, map };
   } catch {
     return { available: false, map: new Map() };
   }
+}
+
+async function ensurePlaywrightMcpReady({ bridge = null, directory = undefined } = {}) {
+  const cfg = readOpenCodeConfig();
+  const pwCfg = cfg?.mcp?.servers?.playwright;
+  const enabled = Boolean(pwCfg && pwCfg.enabled !== false && pwCfg.disabled !== true);
+  if (!enabled) {
+    return {
+      ok: false,
+      status: 'disabled',
+      error: 'Playwright Browser Agent is disabled. Enable it in Plugins first.'
+    };
+  }
+  const hasChrome =
+    fs.existsSync('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe') ||
+    fs.existsSync('C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe') ||
+    fs.existsSync('C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe') ||
+    process.platform !== 'win32';
+  if (!hasChrome) {
+    return {
+      ok: false,
+      status: 'error',
+      error: 'Chrome or Edge was not found on this PC. Install Google Chrome to run the Playwright Browser Agent.'
+    };
+  }
+  if (!bridge || !bridge.started) {
+    return {
+      ok: false,
+      status: 'saved_not_loaded',
+      error: 'Gravity Studio coding engine is still starting. Retry in a moment.'
+    };
+  }
+  const live = await getLiveMcpMap(bridge, directory, { warmUp: true, expectedServers: ['playwright'] });
+  const entry = live.map.get('playwright');
+  if (entry?.status === 'connected') {
+    return { ok: true, status: 'connected', error: '' };
+  }
+  if (entry?.status === 'failed' || entry?.status === 'error') {
+    return { ok: false, status: 'error', error: entry.error || 'Playwright MCP failed to start.' };
+  }
+  return {
+    ok: false,
+    status: entry?.status || 'saved_not_loaded',
+    error: 'Playwright MCP is still warming up. Retry in a few seconds.'
+  };
 }
 
 function extractBearerFromServerCfg(serverCfg) {
@@ -521,12 +629,19 @@ function extractBearerFromServerCfg(serverCfg) {
 }
 
 async function listPlugins(options = {}) {
-  const { bridge = null, directory = undefined, liveProbe = false } = options || {};
+  const { bridge = null, directory = undefined, liveProbe = false, warmUp = false } = options || {};
+  ensureGravityToolsMcpConfigured();
   const cfg = readOpenCodeConfig();
   const servers = (cfg.mcp && cfg.mcp.servers) || {};
+  const expectedEnabledLocal = Object.entries(servers)
+    .filter(([, srv]) => srv && srv.enabled !== false && srv.disabled !== true && srv.type === 'local')
+    .map(([name]) => name);
   const [gh, liveMcp] = await Promise.all([
     getGitHubCliStatus(),
-    getLiveMcpMap(bridge, directory)
+    getLiveMcpMap(bridge, directory, {
+      warmUp: Boolean(liveProbe || warmUp),
+      expectedServers: expectedEnabledLocal
+    })
   ]);
   const checkedAt = liveProbe || liveMcp.available ? Date.now() : undefined;
 
@@ -604,6 +719,17 @@ async function listPlugins(options = {}) {
         })
       );
     }
+    // Gravity Studio Local OCR & Document Tools MCP
+    const gtCfg = servers['gravity-tools'];
+    if (gtCfg && gtCfg.disabled !== true && gtCfg.enabled !== false && isLocalGravityToolsBridgeCfg(gtCfg)) {
+      const localTools = getLocalGravityTools();
+      const scriptExists = fs.existsSync(GRAVITY_TOOLS_MCP_SCRIPT);
+      probeResults['gravity-tools'] = {
+        mcp: scriptExists
+          ? { ok: true, status: 'connected', toolCount: localTools.length, tools: localTools }
+          : { ok: false, status: 'error', error: 'Local gravityToolsMcp.cjs script missing.' }
+      };
+    }
     await Promise.all(tasks);
   }
 
@@ -639,6 +765,11 @@ async function listPlugins(options = {}) {
 
     if (vercelIsLocal && !tools) {
       tools = getLocalVercelTools();
+      toolCount = tools.length;
+    }
+    const gravityIsLocal = meta.id === 'gravity-tools' && isLocalGravityToolsBridgeCfg(serverCfg);
+    if (gravityIsLocal && !tools) {
+      tools = getLocalGravityTools();
       toolCount = tools.length;
     }
 
@@ -681,6 +812,9 @@ async function listPlugins(options = {}) {
       }
     } else {
       runtimeStatus = 'saved_not_loaded';
+      if (serverCfg?.type === 'local' && !vercelIsLocal) {
+        runtimeError = 'Starts automatically inside Gravity Studio\'s coding engine.';
+      }
     }
 
     // Specific helpful note only if user is still pointing at remote mcp.vercel.com
@@ -849,6 +983,15 @@ async function buildMcpEntry(pluginId) {
       }
     };
   }
+  if (pluginId === 'gravity-tools') {
+    return {
+      ok: true,
+      entry: {
+        type: 'local',
+        command: ['node', GRAVITY_TOOLS_MCP_SCRIPT]
+      }
+    };
+  }
   if (pluginId === 'github') {
     const token = readWindowsUserEnv('GITHUB_PERSONAL_ACCESS_TOKEN') || (await getGitHubCliToken());
     if (!token) {
@@ -1000,6 +1143,8 @@ module.exports = {
   getGitHubCliStatus,
   launchGitHubBrowserLogin,
   listPlugins,
+  ensurePlaywrightMcpReady,
+  ensureGravityToolsMcpConfigured,
   getPluginChatContextSummary,
   togglePluginMcp,
   connectPluginToken,
@@ -1009,5 +1154,6 @@ module.exports = {
   tokenizeCommand,
   sanitizeErrorText,
   normalizeLiveMcpItems,
-  VERCEL_REST_MCP_SCRIPT
+  VERCEL_REST_MCP_SCRIPT,
+  GRAVITY_TOOLS_MCP_SCRIPT
 };

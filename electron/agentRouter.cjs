@@ -124,13 +124,16 @@ const BUILTIN_ROUTING_PROFILES = {
       'environment variable', 'environment variables', 'supabase table', 'supabase tables',
       'supabase auth', 'rls policy', 'row level security', 'live site', 'custom domain',
       'database migration', 'postgres migration', 'preview url', 'deploy failed',
-      'deployment failed', 'ci cd'
+      'deployment failed', 'ci cd', 'github.com', 'push to github', 'publish to github',
+      'publish my', 'publish this', 'git push', 'git commit', 'git status', 'git remote',
+      'default branch', 'master branch', 'main branch', 'push local', 'remote main'
     ],
     keywords: [
       'deploy', 'deployment', 'deployments', 'vercel', 'github', 'supabase',
       'database', 'migration', 'migrations', 'hosting', 'domain', 'dns', 'ssl',
       'postgres', 'sql', 'rls', 'pr', 'repository', 'webhook', 'oauth', 'mcp',
-      'cloud', 'netlify', 'cloudflare', 'production', 'staging'
+      'cloud', 'netlify', 'cloudflare', 'production', 'staging',
+      'git', 'push', 'commit', 'publish', 'remote', 'branch', 'branches', 'origin'
     ],
     negativePhrases: ['css layout', 'tab order', 'border radius', 'font size'],
     negativeKeywords: [],
@@ -141,7 +144,8 @@ const BUILTIN_ROUTING_PROFILES = {
     strongPhrases: [
       'user guide', 'release notes', 'landing page copy', 'onboarding text',
       'help doc', 'help docs', 'empty state copy', 'ui copy', 'button text',
-      'clearer readme', 'update readme', 'write a readme'
+      'clearer readme', 'update readme', 'write a readme', 'write a clear readme',
+      'create a readme', 'readme.md'
     ],
     keywords: [
       'readme', 'documentation', 'docs', 'changelog', 'copywriting', 'headline',
@@ -287,12 +291,19 @@ const BUILTIN_ROUTING_PROFILES = {
   'self-enhancer': {
     label: 'Gravity Studio self-enhancement',
     strongPhrases: [
-      'gravity studio', 'enhance this app', 'self-enhance', 'self enhance',
-      'improve gravity', 'update gravity studio'
+      'enhance gravity studio', 'improve gravity studio', 'update gravity studio',
+      'fix gravity studio', 'upgrade gravity studio', 'enhance this app',
+      'self-enhance', 'self enhance'
     ],
     keywords: ['self-enhancer', 'self-enhance'],
-    negativePhrases: [],
-    negativeKeywords: [],
+    negativePhrases: [
+      'github.com', 'push to github', 'publish to github', 'git push',
+      'git status', 'git commit', 'git remote', 'vercel deploy', 'supabase table'
+    ],
+    negativeKeywords: [
+      'github', 'vercel', 'supabase', 'git', 'repository',
+      'commit', 'push', 'publish', 'remote'
+    ],
     intentBoosts: {}
   }
 };
@@ -554,7 +565,15 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
     ? expandPromptTokens(nonBugTokens)
     : expandedTokens;
   const intent = String(opts.intent || '').toLowerCase();
-  const mentionedFiles = Array.isArray(opts.mentionedFiles) ? opts.mentionedFiles : [];
+  const inferredFiles = [];
+  const fileMentionRx = /\b(?:readme\.md|[a-z0-9._/-]+\.(?:tsx?|jsx?|cjs|mjs|css|scss|sass|less|sql|prisma|md|mdx|txt))\b/gi;
+  let fm;
+  while ((fm = fileMentionRx.exec(rawPrompt)) !== null) {
+    if (inferredFiles.length < 8) inferredFiles.push(fm[0]);
+  }
+  const mentionedFiles = Array.isArray(opts.mentionedFiles) && opts.mentionedFiles.length > 0
+    ? opts.mentionedFiles
+    : inferredFiles;
   const previousAgentId = opts.previousAgentId ? String(opts.previousAgentId) : '';
   const connectedMcps = new Set(
     (Array.isArray(opts.connectedMcps) ? opts.connectedMcps : []).map((n) => String(n || '').toLowerCase())

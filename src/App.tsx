@@ -88,6 +88,22 @@ const FALLBACK_NOTES: ProjectNotesState = {
   ]
 };
 
+function buildSmartChatTitle(prompt: string): string {
+  let s = String(prompt || '').trim();
+  if (!s) return 'Coding Chat';
+  s = s.replace(/^\/(?:grill|enhance|plan|browser|review)\b\s*/i, '');
+  s = s.replace(/https?:\/\/github\.com\/[^\s/]+\/([^\s/?#]+)/gi, '$1');
+  s = s.replace(/https?:\/\/\S+/gi, '');
+  s = s.replace(/\s+/g, ' ').trim();
+  s = s.replace(/^(?:i\s+want\s+to|please|can\s+you|could\s+you|help\s+me\s+to|help\s+me|let'?s)\s+/i, '').trim();
+  if (!s) return 'Coding Chat';
+  s = s.charAt(0).toUpperCase() + s.slice(1);
+  if (s.length <= 44) return s;
+  const cut = s.slice(0, 44);
+  const lastSpace = cut.lastIndexOf(' ');
+  return (lastSpace >= 18 ? cut.slice(0, lastSpace) : cut).replace(/[,:;.\-–—]+$/, '').trim();
+}
+
 const DEFAULT_BROWSER_STATE: ProjectBrowserState = {
   activeTabId: 'tab-1',
   tabs: [{ id: 'tab-1', title: 'Example', url: 'https://example.com' }]
@@ -273,6 +289,7 @@ export default function App() {
   const [verification, setVerification] = useState<VerificationResult | null>(null);
   const [verifyingNow, setVerifyingNow] = useState(false);
   const [planApproval, setPlanApproval] = useState<PlanApprovalRequest | null>(null);
+  const sendLockRef = useRef<boolean>(false);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [pendingAttachment, setPendingAttachment] = useState<{
     dataUrl: string;
@@ -427,6 +444,8 @@ export default function App() {
       (m) => isPaidActive || !m.freeTierZeroQuota
     );
     const isOfflineSelected = selectedModelKey.startsWith('ollama/');
+    const isExplicitManualModel = Boolean(selectedModelKey && selectedModelKey !== 'gravity/auto');
+    const followChatModel = studioState?.settings.builderFollowsChatModel !== false;
     const hasGoogleModel = selectedModelKey.startsWith('google/') && eligibleGoogle.length > 0;
     const hasCustomModel = (role: keyof typeof defaults) =>
       Boolean(saved[role] && saved[role] !== defaults[role]);
@@ -435,13 +454,14 @@ export default function App() {
       !key || key === 'gravity/auto' || models.length === 0 || models.some((m) => m.key === key);
 
     const pickRole = (role: keyof typeof defaults, fallback: string) => {
-      const safeFallback = modelExists(fallback)
-        ? fallback
+      const targetFallback = isExplicitManualModel && followChatModel ? selectedModelKey : fallback;
+      const safeFallback = modelExists(targetFallback)
+        ? targetFallback
         : models.find((m) => m.key === 'opencode/deepseek-v4.1-flash-free')?.key ||
           models.find((m) => m.key !== 'gravity/auto')?.key ||
-          fallback;
+          targetFallback;
       const configured = saved[role];
-      if (hasCustomModel(role) && modelExists(configured)) return configured;
+      if (!followChatModel && hasCustomModel(role) && modelExists(configured)) return configured;
       return isOfflineSelected ? selectedModelKey : safeFallback;
     };
 
@@ -744,7 +764,10 @@ export default function App() {
   const refreshSessions = useCallback(async (projectDir?: string) => {
     if (!projectDir) return;
     try {
-      const list = await window.gravityAPI.listSessions(projectDir);
+      const rawList = await window.gravityAPI.listSessions(projectDir);
+      const list = (Array.isArray(rawList) ? rawList : []).filter(
+        (s: any) => !(s?.parentID || s?.parentId || s?.parent_id)
+      );
       setSessions(list);
       if (list.length > 0) {
         setActiveSessionId((prev) =>
@@ -883,8 +906,12 @@ export default function App() {
                 model: String(evt.model || ''),
                 elapsedMs: Number(evt.elapsedMs || 0),
                 sinceLastProgressMs: Number(evt.sinceLastProgressMs || 0),
+                timeToFirstTokenMs: typeof evt.timeToFirstTokenMs === 'number' ? evt.timeToFirstTokenMs : null,
                 hasOutput: Boolean(evt.hasOutput),
                 activeToolCount: Number(evt.activeToolCount || 0),
+                completedToolCount: Number(evt.completedToolCount || 0),
+                activeState: typeof evt.activeState === 'string' ? evt.activeState : undefined,
+                ollamaActiveModel: evt.ollamaActiveModel ? String(evt.ollamaActiveModel) : null,
                 maxWaitMs: Number(evt.maxWaitMs || 0),
                 idleWaitMs: Number(evt.idleWaitMs || 0)
               }
@@ -930,7 +957,15 @@ export default function App() {
             return copy;
           });
         } else if (evt.type === 'plan-approval-needed') {
-          setPlanApproval(evt.approval || null);
+          const incoming = evt.approval || null;
+          if (incoming) {
+            setPlanApproval({
+              ...incoming,
+              sessionID: incoming.sessionID || activeSessionIdRef.current || undefined
+            });
+          } else {
+            setPlanApproval(null);
+          }
         } else if (evt.type === 'artifact-created' && evt.artifact) {
           setArtifacts((prev) => [evt.artifact, ...prev.filter((a) => a.id !== evt.artifact.id)]);
         } else if (evt.type === 'ollama-pull-progress' && evt.tag) {
@@ -1916,6 +1951,15 @@ export default function App() {
 
   const handleDeleteSession = async (sessionId: string) => {
     await window.gravityAPI.deleteSession(sessionId);
+    if (studioState) {
+      const nextTitles = { ...(studioState.settings.sessionTitles || {}) };
+      delete nextTitles[sessionId];
+      await updateSettings({
+        pinnedSessionIds: (studioState.settings.pinnedSessionIds || []).filter((id) => id !== sessionId),
+        archivedSessionIds: (studioState.settings.archivedSessionIds || []).filter((id) => id !== sessionId),
+        sessionTitles: nextTitles
+      });
+    }
     if (activeSessionId === sessionId) {
       setActiveSessionId(null);
       setMessages([]);
@@ -1937,9 +1981,10 @@ export default function App() {
   };
 
   const handleSend = async (rawText: string, overrideModelKey?: string) => {
-    if (!activeProject || (activeSessionId && busySessions[activeSessionId])) return;
+    if (!activeProject || sendLockRef.current || (activeSessionId && busySessions[activeSessionId])) return;
     const userPrompt = rawText.trim() || (pendingAttachment ? 'Please analyze this screenshot.' : '');
     if (!userPrompt) return;
+    sendLockRef.current = true;
 
     const isGrillTurn = grillNextTurn || /^\/grill\b/i.test(userPrompt);
     const cleanPrompt = userPrompt.replace(/^\/grill\s*/i, '').trim() || userPrompt;
@@ -1965,6 +2010,7 @@ export default function App() {
       if (!decision?.ok || !decision.model) {
         setFailoverBanner(decision?.reason || 'No suitable model has passed Gravity Studio’s capability checks yet.');
         setDraftText(rawText);
+        sendLockRef.current = false;
         return;
       }
       requestModelKey = decision.model;
@@ -1983,6 +2029,22 @@ export default function App() {
       if (!sessionId || busySessionsRef.current[sessionId]) {
         if (!sessionId) setDraftText(rawText);
         return;
+      }
+      const existingCustomTitle = studioState?.settings.sessionTitles?.[sessionId];
+      const existingRawTitle = sessions.find((s: any) => s.id === sessionId)?.title || '';
+      if (
+        !existingCustomTitle &&
+        (!existingRawTitle || /^(?:Chat\s*·|New Coding Chat|Untitled)/i.test(existingRawTitle))
+      ) {
+        const autoTitle = buildSmartChatTitle(cleanPrompt);
+        if (autoTitle && autoTitle !== 'Coding Chat') {
+          void updateSettings({
+            sessionTitles: {
+              ...(studioState?.settings.sessionTitles || {}),
+              [sessionId]: autoTitle
+            }
+          });
+        }
       }
       activeRunSessionId = sessionId;
       const targetProjectId = activeProject.id;
@@ -2081,6 +2143,9 @@ export default function App() {
         allowPaidModels: geminiVault?.activeTier === 'paid'
       });
 
+      if (res && res.ok === false && (res as any).error && !res.cancelled && !res.messages?.length) {
+        setFailoverBanner(`Could not complete request: ${(res as any).error}`);
+      }
       if (res?.messages && activeSessionIdRef.current === sessionId) {
         const merged = mergeWithOptimistic(sessionId, res.messages);
         lastMsgSigRef.current = msgSignature(merged);
@@ -2099,6 +2164,7 @@ export default function App() {
         `Could not complete request: ${err?.message || 'Check connection or switch to an Offline GPU model.'}`
       );
     } finally {
+      sendLockRef.current = false;
       if (activeRunSessionId) {
         const doneSid = activeRunSessionId;
         setBusySessions((prev) => {
@@ -2537,9 +2603,17 @@ export default function App() {
       await updateSettings({ archivedSessionIds: Array.from(cur) });
       notify(`Archived ${ids.length} chats`, 'success');
     } else if (action === 'delete') {
+      const idSet = new Set(ids);
       for (const id of ids) {
         await window.gravityAPI.deleteSession(id).catch(() => {});
       }
+      const nextTitles = { ...(studioState.settings.sessionTitles || {}) };
+      for (const id of ids) delete nextTitles[id];
+      await updateSettings({
+        pinnedSessionIds: (studioState.settings.pinnedSessionIds || []).filter((id) => !idSet.has(id)),
+        archivedSessionIds: (studioState.settings.archivedSessionIds || []).filter((id) => !idSet.has(id)),
+        sessionTitles: nextTitles
+      });
       if (activeSessionId && ids.includes(activeSessionId)) {
         setActiveSessionId(null);
         setMessages([]);
@@ -3043,7 +3117,11 @@ export default function App() {
               orchestration={orchestration}
               modelProgress={activeSessionId ? modelProgressBySession[activeSessionId] || null : null}
               verification={verification}
-              planApproval={planApproval}
+              planApproval={
+                planApproval && (!planApproval.sessionID || planApproval.sessionID === activeSessionId)
+                  ? planApproval
+                  : null
+              }
               onRespondPlanApproval={handleRespondPlanApproval}
               isBusy={isBusy}
               failoverBanner={failoverBanner}
@@ -3199,12 +3277,23 @@ export default function App() {
                 playwrightConnected={(() => {
                   const pw = plugins.find((p) => p.id === 'playwright');
                   if (!pw) return undefined;
-                  if (pw.runtimeStatus === 'connected' || pw.runtimeStatus === 'saved_not_loaded') return true;
-                  if (pw.runtimeStatus === 'disabled' || pw.runtimeStatus === 'not_configured' || pw.runtimeStatus === 'error') {
+                  // Truthful status: ONLY live 'connected' counts as connected!
+                  if (pw.runtimeStatus === 'connected') return true;
+                  if (pw.runtimeStatus && ['saved_not_loaded', 'disabled', 'not_configured', 'error', 'needs_auth'].includes(pw.runtimeStatus)) {
                     return false;
                   }
                   return undefined;
                 })()}
+                playwrightStatus={plugins.find((p) => p.id === 'playwright')?.runtimeStatus || 'not_configured'}
+                onStartPlaywright={async () => {
+                  try {
+                    const res = await window.gravityAPI.warmMcp(activeProject?.path);
+                    if (Array.isArray(res?.plugins)) setPlugins(res.plugins);
+                    return res?.playwrightReady || { ok: false, error: 'Could not start Playwright.' };
+                  } catch (err: any) {
+                    return { ok: false, error: err?.message || 'Could not start Playwright.' };
+                  }
+                }}
                 workspaceFiles={workspaceFiles}
                 changedFilesCount={gitDiffSummary.files.length}
                 backgroundTasks={backgroundTasks}

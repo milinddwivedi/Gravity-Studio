@@ -114,6 +114,27 @@ async function startOllamaService(timeoutMs = 25_000) {
   }
 
   const executable = resolveOllamaExecutable();
+  let ollamaModelsDir = process.env.OLLAMA_MODELS || '';
+  if (!ollamaModelsDir && process.platform === 'win32') {
+    try {
+      const { execFileSync } = require('child_process');
+      const out = execFileSync('reg', ['query', 'HKCU\\Environment', '/v', 'OLLAMA_MODELS'], {
+        windowsHide: true,
+        timeout: 1500,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      const m = String(out || '').match(/REG_(?:SZ|EXPAND_SZ)\s+(.+)$/im);
+      if (m && m[1]) ollamaModelsDir = m[1].trim();
+    } catch {}
+    if (!ollamaModelsDir && fs.existsSync('M:\\OllamaModels')) {
+      ollamaModelsDir = 'M:\\OllamaModels';
+    }
+  }
+  const childEnv = {
+    ...process.env,
+    ...(ollamaModelsDir ? { OLLAMA_MODELS: ollamaModelsDir } : {})
+  };
   let child;
   let startError = null;
   try {
@@ -121,7 +142,7 @@ async function startOllamaService(timeoutMs = 25_000) {
       windowsHide: true,
       detached: true,
       stdio: 'ignore',
-      env: process.env
+      env: childEnv
     });
     child.once('error', (err) => { startError = err; });
     child.unref();

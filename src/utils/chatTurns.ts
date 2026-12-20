@@ -8,7 +8,7 @@ export type RenderMessage = SessionMessage & {
 };
 
 const INTERNAL_WRAPPER_RX =
-  /^\s*(?:\[Active Persona:|\[Active Specialist \(Read-Only\):|\[Live Connected MCP Integrations\]:|\[Available Project\/Studio Skills Index|\[Approved Plan to Execute\]:|\[QUESTION & INVESTIGATION MODE\]|\[STRICT READ-ONLY|\[AUTONOMOUS EXECUTION MANDATE|\[Gravity Studio local tool adapter\]|\[Gravity Studio local tool result\]|\[Permission Preset:|\[Workspace Repo Map|\[Code Review Mode|\[PROJECT_MEMORY\.md\]|\[Rules \(|\[Antigravity Response Style|\[Active In-Work Skills)/i;
+  /^\s*(?:\[Active Persona:|\[Active Specialist \(Read-Only\):|\[Live Connected MCP Integrations\]:|\[Available Project\/Studio Skills Index|\[Approved Plan to Execute\]:|\[QUESTION & INVESTIGATION MODE\]|\[STRICT READ-ONLY|\[AUTONOMOUS EXECUTION MANDATE|\[SAFE EDIT & INTEGRITY RULES|\[Gravity Studio local tool adapter\]|\[Gravity Studio local tool result\]|\[Permission Preset:|\[Workspace Repo Map|\[Code Review Mode|\[PROJECT_MEMORY\.md\]|\[Rules \(|\[Antigravity Response Style|\[Active In-Work Skills|You are an Independent Critic|You are a read-only Codebase Researcher|You are a Strategy & Risk Advisor|You are the Lead Architect|Real Verification Gate Results|Full Git Diff:|Builder Summary:|Verification Gate Status:)/i;
 
 export function extractCleanUserDisplay(msg: SessionMessage): string {
   const display = String(msg.metadata?.displayPrompt || '').trim();
@@ -171,12 +171,19 @@ function formatModelTag(m: SessionMessage): string | null {
  */
 export function groupConversationTurns(raw: SessionMessage[]): RenderMessage[] {
   const result: RenderMessage[] = [];
+  let pendingInternalRole: 'planner' | 'replan' | 'fix' | null = null;
 
-  for (const m of raw) {
+  for (let i = 0; i < raw.length; i++) {
+    const m = raw[i];
     if (m.type !== 'user' && m.type !== 'assistant') continue;
 
     if (m.type === 'user') {
-      if (isInternalHiddenMessage(m)) continue;
+      const role = m.metadata?.internalRole || null;
+      if (isInternalHiddenMessage(m)) {
+        pendingInternalRole = role === 'planner' || role === 'replan' || role === 'fix' ? role : null;
+        continue;
+      }
+      pendingInternalRole = null;
       const clean = extractCleanUserDisplay(m);
       const prev = result[result.length - 1];
       if (prev && prev.type === 'user') {
@@ -190,12 +197,44 @@ export function groupConversationTurns(raw: SessionMessage[]): RenderMessage[] {
       continue;
     }
 
-    const parts = Array.isArray(m.content) ? m.content : [];
-    const hasReason = parts.some((p) => p.type === 'reasoning' && p.text && p.text.trim());
-    const hasTool = parts.some((p) => p.type === 'tool');
-    const hasText = parts.some((p) => p.type === 'text' && p.text && p.text.trim());
+    const activeInternalRole = pendingInternalRole;
+    pendingInternalRole = null;
+
+    const rawParts = Array.isArray(m.content) ? m.content : [];
+    const hasReason = rawParts.some((p) => p.type === 'reasoning' && p.text && p.text.trim());
+    const hasTool = rawParts.some((p) => p.type === 'tool');
+    const hasText = rawParts.some((p) => p.type === 'text' && p.text && p.text.trim());
     if (!hasReason && !hasTool && !hasText && !m.error && !m.metadata?.error) {
       continue;
+    }
+
+    // Antigravity-style in-session two-phase Planner: fold planner output into
+    // collapsible reasoning ONLY when a subsequent Builder assistant reply exists in this same turn.
+    let parts = rawParts;
+    if ((activeInternalRole === 'planner' || activeInternalRole === 'replan') && hasText && !m.error && !m.metadata?.error) {
+      let hasLaterAssistantInTurn = false;
+      for (let j = i + 1; j < raw.length; j++) {
+        const next = raw[j];
+        if (next.type === 'user') {
+          if (!isInternalHiddenMessage(next)) break;
+          continue;
+        }
+        if (next.type === 'assistant') {
+          const nextParts = Array.isArray(next.content) ? next.content : [];
+          if (nextParts.some((p) => (p.type === 'text' && p.text?.trim()) || p.type === 'tool')) {
+            hasLaterAssistantInTurn = true;
+            break;
+          }
+        }
+      }
+      if (hasLaterAssistantInTurn) {
+        const label = activeInternalRole === 'replan' ? 'Revised Recovery Plan' : 'Implementation Plan';
+        parts = rawParts.map((p) =>
+          p.type === 'text' && p.text?.trim()
+            ? { type: 'reasoning' as const, text: `${label}:\n${p.text.trim()}` }
+            : p
+        );
+      }
     }
 
     if (isErrorOnlyAssistant(m)) {
@@ -258,6 +297,7 @@ export function groupConversationTurns(raw: SessionMessage[]): RenderMessage[] {
 
     result.push({
       ...m,
+      content: parts,
       _modelsUsed: modelTag ? [modelTag] : [],
       _mergedStepCount: 1
     });

@@ -19,6 +19,21 @@ function killPidTree(pid) {
   }
 }
 
+function getSanitizedTerminalEnv() {
+  const env = { ...process.env };
+  const blocked = [
+    'GOOGLE_GENERATIVE_AI_API_KEY',
+    'GEMINI_API_KEY',
+    'OPENROUTER_API_KEY',
+    'GROQ_API_KEY',
+    'OPENCODE_PASSWORD'
+  ];
+  for (const key of blocked) {
+    delete env[key];
+  }
+  return env;
+}
+
 function runCommand(projectDir, command, onChunk) {
   const cleanCmd = String(command || '').trim();
   if (!cleanCmd) {
@@ -40,15 +55,16 @@ function runCommand(projectDir, command, onChunk) {
   return new Promise((resolve) => {
     const isWin = process.platform === 'win32';
     const bin = isWin ? process.env.ComSpec || 'cmd.exe' : '/bin/sh';
-    const args = isWin ? ['/d', '/s', '/c', cleanCmd] : ['-lc', cleanCmd];
+    const args = isWin ? ['/d', '/s', '/c', `"${cleanCmd}"`] : ['-lc', cleanCmd];
 
     let child;
     try {
       child = spawn(bin, args, {
         cwd,
         windowsHide: true,
+        windowsVerbatimArguments: isWin,
         shell: false,
-        env: process.env
+        env: getSanitizedTerminalEnv()
       });
     } catch (err) {
       resolve({

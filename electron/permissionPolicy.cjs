@@ -17,7 +17,7 @@ const DEPLOY_CMD_RX =
   /\b(?:vercel\s+(?:--prod|deploy|promote)|netlify\s+deploy|wrangler\s+(?:deploy|publish)|npm\s+publish|firebase\s+deploy|supabase\s+db\s+(?:push|reset)|fly\s+deploy|kubectl\s+(?:apply|delete)|terraform\s+(?:apply|destroy))\b/i;
 
 const SAFE_TERMINAL_RX =
-  /^\s*(?:npm(?:\.cmd)?\s+(?:run\s+(?:verify|test|test:suite|typecheck|check|build|lint)|test)|node\s+-v|node\s+--version|node\s+check\.mjs|node\s+scripts\/run_regression_suite\.mjs(?:\s+--quick)?|git\s+(?:status|diff|log|branch|rev-parse)(?:\s+[^;&|`$()<>]*)?|tsc(?:\.cmd)?\s+--noEmit|ls|dir|pwd)\s*$/i;
+  /^\s*(?:npm(?:\.cmd)?\s+(?:run\s+(?:verify|test|test:suite|typecheck|check|build|lint)|test)|node\s+-v|node\s+--version|node\s+check\.mjs|node\s+scripts\/run_regression_suite\.mjs(?:\s+--quick)?|git\s+(?:status|diff|log|branch|rev-parse)(?:\s+[^;&|`$()<>]*)?|git\s+remote(?:\s+-v)?|gh\s+auth\s+status|gh\s+repo\s+view\s+[\w./-]+(?:\s+--json\s+[\w,]+)?|tsc(?:\.cmd)?\s+--noEmit|ls|dir|pwd)\s*$/i;
 
 function isSensitivePath(targetPath) {
   const norm = String(targetPath || '').replace(/\\/g, '/').toLowerCase();

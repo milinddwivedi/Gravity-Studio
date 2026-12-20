@@ -3392,17 +3392,25 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         {isBusy && (
           <div
             data-testid="live-orchestration-card"
+            className="m3-card"
             style={{
               display: 'flex',
               flexDirection: 'column',
-              gap: 6,
-              padding: '4px 0'
+              gap: 0,
+              padding: 0,
+              overflow: 'hidden',
+              borderRadius: 12,
+              background: 'var(--md-sys-color-surface-container-low)'
             }}
           >
+            <div className="ag-live-progress-track" aria-hidden="true">
+              <div className="ag-live-progress-bar" />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 12px 10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <button
                 className="ag-turn-activity-btn"
-                style={{ marginLeft: 0 }}
+                style={{ marginLeft: 0, flexWrap: 'wrap', rowGap: 4 }}
                 onClick={() => setOrchDetailsOpen((v) => !v)}
               >
                 <span className="ag-dot-matrix">
@@ -3411,20 +3419,30 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   <span />
                   <span />
                 </span>
-                {orchestration?.intent && (
+                {(orchestration?.executionPattern || orchestration?.intent) && (
                   <span
                     style={{
                       fontSize: 10,
                       fontWeight: 600,
                       textTransform: 'uppercase',
                       letterSpacing: 0.3,
-                      padding: '1px 6px',
+                      padding: '1px 7px',
                       borderRadius: 9999,
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
                       background: 'var(--md-sys-color-primary-container)',
                       color: 'var(--md-sys-color-on-primary-container)'
                     }}
                   >
-                    {orchestration.intent.replace('_', ' ')}
+                    {orchestration.executionPattern === 'max_team'
+                      ? 'Max Team'
+                      : orchestration.executionPattern === 'plan_and_build'
+                        ? 'Plan & Build'
+                        : orchestration.executionPattern === 'read_only'
+                          ? 'Read-Only'
+                          : orchestration.executionPattern === 'single_agent'
+                            ? 'Fast'
+                            : (orchestration.intent || '').replace('_', ' ')}
                   </span>
                 )}
                 {orchestration?.autoRoutedAgent && (
@@ -3484,7 +3502,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     {modelProgress!.completedToolCount} tool{modelProgress!.completedToolCount === 1 ? '' : 's'} done
                   </span>
                 )}
-                <span style={{ fontFamily: 'var(--md-font-mono)', opacity: 0.7 }}>
+                <span style={{ fontFamily: 'var(--md-font-mono)', opacity: 0.7, whiteSpace: 'nowrap', flexShrink: 0 }}>
                   {busySeconds < 60
                     ? `${busySeconds}s`
                     : `${Math.floor(busySeconds / 60)}m ${busySeconds % 60}s`}
@@ -3501,10 +3519,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     maxWidth: 180,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap'
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0
                   }}
                 >
-                  {activeOrchStepModel}
+                  {activeOrchStepModel === 'verifier'
+                    ? 'Built-in check'
+                    : activeOrchStepModel.split('/').pop()}
                 </span>
                 {stepsTotalCount > 0 && (
                   <span className={`ag-steps-pill ${orchDetailsOpen ? 'open' : ''}`}>
@@ -3535,6 +3556,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
                       {s.status === 'done' ? (
                         <CheckCircle2 size={13} color="var(--md-sys-color-tertiary)" />
+                      ) : s.status === 'error' ? (
+                        <ShieldAlert size={13} color="var(--md-sys-color-error)" />
                       ) : s.status === 'in_progress' ? (
                         <span className="ag-dot-matrix">
                           <span />
@@ -3547,12 +3570,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       )}
                       <span>{s.title}</span>
                     </span>
-                    <span style={{ fontSize: 10.5, opacity: 0.65 }}>{s.model.split('/').pop()}</span>
+                    <span style={{ fontSize: 10.5, opacity: 0.65, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                      {s.model === 'verifier' ? 'Built-in check' : s.model.split('/').pop()}
+                    </span>
                   </div>
                 ))}
               </div>
             )}
-            {(busySeconds >= 12 || modelProgress?.activeState === 'local_generating') && (
+            {(busySeconds >= 12 || modelProgress?.activeState === 'local_generating') &&
+              !sessionSideAgents.some((a) => a.status === 'running') && (
               <div
                 data-testid="model-wait-guidance"
                 style={{
@@ -3575,6 +3601,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           : 'The model is still preparing its reply. Large or complex tasks can take several minutes; Gravity Studio will keep waiting and show the result here.'}
               </div>
             )}
+            </div>
           </div>
         )}
 
@@ -3584,12 +3611,21 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             className="m3-card"
             style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 7 }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 650 }}>
+            <div
+              style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 650 }}
+              title={
+                orchestration?.executionPattern === 'max_team'
+                  ? 'Max Team runs specialist helpers side-by-side during investigation before planning.'
+                  : undefined
+              }
+            >
               <Users size={13} />
-              Agent activity
+              {orchestration?.executionPattern === 'max_team' ? 'Max Team helpers' : 'Agent activity'}
               <span style={{ color: 'var(--md-sys-color-on-surface-variant)', fontWeight: 450 }}>
                 {sessionSideAgents.some((agent) => agent.status === 'running')
-                  ? `${sessionSideAgents.filter((agent) => agent.status === 'running').length} working`
+                  ? orchestration?.executionPattern === 'max_team'
+                    ? `${sessionSideAgents.filter((agent) => agent.status === 'running').length} working in parallel`
+                    : `${sessionSideAgents.filter((agent) => agent.status === 'running').length} working`
                   : sessionSideAgents.some((agent) => agent.status === 'interrupted')
                     ? `${sessionSideAgents.filter((agent) => agent.status === 'interrupted').length} interrupted`
                     : `${sessionSideAgents.length} finished`}
@@ -3888,33 +3924,40 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </div>
         )}
 
-        {/* Running Background Tasks / Helpers Single-Line Link */}
-        {runningTasksList.total > 0 && (
-          <button
-            data-testid="running-tasks-row"
-            className="ag-turn-activity-btn"
-            style={{ alignSelf: 'flex-start' }}
-            onClick={() => {
-              if (runningTasksList.liveTasks[0] && onOpenTaskOutputInRightPanel) {
-                const tk = runningTasksList.liveTasks[0];
-                onOpenTaskOutputInRightPanel(tk.title, tk.command, tk.output, tk.id);
-              } else {
-                onOpenTeamPanel?.();
-              }
-            }}
-          >
-            <span className="ag-dot-matrix">
-              <span />
-              <span />
-              <span />
-              <span />
-            </span>
-            <span>
-              {runningTasksList.total} task{runningTasksList.total > 1 ? 's' : ''} running
-            </span>
-            <ChevronRight size={12} />
-          </button>
-        )}
+        {/* Running Background Tasks / Helpers Single-Line Link (excluding side agents already shown above) */}
+        {(() => {
+          const extraSideCount = runningTasksList.liveSide.filter(
+            (s) => !sessionSideAgents.some((sa) => sa.id === s.id)
+          ).length;
+          const extraRunningTasks = runningTasksList.liveTasks.length + extraSideCount;
+          if (extraRunningTasks <= 0) return null;
+          return (
+            <button
+              data-testid="running-tasks-row"
+              className="ag-turn-activity-btn"
+              style={{ alignSelf: 'flex-start' }}
+              onClick={() => {
+                if (runningTasksList.liveTasks[0] && onOpenTaskOutputInRightPanel) {
+                  const tk = runningTasksList.liveTasks[0];
+                  onOpenTaskOutputInRightPanel(tk.title, tk.command, tk.output, tk.id);
+                } else {
+                  onOpenTeamPanel?.();
+                }
+              }}
+            >
+              <span className="ag-dot-matrix">
+                <span />
+                <span />
+                <span />
+                <span />
+              </span>
+              <span>
+                {extraRunningTasks} task{extraRunningTasks > 1 ? 's' : ''} running
+              </span>
+              <ChevronRight size={12} />
+            </button>
+          );
+        })()}
 
         {/* Interactive Plan / Confirmation Approval Gate */}
         {planApproval && (
@@ -4867,12 +4910,18 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                   {ok
                                     ? p.toolCount
                                       ? `${p.toolCount} tools`
-                                      : 'Live'
+                                      : 'Live in Chat'
                                     : p.runtimeStatus === 'needs_auth'
-                                      ? 'Auth'
-                                      : p.runtimeStatus === 'saved_not_loaded'
-                                        ? 'Waiting for engine'
-                                        : 'Off'}
+                                      ? 'Needs Auth'
+                                      : p.runtimeStatus === 'error'
+                                        ? 'Error'
+                                        : p.runtimeStatus === 'cli_only'
+                                          ? 'CLI Only'
+                                          : p.runtimeStatus === 'saved_not_loaded'
+                                            ? 'Waiting for engine'
+                                            : p.runtimeStatus === 'disabled'
+                                              ? 'Disabled'
+                                              : 'Off'}
                                 </span>
                               </button>
                             );

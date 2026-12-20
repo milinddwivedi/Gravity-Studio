@@ -40,6 +40,9 @@ interface BrowserPanelProps {
   isActive?: boolean;
   onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
   playwrightConnected?: boolean;
+  playwrightStatus?: string;
+  onStartPlaywright?: () => Promise<{ ok: boolean; status?: string; error?: string }>;
+  onOpenPluginsView?: () => void;
 }
 
 const DEFAULT_BOOKMARKS = [
@@ -84,7 +87,10 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   onRemoveCustomBookmark,
   isActive = true,
   onNotify,
-  playwrightConnected
+  playwrightConnected,
+  playwrightStatus,
+  onStartPlaywright,
+  onOpenPluginsView
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const historyPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -116,6 +122,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [showBookmarksBar, setShowBookmarksBar] = useState(true);
   const [showAiTaskInput, setShowAiTaskInput] = useState(false);
+  const [startingPlaywright, setStartingPlaywright] = useState(false);
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dropTabId, setDropTabId] = useState<string | null>(null);
   const attachedElementsRef = useRef<WeakSet<object>>(new WeakSet());
@@ -296,7 +303,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isActive, historyOpen, moreMenuOpen]);
+  }, [isActive, historyOpen, moreMenuOpen, showAiTaskInput]);
 
   useEffect(() => {
     if (!historyOpen && !moreMenuOpen) return;
@@ -1129,46 +1136,109 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
         {/* Conditional AI Page Task Bar (opened from ⋮ menu) */}
         {showAiTaskInput && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, paddingTop: 2 }}>
-            <input
-              data-testid="browser-ai-task-input"
-              className="m3-input"
-              autoFocus
-              style={{ height: 28, fontSize: 11.5, padding: '0 10px', flex: 1, borderRadius: 9999 }}
-              value={agentGoal}
-              onChange={(e) => setAgentGoal(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing && agentGoal.trim()) {
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 2 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11 }}>
+              <span
+                data-testid="playwright-status-badge"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  color: playwrightConnected ? 'var(--md-sys-color-tertiary)' : 'var(--md-sys-color-on-surface-variant)'
+                }}
+              >
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: 999,
+                    background: playwrightConnected
+                      ? '#16a34a'
+                      : playwrightStatus === 'saved_not_loaded'
+                        ? '#d97706'
+                        : 'var(--md-sys-color-outline)'
+                  }}
+                />
+                {playwrightConnected
+                  ? 'Browser Agent Ready (Playwright MCP live)'
+                  : playwrightStatus === 'saved_not_loaded'
+                    ? 'Browser Agent Not Loaded Yet'
+                    : playwrightStatus === 'error'
+                      ? 'Browser Agent Error'
+                      : 'Browser Agent Disabled'}
+              </span>
+              {!playwrightConnected && (
+                playwrightStatus === 'saved_not_loaded' && onStartPlaywright ? (
+                  <button
+                    data-testid="playwright-start-btn"
+                    className="m3-chip"
+                    style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                    disabled={startingPlaywright}
+                    onClick={async () => {
+                      setStartingPlaywright(true);
+                      const res = await onStartPlaywright();
+                      setStartingPlaywright(false);
+                      if (res?.ok) onNotify?.('Playwright Browser Agent is live!', 'success');
+                      else onNotify?.(res?.error || 'Could not start Playwright Browser Agent.', 'error');
+                    }}
+                  >
+                    {startingPlaywright ? <Loader2 size={10} className="spin" /> : null}
+                    {startingPlaywright ? 'Starting...' : 'Start Now'}
+                  </button>
+                ) : onOpenPluginsView ? (
+                  <button
+                    className="m3-chip"
+                    style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                    onClick={onOpenPluginsView}
+                  >
+                    Open Plugins
+                  </button>
+                ) : null
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <input
+                data-testid="browser-ai-task-input"
+                className="m3-input"
+                autoFocus
+                style={{ height: 28, fontSize: 11.5, padding: '0 10px', flex: 1, borderRadius: 9999 }}
+                value={agentGoal}
+                onChange={(e) => setAgentGoal(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && agentGoal.trim()) {
+                    onRunBrowserAgent(agentGoal, activeTab.url, activeErrors);
+                    setAgentGoal('');
+                  }
+                }}
+                placeholder={
+                  playwrightConnected === false
+                    ? playwrightStatus === 'saved_not_loaded'
+                      ? 'Click "Start Now" above to launch Playwright...'
+                      : 'Enable Playwright in Plugins to let AI interact with pages...'
+                    : 'Tell AI what to click, test, or check on this page...'
+                }
+              />
+              <button
+                className="m3-btn m3-btn-tonal"
+                style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+                disabled={!agentGoal.trim()}
+                onClick={() => {
                   onRunBrowserAgent(agentGoal, activeTab.url, activeErrors);
                   setAgentGoal('');
-                }
-              }}
-              placeholder={
-                playwrightConnected === false
-                  ? 'Enable Playwright in Plugins to let AI interact with pages...'
-                  : 'Tell AI what to click, test, or check on this page...'
-              }
-            />
-            <button
-              className="m3-btn m3-btn-tonal"
-              style={{ height: 28, padding: '0 10px', fontSize: 11 }}
-              disabled={!agentGoal.trim()}
-              onClick={() => {
-                onRunBrowserAgent(agentGoal, activeTab.url, activeErrors);
-                setAgentGoal('');
-              }}
-            >
-              <Bot size={12} />
-              Run
-            </button>
-            <button
-              className="m3-icon-btn"
-              style={{ width: 24, height: 24 }}
-              onClick={() => setShowAiTaskInput(false)}
-              title="Close AI task bar"
-            >
-              <X size={12} />
-            </button>
+                }}
+              >
+                <Bot size={12} />
+                Run
+              </button>
+              <button
+                className="m3-icon-btn"
+                style={{ width: 24, height: 24 }}
+                onClick={() => setShowAiTaskInput(false)}
+                title="Close AI task bar"
+              >
+                <X size={12} />
+              </button>
+            </div>
           </div>
         )}
 

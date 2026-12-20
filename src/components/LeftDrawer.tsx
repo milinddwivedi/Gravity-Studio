@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -20,6 +21,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Square,
   Terminal,
   Trash2,
   X
@@ -128,8 +130,14 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   const [showArchived, setShowArchived] = useState(false);
 
   // Multi-selection on conversations
+  const [selectMode, setSelectMode] = useState(false);
   const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const lastClickedIdxRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setConfirmBulkDelete(false);
+  }, [selectedSessionIds.length, selectMode]);
 
   // Right-click / overflow context menu
   const [contextMenu, setContextMenu] = useState<{
@@ -162,6 +170,8 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
         setVersionMenuOpen(false);
         setContextMenu(null);
         setSelectedSessionIds([]);
+        setSelectMode(false);
+        setConfirmBulkDelete(false);
       }
     };
     window.addEventListener('mousedown', onDown);
@@ -200,8 +210,24 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   const archivedSessionsList = matchingSessions.filter((s) => archivedSessionIds.includes(s.id));
 
   const handleSessionClick = (e: React.MouseEvent, s: any, idx: number, list: any[]) => {
+    if (selectMode) {
+      e.preventDefault();
+      if (e.shiftKey && lastClickedIdxRef.current !== null) {
+        const start = Math.min(lastClickedIdxRef.current, idx);
+        const end = Math.max(lastClickedIdxRef.current, idx);
+        const rangeIds = list.slice(start, end + 1).map((item) => item.id);
+        setSelectedSessionIds(Array.from(new Set([...selectedSessionIds, ...rangeIds])));
+        return;
+      }
+      setSelectedSessionIds((prev) =>
+        prev.includes(s.id) ? prev.filter((id) => id !== s.id) : [...prev, s.id]
+      );
+      lastClickedIdxRef.current = idx;
+      return;
+    }
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
+      setSelectMode(true);
       setSelectedSessionIds((prev) =>
         prev.includes(s.id) ? prev.filter((id) => id !== s.id) : [...prev, s.id]
       );
@@ -210,6 +236,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
     }
     if (e.shiftKey && lastClickedIdxRef.current !== null) {
       e.preventDefault();
+      setSelectMode(true);
       const start = Math.min(lastClickedIdxRef.current, idx);
       const end = Math.max(lastClickedIdxRef.current, idx);
       const rangeIds = list.slice(start, end + 1).map((item) => item.id);
@@ -337,7 +364,13 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           }}
           title={`${title} (Drag to reorder · Double-click to rename · Right-click options)`}
         >
-          {isChatRunning ? (
+          {selectMode ? (
+            isMultiSel ? (
+              <CheckSquare size={13} style={{ flexShrink: 0, color: 'var(--md-sys-color-primary)' }} />
+            ) : (
+              <Square size={13} style={{ flexShrink: 0, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.7 }} />
+            )
+          ) : isChatRunning ? (
             <span className="ag-dot-matrix" title="Running in this chat">
               <span />
               <span />
@@ -406,24 +439,22 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                 right: 0,
                 top: '50%',
                 transform: 'translateY(-50%)',
-                display: 'flex',
+                display: selectMode ? 'none' : 'flex',
                 alignItems: 'center',
                 gap: 1
               }}
             >
-              {onToggleArchiveSession && (
-                <button
-                  className="m3-icon-btn"
-                  style={{ width: 21, height: 21 }}
-                  title={isArchivedRow ? 'Restore from archive' : 'Archive chat'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleArchiveSession(s.id);
-                  }}
-                >
-                  <Archive size={11} />
-                </button>
-              )}
+              <button
+                className="m3-icon-btn"
+                style={{ width: 21, height: 21, color: 'var(--md-sys-color-error)' }}
+                title="Delete chat"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmDeleteId(s.id);
+                }}
+              >
+                <Trash2 size={11} />
+              </button>
               <button
                 className="m3-icon-btn"
                 style={{ width: 21, height: 21 }}
@@ -682,65 +713,139 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
       </div>
 
       {/* Multi-Selection Bulk Action Bar */}
-      {selectedSessionIds.length > 0 && onBulkSessionAction && (
+      {(selectMode || selectedSessionIds.length > 0) && onBulkSessionAction && (
         <div
           style={{
-            margin: '4px 10px',
-            padding: '6px 8px',
+            margin: '4px 8px',
+            padding: '7px 8px',
             borderRadius: 10,
             background: 'var(--md-sys-color-primary-container)',
             color: 'var(--md-sys-color-on-primary-container)',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 4,
+            flexDirection: 'column',
+            gap: 6,
             fontSize: 11.5
           }}
         >
-          <strong>{selectedSessionIds.length} selected</strong>
-          <div style={{ display: 'flex', gap: 2 }}>
-            <button
-              className="m3-icon-btn"
-              style={{ width: 24, height: 24 }}
-              title="Pin selected"
-              onClick={() => {
-                onBulkSessionAction(selectedSessionIds, 'pin');
-                setSelectedSessionIds([]);
-              }}
-            >
-              <Pin size={12} />
-            </button>
-            <button
-              className="m3-icon-btn"
-              style={{ width: 24, height: 24 }}
-              title="Archive selected"
-              onClick={() => {
-                onBulkSessionAction(selectedSessionIds, 'archive');
-                setSelectedSessionIds([]);
-              }}
-            >
-              <Archive size={12} />
-            </button>
-            <button
-              className="m3-icon-btn"
-              style={{ width: 24, height: 24, color: 'var(--md-sys-color-error)' }}
-              title="Delete selected"
-              onClick={() => {
-                onBulkSessionAction(selectedSessionIds, 'delete');
-                setSelectedSessionIds([]);
-              }}
-            >
-              <Trash2 size={12} />
-            </button>
-            <button
-              className="m3-icon-btn"
-              style={{ width: 24, height: 24 }}
-              title="Clear selection"
-              onClick={() => setSelectedSessionIds([])}
-            >
-              <X size={12} />
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <strong>{selectedSessionIds.length} selected</strong>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <button
+                type="button"
+                className="m3-chip"
+                style={{ height: 22, padding: '0 7px', fontSize: 10.5 }}
+                onClick={() => {
+                  const allIds = (showArchived ? [...activeSessionsList, ...archivedSessionsList] : activeSessionsList).map((item) => item.id);
+                  if (selectedSessionIds.length >= allIds.length && allIds.length > 0) {
+                    setSelectedSessionIds([]);
+                  } else {
+                    setSelectedSessionIds(allIds);
+                  }
+                }}
+              >
+                {selectedSessionIds.length >= (showArchived ? activeSessionsList.length + archivedSessionsList.length : activeSessionsList.length) && activeSessionsList.length > 0
+                  ? 'Clear'
+                  : 'Select all'}
+              </button>
+              <button
+                type="button"
+                className="m3-chip"
+                style={{ height: 22, padding: '0 7px', fontSize: 10.5 }}
+                onClick={() => {
+                  setSelectedSessionIds([]);
+                  setSelectMode(false);
+                  setConfirmBulkDelete(false);
+                }}
+              >
+                Done
+              </button>
+            </div>
           </div>
+          {selectedSessionIds.length > 0 && (
+            confirmBulkDelete ? (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontWeight: 600 }}>Delete {selectedSessionIds.length} chat{selectedSessionIds.length === 1 ? '' : 's'}?</span>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    type="button"
+                    data-testid="bulk-delete-confirm"
+                    className="m3-btn"
+                    style={{
+                      height: 24,
+                      padding: '0 9px',
+                      fontSize: 11,
+                      borderRadius: 7,
+                      background: 'var(--md-sys-color-error)',
+                      color: 'var(--md-sys-color-on-error)'
+                    }}
+                    onClick={() => {
+                      onBulkSessionAction(selectedSessionIds, 'delete');
+                      setSelectedSessionIds([]);
+                      setSelectMode(false);
+                      setConfirmBulkDelete(false);
+                    }}
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    className="m3-chip"
+                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    onClick={() => setConfirmBulkDelete(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className="m3-chip"
+                  style={{ height: 24, padding: '0 8px', fontSize: 11, gap: 4 }}
+                  title="Pin selected"
+                  onClick={() => {
+                    onBulkSessionAction(selectedSessionIds, 'pin');
+                    setSelectedSessionIds([]);
+                    setSelectMode(false);
+                  }}
+                >
+                  <Pin size={11} /> Pin
+                </button>
+                <button
+                  type="button"
+                  className="m3-chip"
+                  style={{ height: 24, padding: '0 8px', fontSize: 11, gap: 4 }}
+                  title="Archive selected"
+                  onClick={() => {
+                    onBulkSessionAction(selectedSessionIds, 'archive');
+                    setSelectedSessionIds([]);
+                    setSelectMode(false);
+                  }}
+                >
+                  <Archive size={11} /> Archive
+                </button>
+                <button
+                  type="button"
+                  data-testid="bulk-delete-btn"
+                  className="m3-chip"
+                  style={{
+                    height: 24,
+                    padding: '0 8px',
+                    fontSize: 11,
+                    gap: 4,
+                    marginLeft: 'auto',
+                    color: 'var(--md-sys-color-error)',
+                    borderColor: 'color-mix(in srgb, var(--md-sys-color-error) 35%, transparent)'
+                  }}
+                  title="Delete selected chats"
+                  onClick={() => setConfirmBulkDelete(true)}
+                >
+                  <Trash2 size={11} /> Delete ({selectedSessionIds.length})
+                </button>
+              </div>
+            )
+          )}
         </div>
       )}
 
@@ -778,14 +883,44 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             </span>
           </button>
 
-          <button
-            className="m3-icon-btn"
-            style={{ width: 24, height: 24 }}
-            onClick={onAddProject}
-            title="Add project folder"
-          >
-            <FolderPlus size={14} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            {(activeSessionsList.length > 0 || archivedSessionsList.length > 0 || selectMode) && onBulkSessionAction && (
+              <button
+                type="button"
+                data-testid="select-chats-toggle"
+                className="m3-chip"
+                style={{
+                  height: 22,
+                  padding: '0 7px',
+                  fontSize: 10.5,
+                  gap: 4,
+                  background: selectMode ? 'var(--md-sys-color-primary-container)' : 'transparent',
+                  color: selectMode ? 'var(--md-sys-color-on-primary-container)' : 'var(--md-sys-color-on-surface-variant)'
+                }}
+                onClick={() => {
+                  if (selectMode) {
+                    setSelectMode(false);
+                    setSelectedSessionIds([]);
+                    setConfirmBulkDelete(false);
+                  } else {
+                    setSelectMode(true);
+                  }
+                }}
+                title={selectMode ? 'Finish selecting chats' : 'Select multiple chats to delete, archive, or pin'}
+              >
+                <CheckSquare size={11} />
+                {selectMode ? 'Done' : 'Select'}
+              </button>
+            )}
+            <button
+              className="m3-icon-btn"
+              style={{ width: 24, height: 24 }}
+              onClick={onAddProject}
+              title="Add project folder"
+            >
+              <FolderPlus size={14} />
+            </button>
+          </div>
         </div>
 
         {!projectsSectionCollapsed && (
@@ -1138,6 +1273,21 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                   }}
                 >
                   <Archive size={13} /> {archivedSessionIds.includes(contextMenu.target.id) ? 'Restore' : 'Archive'}
+                </button>
+              )}
+              {onBulkSessionAction && (
+                <button
+                  className="ag-row-hover"
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}
+                  onClick={() => {
+                    setSelectMode(true);
+                    setSelectedSessionIds((prev) =>
+                      prev.includes(contextMenu.target.id) ? prev : [...prev, contextMenu.target.id]
+                    );
+                    setContextMenu(null);
+                  }}
+                >
+                  <CheckSquare size={13} /> Select Multiple
                 </button>
               )}
               <button

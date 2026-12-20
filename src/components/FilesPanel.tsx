@@ -17,6 +17,7 @@ import {
   Trash2
 } from 'lucide-react';
 import type { FileNode } from '../types';
+import { OcrToolsBar } from './OcrToolsBar';
 
 interface FilesPanelProps {
   projectPath: string;
@@ -62,6 +63,9 @@ function getFileTint(filename: string): string {
   return 'var(--md-sys-color-on-surface-variant)';
 }
 
+const IMAGE_EXT_RX = /\.(?:png|jpe?g|webp|gif|svg)$/i;
+const BINARY_EXT_RX = /\.(?:pdf|docx?|xlsx?|pptx?|zip|tar|gz|7z|rar|exe|dll|pyd|so|dylib|whl|mp3|wav|ogg|mp4|mov|avi|ttf|otf|woff2?|sqlite|db|ico|bmp)$/i;
+
 export const FilesPanel: React.FC<FilesPanelProps> = ({
   projectPath,
   sessionID,
@@ -77,6 +81,8 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string>('');
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [binaryNotice, setBinaryNotice] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [pendingSwitchPath, setPendingSwitchPath] = useState<string | null>(null);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
@@ -126,6 +132,8 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
     loadDiffs();
     setSelectedPath(null);
     setFileContent('');
+    setPreviewImageUrl(null);
+    setBinaryNotice(null);
     setDirty(false);
     setPendingSwitchPath(null);
   }, [projectPath]);
@@ -139,6 +147,33 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
     setSaveMsg(null);
     setPendingSwitchPath(null);
     setConfirmDeleteSelected(false);
+    setPreviewImageUrl(null);
+    setBinaryNotice(null);
+    if (IMAGE_EXT_RX.test(filePath)) {
+      try {
+        const res = await window.gravityAPI.readImageDataUrl(filePath);
+        if (seq !== openSeqRef.current) return;
+        setSelectedPath(filePath);
+        setFileContent('');
+        setPreviewImageUrl(res?.dataUrl || null);
+        setDirty(false);
+        return;
+      } catch (err: any) {
+        if (seq !== openSeqRef.current) return;
+        setSelectedPath(filePath);
+        setFileContent('');
+        setBinaryNotice(err?.message || 'Could not preview image file.');
+        setDirty(false);
+        return;
+      }
+    }
+    if (BINARY_EXT_RX.test(filePath)) {
+      setSelectedPath(filePath);
+      setFileContent('');
+      setBinaryNotice('This file format opens in your default Windows app rather than the code editor.');
+      setDirty(false);
+      return;
+    }
     try {
       const content = await window.gravityAPI.readFile(filePath);
       if (seq !== openSeqRef.current) return;
@@ -147,9 +182,14 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
       setDirty(false);
     } catch (err: any) {
       if (seq !== openSeqRef.current) return;
+      const msg = String(err?.message || 'Binary or too large');
       setSelectedPath(filePath);
-      setFileContent(`Cannot preview this file: ${err?.message || 'Binary or too large'}`);
-      onNotify?.(err?.message || 'Could not preview file', 'error');
+      setFileContent('');
+      setBinaryNotice(
+        msg.includes('BINARY_FILE:')
+          ? msg.replace(/^.*BINARY_FILE:\s*/i, '')
+          : `Cannot preview this file: ${msg}`
+      );
       setDirty(false);
     }
   };
@@ -590,7 +630,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
                   <button
                     className="m3-btn m3-btn-filled"
                     style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
-                    disabled={!dirty}
+                    disabled={!dirty || Boolean(binaryNotice) || Boolean(previewImageUrl)}
                     onClick={handleSave}
                     title="Save changes (Ctrl+S)"
                   >
@@ -598,6 +638,57 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
                   </button>
                 </div>
               </div>
+              {previewImageUrl ? (
+                <div style={{ flex: 1, overflow: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'space-between', background: 'var(--md-sys-color-surface-container-low)' }}>
+                  <div style={{ flex: 1, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+                    <img
+                      src={previewImageUrl}
+                      alt={selectedPath.split(/[\\/]/).pop() || 'Preview'}
+                      style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: 8, objectFit: 'contain' }}
+                    />
+                  </div>
+                  <OcrToolsBar
+                    filePath={selectedPath}
+                    onSendToChat={(text) => onInsertMention?.(`${relPathOf(selectedPath)}\n\n${text.slice(0, 2000)}`)}
+                    onSavedFile={() => { loadFiles(); onWorkspaceFilesChanged?.(); }}
+                    onNotify={onNotify}
+                  />
+                </div>
+              ) : binaryNotice ? (
+                <div style={{ flex: 1, overflow: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, padding: 20, textAlign: 'center', background: 'var(--md-sys-color-surface-container-low)' }}>
+                  <span className="m3-chip" style={{ fontSize: 11, fontFamily: 'var(--md-font-mono)' }}>
+                    {(selectedPath.split('.').pop() || 'FILE').toUpperCase()}
+                  </span>
+                  <div style={{ fontSize: 12.5, color: 'var(--md-sys-color-on-surface)', fontWeight: 500 }}>
+                    {selectedPath.split(/[\\/]/).pop()}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', maxWidth: 280 }}>
+                    {binaryNotice}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                    <button
+                      className="m3-btn m3-btn-filled"
+                      style={{ height: 30, fontSize: 12, padding: '0 12px' }}
+                      onClick={() => window.gravityAPI.openPath(selectedPath)}
+                    >
+                      <ExternalLink size={12} /> Open with System App
+                    </button>
+                    <button
+                      className="m3-chip"
+                      style={{ height: 30, fontSize: 12, padding: '0 12px' }}
+                      onClick={() => window.gravityAPI.revealFile(selectedPath)}
+                    >
+                      <FolderOpen size={12} /> Show in Folder
+                    </button>
+                  </div>
+                  <OcrToolsBar
+                    filePath={selectedPath}
+                    onSendToChat={(text) => onInsertMention?.(`${relPathOf(selectedPath)}\n\n${text.slice(0, 2000)}`)}
+                    onSavedFile={() => { loadFiles(); onWorkspaceFilesChanged?.(); }}
+                    onNotify={onNotify}
+                  />
+                </div>
+              ) : (
               <textarea
                 value={fileContent}
                 onChange={(e) => {
@@ -634,6 +725,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
                   color: 'var(--md-sys-color-on-surface)'
                 }}
               />
+              )}
             </div>
           )}
         </div>

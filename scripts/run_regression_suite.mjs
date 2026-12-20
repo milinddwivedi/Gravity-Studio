@@ -2392,8 +2392,8 @@ async function main() {
         const replanOrch = new GravityOrchestrator({
           bridge: {
             createSession: async ({ title }) => ({ id: `c-${Math.random().toString(36).slice(2, 6)}`, title }),
-            sendPromptAndWait: async ({ text, isChildSession }) => {
-              if (isChildSession && /Lead Architect & Planner/i.test(text)) {
+            sendPromptAndWait: async ({ text, isChildSession, metadata }) => {
+              if (!isChildSession && (metadata?.internalRole === 'planner' || metadata?.internalRole === 'replan') && /Lead Architect & Planner/i.test(text)) {
                 plannerCalls++;
                 if (plannerCalls === 1) capturedPlannerPrompt = text;
                 const body = plannerCalls === 1
@@ -2750,6 +2750,516 @@ async function main() {
         fs.rmSync(gitDir, { recursive: true, force: true });
         fs.rmSync(nonGitDir, { recursive: true, force: true });
       }
+    })
+  );
+
+  tests.push(
+    await runCase('T-25', 'Failover Health Filter, Auto-Fast Workflow, GitHub Routing & Secret Ignore Rules', async () => {
+      const { execFileSync } = require('child_process');
+      const { buildCompactContextFromGathered } = require(path.join(appRoot, 'electron', 'contextEngine.cjs'));
+      const { OpencodeBridge, isProfileFailedForFailover } = require(path.join(appRoot, 'electron', 'opencodeBridge.cjs'));
+      const { evaluatePermission } = require(path.join(appRoot, 'electron', 'permissionPolicy.cjs'));
+
+      // 1. contextEngine export works cleanly (no TypeError)
+      const compactOut = buildCompactContextFromGathered({ rulesText: 'Rule A', relevantFiles: ['src/App.tsx'] });
+      if (typeof compactOut !== 'string' || !compactOut.includes('src/App.tsx')) {
+        throw new Error(`buildCompactContextFromGathered invalid output: ${JSON.stringify(compactOut)}`);
+      }
+
+      // 2. GitHub publish prompt mentioning "Gravity Studio" routes to deploy-cloud-helper (NOT self-enhancer)
+      const ghPublishPrompt = 'I want to publish my local Gravity Studio project to: https://github.com/milinddwivedi/Gravity-Studio';
+      const ghPick = selectAutoAgent(ghPublishPrompt, DEFAULT_AGENTS);
+      if (ghPick.agent.id !== 'deploy-cloud-helper') {
+        throw new Error(`Expected deploy-cloud-helper for GitHub publish prompt, got ${ghPick.agent.id} (${ghPick.reason})`);
+      }
+      const enhPick = selectAutoAgent('Enhance Gravity Studio UI theme and spacing', DEFAULT_AGENTS);
+      if (!['self-enhancer', 'material3-designer'].includes(enhPick.agent.id)) {
+        throw new Error(`Expected self-enhancer or material3-designer for UI enhance prompt, got ${enhPick.agent.id}`);
+      }
+
+      // 3. Failover health filter rejects known-failing Free-tier Google models & prioritizes verified-working ones
+      const sampleProfiles = {
+        'google/gemini-4-hydrogen': { status: 'tested', freeTierZeroQuota: false, capabilities: { conversation: { passed: false } }, paidTier: { status: 'tested', capabilities: { conversation: { passed: true } } } },
+        'google/gemini-3.8-flash': { status: 'tested', freeTierZeroQuota: false, capabilities: { conversation: { passed: false } } },
+        'google/gemini-3.6-flash': { status: 'tested', freeTierZeroQuota: false, capabilities: { conversation: { passed: false } } },
+        'google/gemini-3-flash-preview': { status: 'tested', freeTierZeroQuota: false, capabilities: { conversation: { passed: true }, projectTask: { passed: true } } },
+        'google/gemini-3.5-flash-lite': { status: 'tested', freeTierZeroQuota: false, capabilities: { conversation: { passed: true }, projectTask: { passed: true } } }
+      };
+      if (!isProfileFailedForFailover(sampleProfiles['google/gemini-4-hydrogen'], false)) {
+        throw new Error('Expected gemini-4-hydrogen to be rejected on Free failover');
+      }
+      if (!isProfileFailedForFailover(sampleProfiles['google/gemini-3.6-flash'], false)) {
+        throw new Error('Expected gemini-3.6-flash to be rejected on Free failover');
+      }
+      if (isProfileFailedForFailover(sampleProfiles['google/gemini-4-hydrogen'], true)) {
+        throw new Error('Expected gemini-4-hydrogen to be allowed on Paid failover');
+      }
+      if (isProfileFailedForFailover(sampleProfiles['google/gemini-3-flash-preview'], false)) {
+        throw new Error('Expected verified gemini-3-flash-preview to be allowed on Free failover');
+      }
+      const bridgeTest = new OpencodeBridge({ cwd: appRoot });
+      bridgeTest.cachedGoogleCodingModels = [
+        'google/gemini-4-hydrogen',
+        'google/gemini-3.8-flash',
+        'google/gemini-3.6-flash',
+        'google/gemini-3-flash-preview',
+        'google/gemini-3.5-flash-lite'
+      ];
+      const bestFree = bridgeTest.getBestGoogleModels(2, { allowPaidModels: false, profiles: sampleProfiles });
+      if (bestFree[0]?.id !== 'gemini-3-flash-preview' || bestFree[1]?.id !== 'gemini-3.5-flash-lite') {
+        throw new Error(`Expected verified Free Gemini models first, got: ${JSON.stringify(bestFree)}`);
+      }
+
+      // 4. Max Team mode auto-selects Fast (single_agent) for operational GitHub publish task (0 side agents!)
+      let sideAgentSpawns = 0;
+      const fastTrackOrch = new GravityOrchestrator({
+        bridge: {
+          createSession: async () => { sideAgentSpawns++; return { id: `sa-${sideAgentSpawns}` }; },
+          sendPromptAndWait: async () => ({
+            ok: true,
+            messages: [{ id: 'a1', type: 'assistant', content: [{ type: 'text', text: 'Ready to publish.' }] }],
+            assistant: { id: 'a1', type: 'assistant', content: [{ type: 'text', text: 'Ready to publish.' }] },
+            model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' }
+          }),
+          interruptSession: async () => {}
+        },
+        store: {
+          getState: () => ({ customAgents: DEFAULT_AGENTS }),
+          loadSideAgents: () => [], saveSideAgents: () => {},
+          loadOrchestrationRuns: () => [], saveOrchestrationRuns: () => {}, upsertOrchestrationRun: () => {},
+          listSkills: () => [], matchAutoSkills: () => [], recordTelemetry: () => {}, saveArtifact: () => null
+        },
+        onEvent: () => {}
+      });
+      const autoFastRes = await fastTrackOrch.runTask({
+        sessionID: 's-t25-fast',
+        projectDir: appRoot,
+        userPrompt: ghPublishPrompt,
+        mode: 'council',
+        effort: 'standard',
+        requirePlanApproval: true,
+        orchestrationModels: {
+          planner: 'opencode/subq-savant-1.4-free',
+          builder: 'opencode/deepseek-v4.1-flash-free',
+          reviewer: 'opencode/mimo-v2.6-flash-free'
+        }
+      });
+      if (autoFastRes.executionPattern !== 'single_agent' || sideAgentSpawns !== 0) {
+        throw new Error(`Expected council mode to auto-select single_agent with 0 side agents for GitHub publish, got pattern=${autoFastRes.executionPattern}, sideAgentSpawns=${sideAgentSpawns}`);
+      }
+
+      // 5. Permission policy allows read-only GitHub inspection in Auto, asks on push/force-push
+      if (evaluatePermission({ permission: { type: 'bash', pattern: 'git remote -v' }, preset: 'auto', projectDir: appRoot }).decision !== 'allow') {
+        throw new Error('Expected git remote -v to be allowed in Auto');
+      }
+      if (evaluatePermission({ permission: { type: 'bash', pattern: 'gh auth status' }, preset: 'auto', projectDir: appRoot }).decision !== 'allow') {
+        throw new Error('Expected gh auth status to be allowed in Auto');
+      }
+      if (evaluatePermission({ permission: { type: 'bash', pattern: 'git push origin master:main' }, preset: 'auto', projectDir: appRoot }).decision !== 'ask') {
+        throw new Error('Expected git push origin master:main to ask in Auto');
+      }
+      if (evaluatePermission({ permission: { type: 'bash', pattern: 'git push --force origin master:main' }, preset: 'turbo', projectDir: appRoot }).decision !== 'ask') {
+        throw new Error('Expected git push --force to ask even in Turbo');
+      }
+
+      // 6. .gitignore protects secrets and worktrees
+      for (const rel of ['.env', 'data/gemini-keys.vault.json', '.gravity-worktrees/test']) {
+        try {
+          execFileSync('git', ['check-ignore', '-q', rel], { cwd: appRoot, windowsHide: true });
+        } catch {
+          throw new Error(`.gitignore does NOT ignore sensitive path: ${rel}`);
+        }
+      }
+
+      return 'contextEngine export, GitHub agent routing, Gemini failover health filter, auto-Fast workflow, Git permissions & .gitignore secret guards ok';
+    })
+  );
+
+  tests.push(
+    await runCase('T-26', 'Child Session Sidebar Filter, Visible Bulk Delete & Auto Chat Titling', async () => {
+      const { OpencodeBridge, isInternalChildSession } = require(path.join(appRoot, 'electron', 'opencodeBridge.cjs'));
+
+      // 1. Child session detection
+      if (!isInternalChildSession({ id: 'c1', parentID: 'p1', title: 'Anything' })) {
+        throw new Error('Failed to detect child session with parentID');
+      }
+      if (!isInternalChildSession({ id: 'c2', parent_id: 'p1', title: 'Model Selection Analysis' })) {
+        throw new Error('Failed to detect child session with parent_id');
+      }
+      if (!isInternalChildSession({ id: 'c3', title: 'Independent Code Reviewer: Full-Diff Review (round 1)' })) {
+        throw new Error('Failed to detect Independent Code Reviewer session by title');
+      }
+      if (!isInternalChildSession({ id: 'c4', title: 'Chief Architect & Planner: Plan: foo' })) {
+        throw new Error('Failed to detect Chief Architect & Planner session by title');
+      }
+      if (isInternalChildSession({ id: 'u1', title: 'Chat · 02:12 PM' })) {
+        throw new Error('Falsely hid normal user chat');
+      }
+      if (isInternalChildSession({ id: 'u2', title: 'Publish Gravity Studio to GitHub' })) {
+        throw new Error('Falsely hid normal titled user chat');
+      }
+
+      // 2. listSessions filters out internal child sessions by default
+      const mockBridge = new OpencodeBridge({ cwd: appRoot });
+      mockBridge.started = true;
+      mockBridge.baseUrl = 'http://127.0.0.1:9999';
+      mockBridge.request = async () => ({
+        data: [
+          { id: 'u1', title: 'Chat · 02:12 PM', parentID: null },
+          { id: 'c1', title: 'Strategy & Risk Advisor: Edge cases', parentID: 'u1' },
+          { id: 'c2', title: 'Plan Critique Reviewer: Critique plan before building', parent_id: 'u1' },
+          { id: 'u2', title: 'Fix Snippets page' }
+        ]
+      });
+      const visible = await mockBridge.listSessions(appRoot);
+      if (visible.length !== 2 || visible.some((s) => s.id.startsWith('c'))) {
+        throw new Error(`listSessions leaked child sessions: ${JSON.stringify(visible)}`);
+      }
+      const all = await mockBridge.listSessions(appRoot, { includeChildren: true });
+      if (all.length !== 4) {
+        throw new Error(`listSessions includeChildren expected 4, got ${all.length}`);
+      }
+
+      // 3. LeftDrawer exposes visible Select button + bulk delete confirmation
+      const drawerSrc = fs.readFileSync(path.join(appRoot, 'src', 'components', 'LeftDrawer.tsx'), 'utf8');
+      for (const marker of ['data-testid="select-chats-toggle"', 'data-testid="bulk-delete-btn"', 'data-testid="bulk-delete-confirm"']) {
+        if (!drawerSrc.includes(marker)) {
+          throw new Error(`LeftDrawer.tsx missing expected bulk-select control: ${marker}`);
+        }
+      }
+
+      // 4. App.tsx auto-titles generic chats from first user prompt
+      const appSrc = fs.readFileSync(path.join(appRoot, 'src', 'App.tsx'), 'utf8');
+      if (!appSrc.includes('function buildSmartChatTitle(') || !appSrc.includes('buildSmartChatTitle(cleanPrompt)')) {
+        throw new Error('App.tsx missing buildSmartChatTitle auto-titling logic');
+      }
+
+      return 'child session filter (parentID/parent_id/title), listSessions default hide, visible Select+bulk delete & smart chat auto-titling ok';
+    })
+  );
+
+  tests.push(
+    await runCase('T-27', 'In-Session Two-Phase Planner, Ephemeral Cleanup, Binary Guard, NLU, Router, Stop Hooks & RepoMap Cache', async () => {
+      // 1. Binary & NUL guard in StudioStore.readTextFile
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gravity-t27-'));
+      try {
+        const fakePdf = path.join(tmp, 'report.pdf');
+        fs.writeFileSync(fakePdf, Buffer.from('%PDF-1.4\nhello'));
+        let pdfBlocked = false;
+        try { store.readTextFile(fakePdf); } catch (e) { pdfBlocked = /BINARY_FILE:/.test(e.message); }
+        if (!pdfBlocked) throw new Error('Expected store.readTextFile to reject .pdf with BINARY_FILE:');
+
+        const nulFile = path.join(tmp, 'weird.dat');
+        fs.writeFileSync(nulFile, Buffer.from([65, 66, 0, 67]));
+        let nulBlocked = false;
+        try { store.readTextFile(nulFile); } catch (e) { nulBlocked = /BINARY_FILE:/.test(e.message); }
+        if (!nulBlocked) throw new Error('Expected store.readTextFile to reject NUL-byte file with BINARY_FILE:');
+
+        // 2. Terminal env sanitization strips vault keys
+        const prevKey = process.env.GEMINI_API_KEY;
+        process.env.GEMINI_API_KEY = 'SENTINEL_SECRET_KEY_T27';
+        try {
+          const envScript = path.join(tmp, 'check-env.cjs');
+          fs.writeFileSync(envScript, "console.log(process.env.GEMINI_API_KEY || 'CLEAN');\n", 'utf8');
+          const tr = await terminal.runCommand(tmp, `node "${envScript}"`);
+          if (!tr.ok || !/CLEAN/.test(tr.output) || /SENTINEL_SECRET_KEY_T27/.test(tr.output)) {
+            throw new Error(`Terminal leaked GEMINI_API_KEY: ${JSON.stringify(tr)}`);
+          }
+        } finally {
+          if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+          else process.env.GEMINI_API_KEY = prevKey;
+        }
+
+        // 3. Intent classifier edge cases (all 9 previously failing cases)
+        const { classifyIntent } = require('../electron/intentClassifier.cjs');
+        const icChecks = [
+          ['', 'explain', true],
+          ['   ', 'explain', true],
+          ['Find the login bug', 'investigate', true],
+          ['Research how authentication works in this codebase', 'investigate', true],
+          ['Fix the button color but do not modify the existing layout', 'execute_quick', false],
+          ['Fix the login bug without touching any other files', 'execute_quick', false],
+          ['Update README.md and do not change any code files', 'execute_quick', false],
+          ['Delete all unused temporary files in dist', 'confirm_destructive', true],
+          ['Can you check git status and push to GitHub?', 'execute_quick', false],
+          ['Review my code without modifying any files', 'review', true],
+          ['Explain how auth works. Do not modify any files.', 'explain', true],
+          ['Build this application', 'execute_complex', false],
+          ['Package this Python app as a Windows .exe', 'execute_complex', false],
+          ['Create a PDF, Excel workbook and supporting documentation', 'execute_complex', false]
+        ];
+        for (const [prompt, expIntent, expRO] of icChecks) {
+          const r = classifyIntent(prompt);
+          if (r.intent !== expIntent || r.readOnly !== expRO) {
+            throw new Error(`Intent mismatch for "${prompt}": got ${r.intent}/RO=${r.readOnly}, expected ${expIntent}/RO=${expRO}`);
+          }
+        }
+
+        // 4. README.md routing to content-docs-writer
+        const readmePick = selectAutoAgent('Write a clear README.md for non-technical users', DEFAULT_AGENTS);
+        if (readmePick.agent.id !== 'content-docs-writer') {
+          throw new Error(`Expected content-docs-writer for README.md prompt, got ${readmePick.agent.id}`);
+        }
+
+        // 5. In-session two-phase Planner (ZERO createSession calls for planner) + ephemeral child cleanup
+        const createdChildren = [];
+        const deletedChildren = [];
+        const sentMeta = [];
+        const mockBridge = {
+          started: false,
+          createSession: async ({ title }) => {
+            const id = `ephemeral-${createdChildren.length + 1}`;
+            createdChildren.push({ id, title });
+            return { id };
+          },
+          deleteSession: async (id) => {
+            deletedChildren.push(id);
+            return { ok: true };
+          },
+          interruptSession: async () => ({ ok: true }),
+          sendPromptAndWait: async ({ sessionID, metadata, model }) => {
+            sentMeta.push({ sessionID, model, internalRole: metadata?.internalRole || null });
+            if (metadata?.internalRole === 'planner') {
+              return {
+                ok: true,
+                assistant: { content: [{ type: 'text', text: 'CHECKLIST:\n- Edit file\n- Run test\nAPPROACH:\nMinimal edit.\nVERIFICATION:\nRun check.\nRE-PLAN IF:\nAssumptions fail.' }] },
+                messages: [],
+                model: { providerID: 'google', id: 'gemini-3-flash-preview' }
+              };
+            }
+            return {
+              ok: true,
+              assistant: { content: [{ type: 'text', text: 'Done cleanly.' }] },
+              messages: [],
+              model: { providerID: 'google', id: 'gemini-3.5-flash-lite' }
+            };
+          }
+        };
+        const t27Store = {
+          getState: () => ({ customAgents: DEFAULT_AGENTS }),
+          listSkills: () => [],
+          loadSideAgents: () => [],
+          saveSideAgents: (l) => l,
+          loadOrchestrationRuns: () => [],
+          upsertOrchestrationRun: () => null,
+          recordTelemetry: () => {},
+          saveArtifact: (_d, a) => ({ id: 'art-t27', ...a })
+        };
+        const orch = new GravityOrchestrator({ bridge: mockBridge, store: t27Store });
+        const pbRes = await orch.runTask({
+          sessionID: 'main-s-t27',
+          projectDir: tmp,
+          userPrompt: 'Refactor multiple files across the project cleanly.',
+          mode: 'orchestrated',
+          effort: 'standard',
+          model: 'google/gemini-3.5-flash-lite',
+          orchestrationModels: {
+            planner: 'google/gemini-3-flash-preview',
+            builder: 'google/gemini-3.5-flash-lite',
+            reviewer: 'google/gemini-3-flash-preview',
+            visual: 'google/gemini-3-flash-preview',
+            researcher: 'google/gemini-3-flash-preview'
+          },
+          autoFailover: false
+        });
+        if (!sentMeta.some((m) => m.sessionID === 'main-s-t27' && m.internalRole === 'planner')) {
+          throw new Error(`Expected in-session planner turn on main-s-t27, got ${JSON.stringify(sentMeta)}`);
+        }
+        if (createdChildren.some((c) => /Chief Architect|Lead Planner/i.test(c.title))) {
+          throw new Error(`Planner unexpectedly created a child session: ${JSON.stringify(createdChildren)}`);
+        }
+        // Ephemeral child deletion check
+        await orch.runChildAgent({
+          parentSessionID: 'main-s-t27',
+          projectDir: tmp,
+          role: 'Helper',
+          agentName: 'Ephemeral Helper',
+          model: 'google/gemini-3.5-flash-lite',
+          prompt: 'hi',
+          ephemeral: true
+        });
+        if (!deletedChildren.length) {
+          throw new Error('Expected ephemeral runChildAgent to call bridge.deleteSession');
+        }
+        const beforeNonEphemeral = deletedChildren.length;
+        await orch.runChildAgent({
+          parentSessionID: 'main-s-t27',
+          projectDir: tmp,
+          role: 'Helper',
+          agentName: 'Persistent Side Agent',
+          model: 'google/gemini-3.5-flash-lite',
+          prompt: 'hi',
+          ephemeral: false
+        });
+        if (deletedChildren.length !== beforeNonEphemeral) {
+          throw new Error('Non-ephemeral Side Agent session must NOT be deleted');
+        }
+
+        // 6. Stop hook execution + allowPaidModels: false gate
+        const hooksDir = path.join(tmp, '.agents');
+        fs.mkdirSync(hooksDir, { recursive: true });
+        const stopMarker = path.join(tmp, 'stop-hook-ran.txt');
+        const stopHookScript = path.join(tmp, 'stop-hook.cjs');
+        fs.writeFileSync(stopHookScript, `require('fs').writeFileSync(${JSON.stringify(stopMarker)}, 'OK');\n`, 'utf8');
+        fs.writeFileSync(path.join(hooksDir, 'hooks.json'), JSON.stringify({
+          't27-stop': {
+            enabled: true,
+            Stop: [{ command: `node "${stopHookScript}"` }]
+          }
+        }));
+        const { runStopHooks } = require('../electron/hooksEngine.cjs');
+        const stopRes = await runStopHooks({ projectDir: tmp, ok: true, summary: 'done', intent: 'execute_quick' });
+        if (!stopRes.ok || !fs.existsSync(stopMarker)) {
+          throw new Error(`Stop hook did not execute: ${JSON.stringify(stopRes)}`);
+        }
+
+        let paidRotated = false;
+        const paidGateBridge = new OpencodeBridge({
+          cwd: tmp,
+          onGoogleQuotaExhausted: async ({ allowPaid }) => {
+            if (allowPaid) paidRotated = true;
+            return { switched: false };
+          }
+        });
+        paidGateBridge.getMessages = async () => [];
+        paidGateBridge.sendPrompt = async () => ({ ok: true });
+        paidGateBridge.waitForTurnCompletion = async () => ({
+          messages: [], assistant: null, hasOutput: false, error: { type: 'provider.free-limit', status: 429, message: 'limit' }
+        });
+        const failRes = await paidGateBridge.sendPromptAndWait({
+          sessionID: 'paid-gate-test',
+          text: 'hi',
+          model: 'opencode/deepseek-v4.1-flash-free',
+          autoFailover: true,
+          allowPaidModels: false,
+          networkPreference: 'online'
+        });
+        if (paidRotated) {
+          throw new Error('Paid key rotation triggered despite allowPaidModels: false!');
+        }
+        if ((failRes.attemptedModels || []).includes('opencode/big-pickle')) {
+          throw new Error('Non-free opencode/big-pickle entered free failover chain!');
+        }
+
+        // 7. RepoMap TTL cache + invalidation
+        verifier.invalidateRepoMapCache(tmp);
+        fs.writeFileSync(path.join(tmp, 'a.txt'), '1');
+        const rm1 = verifier.getRepoMap(tmp, 20);
+        const rmCached = verifier.getRepoMap(tmp, 20);
+        if (rmCached !== rm1) {
+          throw new Error('Expected getRepoMap to return cached object reference when directory is unchanged');
+        }
+        fs.writeFileSync(path.join(tmp, 'b.txt'), '2');
+        const rmFresh = verifier.getRepoMap(tmp, 20);
+        if (!rmFresh.files.includes('b.txt')) {
+          throw new Error('Expected getRepoMap mtime-aware cache to automatically pick up b.txt');
+        }
+
+        return `binaryGuard=ok, terminalEnvClean=ok, intentChecks=${icChecks.length}, readmeRoute=ok, inSessionPlanner=ok, ephemeralCleanup=ok, stopHooks=ok, paidGate=ok, repoMapCache=ok, pbOk=${Boolean(pbRes?.ok || pbRes?.reviewVerdict)}`;
+      } finally {
+        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+      }
+    })
+  );
+
+  tests.push(
+    await runCase('T-28', 'Phase 2: scope guard, Max Team resilience/degradation, docEngine OCR runtime & Playwright warm-up contracts', async () => {
+      const { buildScopeGuardNote, runParallelTeamHelpers, formatTeamFindingsForPlanner, pickDiverseHelperModels } = require('../electron/orchestrator.cjs');
+      const docEngine = require('../electron/docEngine.cjs');
+      const { ensureGravityToolsMcpConfigured, ensurePlaywrightMcpReady } = require('../electron/integrations.cjs');
+
+      // 1. A3 scope guard note triggers on targeted CSS edit, skips broad fix requests
+      const cssScope = buildScopeGuardNote('Change the Buy button background color in src/styles.css to #0b57d0', ['src/styles.css']);
+      if (!cssScope.includes('ONLY src/styles.css') || !/Do NOT edit any other file/i.test(cssScope)) {
+        throw new Error(`Expected strict scope guard for src/styles.css, got: ${cssScope}`);
+      }
+      const broadScope = buildScopeGuardNote('Fix src/auth.js and src/cart.js so npm test passes', ['src/auth.js', 'src/cart.js']);
+      if (broadScope !== '') {
+        throw new Error(`Broad test-fix prompt should not restrict scope to files only: ${broadScope}`);
+      }
+
+      // 2. Max Team diversity spreading never picks paid models when allowPaidModels=false
+      const spread = pickDiverseHelperModels(3, 'google/gemini-3-flash-preview', { allowPaidModels: false, networkPreference: 'online' });
+      if (new Set(spread).size < 2 || spread.some((m) => /gemini-4-neon|gemini-4-carbon|big-pickle/i.test(m))) {
+        throw new Error(`Helper model spread failed safety/diversity: ${JSON.stringify(spread)}`);
+      }
+
+      // 3. Max Team concurrency cap <= 2, 429 sequential retry recovery, partial failure preservation & conflict prompt
+      let active = 0;
+      let peak = 0;
+      const teamRes = await runParallelTeamHelpers(
+        [
+          { agentName: 'A', role: 'r', model: 'm1' },
+          { agentName: 'B', role: 'r', model: 'm2' },
+          { agentName: 'C', role: 'r', model: 'm3' }
+        ],
+        {
+          maxConcurrency: 2,
+          staggerMs: 10,
+          fallbackModels: ['m-backup'],
+          runOne: async (spec, model) => {
+            active++;
+            peak = Math.max(peak, active);
+            await new Promise((r) => setTimeout(r, 40));
+            active--;
+            if (spec.agentName === 'B' && !spec.isRetry) {
+              return { agentName: 'B', status: 'error', model, error: 'HTTP 429 rate limit exceeded', fullOutput: 'Error: 429' };
+            }
+            if (spec.agentName === 'C') {
+              return { agentName: 'C', status: 'error', model, error: 'Permanent failure', fullOutput: 'Error: permanent' };
+            }
+            return { agentName: spec.agentName, status: 'done', model, fullOutput: `Findings from ${spec.agentName} via ${model}` };
+          }
+        }
+      );
+      if (peak > 2) throw new Error(`Max Team concurrency exceeded cap: peak=${peak}`);
+      if (!teamRes.degradedToSequential || teamRes.retriedCount !== 1) {
+        throw new Error(`Expected 429 to degrade to sequential & retry once: ${JSON.stringify(teamRes)}`);
+      }
+      if (teamRes.succeeded.length !== 2 || teamRes.failed.length !== 1) {
+        throw new Error(`Expected partial result 2/3 succeeded, got ${teamRes.succeeded.length}/${teamRes.reports.length}`);
+      }
+      const formatted = formatTeamFindingsForPlanner(teamRes);
+      if (!/2\/3 helpers completed/i.test(formatted) || !/Conflict Resolution/i.test(formatted)) {
+        throw new Error(`Planner findings header missing status/conflict guidance: ${formatted}`);
+      }
+
+      // 4. Local OCR & Document engine health + gravity-tools registration
+      ensureGravityToolsMcpConfigured();
+      const docSt = await docEngine.getDocRuntimeStatus();
+      if (!docSt.ready || !docSt.packages?.['rapidocr-onnxruntime'] || !docSt.packages?.openpyxl || !docSt.packages?.['python-docx'] || !docSt.packages?.reportlab) {
+        throw new Error(`docEngine runtime not ready: ${JSON.stringify(docSt)}`);
+      }
+
+      // 5. Playwright warm-up handles stopped bridge truthfully (never claims connected)
+      const pwStopped = await ensurePlaywrightMcpReady({ bridge: { started: false } });
+      if (pwStopped.ok || pwStopped.status === 'connected') {
+        throw new Error(`Stopped bridge must not report Playwright connected: ${JSON.stringify(pwStopped)}`);
+      }
+
+      // 6. Early cancelRun() race guard cancels run even during initial MCP context await
+      const { GravityOrchestrator } = require('../electron/orchestrator.cjs');
+      const cancelOrch = new GravityOrchestrator({
+        bridge: { started: true, listMcpServers: () => new Promise((r) => setTimeout(() => r([]), 400)), interruptSession: async () => {} },
+        store: { getState: () => ({ customAgents: DEFAULT_AGENTS }), loadSideAgents: () => [], loadOrchestrationRuns: () => [], upsertOrchestrationRun: () => {}, recordTelemetry: () => {}, matchAutoSkills: () => [], listSkills: () => [] }
+      });
+      const pendingTask = cancelOrch.runTask({ sessionID: 'early-cancel-s', projectDir: appRoot, userPrompt: 'Explain this app', model: 'google/gemini-3.5-flash-lite', allowPaidModels: false });
+      await new Promise((r) => setTimeout(r, 40));
+      const earlyRunId = Array.from(cancelOrch.activeRuns.keys())[0];
+      const earlyAck = earlyRunId ? cancelOrch.cancelRun(earlyRunId) : false;
+      const earlyRes = await pendingTask;
+      if (!earlyAck || !earlyRes.cancelled) {
+        throw new Error(`Early cancelRun failed during startup await: ack=${earlyAck}, res=${JSON.stringify(earlyRes)}`);
+      }
+
+      // 7. Vague no-target prompts clarify read-only instead of guessing edits
+      const { classifyIntent } = require('../electron/intentClassifier.cjs');
+      const vagueCheck = classifyIntent('Make it better');
+      if (!vagueCheck.readOnly || vagueCheck.intent !== 'explain') {
+        throw new Error(`Ultra-vague prompt should stay read-only to clarify: ${JSON.stringify(vagueCheck)}`);
+      }
+
+      return `scopeGuard=ok, teamPeak=${peak}, degradedRetry=ok, partial=2/3, docVenv=ready(8pkgs), pwTruthful=ok, earlyCancel=ok, vagueGuard=ok`;
     })
   );
 

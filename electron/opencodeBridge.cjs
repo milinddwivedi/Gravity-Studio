@@ -22,13 +22,13 @@ const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
   { providerID: 'opencode', id: 'subq-savant-1.4-free', label: 'SubQ Savant 1.4 Free' },
   { providerID: 'opencode', id: 'mimo-v2.6-flash-free', label: 'MiMo V2.6 Flash Free' },
+  { providerID: 'opencode', id: 'muse-ember-1.1-free', label: 'Muse Ember 1.1 Free' },
   { providerID: 'opencode', id: 'nemotron-3.5-lightning-free', label: 'Nemotron 3.5 Lightning Free' },
   { providerID: 'opencode', id: 'nemotron-3.5-super-vl-free', label: 'Nemotron 3.5 Super VL Free' },
-  { providerID: 'opencode', id: 'big-pickle', label: 'Big Pickle Free' },
   { providerID: 'opencode', id: 'flint-v1.1-free', label: 'Flint 1.1 Free' },
   { providerID: 'opencode', id: 'hy4-flash-free', label: 'HY4 Flash Free' },
   { providerID: 'opencode', id: 'iceman-free', label: 'Iceman Free' },
-  { providerID: 'opencode', id: 'muse-ember-1.1-free', label: 'Muse Ember 1.1 Free' },
+  { providerID: 'opencode', id: 'big-pickle', label: 'Big Pickle' },
   { providerID: 'ollama', id: 'qwen3-coder:30b', label: 'Qwen 3 Coder 30B (MoE Pro)' }
 ];
 
@@ -290,6 +290,7 @@ class OpencodeBridge {
         if (info && info.version) {
           this.started = true;
           this.startEventStream();
+          this.warmUpMcp(this.cwd, { waitMs: 5500 }).catch(() => {});
           return { ok: true, version: info.version, port: this.port, cliPath };
         }
       } catch {
@@ -833,20 +834,51 @@ class OpencodeBridge {
     return { models };
   }
 
-  getBestGoogleModels(limit = 5) {
+  getBestGoogleModels(limit = 5, opts = {}) {
+    const { allowPaidModels = false, profiles = null } = opts || {};
+    const loadedProfiles = profiles || loadProfiles();
+    const verifiedFreeTail = [
+      'google/gemini-3-flash-preview',
+      'google/gemini-3.5-flash-lite',
+      'google/gemini-3.1-flash-lite',
+      'google/gemini-flash-lite-latest'
+    ];
     const fallbackKeys = [
       'google/gemini-4-neon',
       'google/gemini-4-hydrogen',
       'google/gemini-4-carbon',
       'google/gemini-3.8-flash',
-      'google/gemini-3.1-pro-preview'
+      'google/gemini-3.1-pro-preview',
+      ...verifiedFreeTail
     ];
-    const sourceKeys = (
-      this.cachedGoogleCodingModels && this.cachedGoogleCodingModels.length > 0
+    const rawKeys = [
+      ...(this.cachedGoogleCodingModels && this.cachedGoogleCodingModels.length > 0
         ? this.cachedGoogleCodingModels
-        : fallbackKeys
-    ).filter((k) => !isExcludedModelKey(k));
-    return sourceKeys.slice(0, limit).map((key) => {
+        : fallbackKeys),
+      ...verifiedFreeTail
+    ];
+    const seen = new Set();
+    const sourceKeys = [];
+    for (const k of rawKeys) {
+      if (!k || seen.has(k) || isExcludedModelKey(k)) continue;
+      seen.add(k);
+      sourceKeys.push(k);
+    }
+
+    const rankTier = (key) => {
+      const p = loadedProfiles[key];
+      if (!p || p.status !== 'tested') return 1; // untested
+      if (isProfileFailedForFailover(p, allowPaidModels)) return 2; // failed / zero-quota on active tier
+      const convPassed = allowPaidModels
+        ? Boolean(p?.paidTier?.capabilities?.conversation?.passed || p?.capabilities?.conversation?.passed)
+        : Boolean(p?.capabilities?.conversation?.passed);
+      return convPassed ? 0 : 1;
+    };
+
+    const indexed = sourceKeys.map((key, idx) => ({ key, idx, tier: rankTier(key) }));
+    indexed.sort((a, b) => a.tier - b.tier || a.idx - b.idx);
+
+    return indexed.slice(0, limit).map(({ key }) => {
       const ref = parseModelRef(key);
       return {
         providerID: 'google',
@@ -856,16 +888,16 @@ class OpencodeBridge {
     });
   }
 
-  async listSessions(directory) {
+  async listSessions(directory, opts = {}) {
     if (!this.started || !this.baseUrl) return [];
     const params = new URLSearchParams();
-    params.set('limit', '50');
+    params.set('limit', '100');
     params.set('order', 'desc');
     if (directory) params.set('directory', directory);
     const res = await this.request('GET', `/api/session?${params.toString()}`);
-    if (Array.isArray(res)) return res;
-    if (Array.isArray(res?.data)) return res.data;
-    return [];
+    const list = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
+    if (opts && opts.includeChildren) return list;
+    return list.filter((s) => !isInternalChildSession(s));
   }
 
   async createSession({ title, directory, model, parentID }) {
@@ -1125,6 +1157,47 @@ class OpencodeBridge {
       : '';
     const res = await this.request('GET', `/api/mcp${q}`).catch(() => ({ data: [] }));
     return res?.data || res || [];
+  }
+
+  async warmUpMcp(directory, { waitMs = 6000, expectedServers = [] } = {}) {
+    if (!this.started || !this.baseUrl) return [];
+    const targetDir = directory || this.cwd;
+    const q = targetDir ? `?location[directory]=${encodeURIComponent(targetDir)}` : '';
+    const parseStatusMap = (items) => {
+      const m = new Map();
+      const list = Array.isArray(items) ? items : Array.isArray(items?.data) ? items.data : [];
+      for (const it of list) {
+        if (!it || !it.name) continue;
+        const st = it.status && typeof it.status === 'object' ? it.status.status : it.status;
+        m.set(it.name, String(st || '').toLowerCase());
+      }
+      return m;
+    };
+    const isTerminalStatus = (st) => ['connected', 'needs_auth', 'error', 'failed', 'disabled'].includes(st);
+
+    let current = await this.listMcpServers(targetDir).catch(() => []);
+    let map = parseStatusMap(current);
+    const needsBoot = map.size === 0;
+    const needsWait = expectedServers.length > 0 && expectedServers.some((name) => !isTerminalStatus(map.get(name)));
+    if (!needsBoot && !needsWait) return current;
+
+    // OpenCode v2.5.1 boots location services (and local/remote MCPs) lazily on first directory-scoped provider request.
+    if (needsBoot) {
+      await this.request('GET', `/api/provider${q}`, null, 4000).catch(() => {});
+    }
+
+    const deadline = Date.now() + Math.max(800, Number(waitMs) || 6000);
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 400));
+      current = await this.listMcpServers(targetDir).catch(() => []);
+      map = parseStatusMap(current);
+      if (expectedServers.length > 0) {
+        if (expectedServers.every((name) => isTerminalStatus(map.get(name)))) break;
+      } else if (map.size > 0 && Array.from(map.values()).every(isTerminalStatus)) {
+        break;
+      }
+    }
+    return current;
   }
 
   async listProviderCredentials(integrationID = null) {
@@ -1600,18 +1673,26 @@ class OpencodeBridge {
       // prompts must never be sent to Google, OpenCode-hosted, or any cloud provider.
       const googleBackups =
         process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY
-          ? this.getBestGoogleModels(5).filter((item) => {
+          ? this.getBestGoogleModels(6, { allowPaidModels, profiles: loadedProfiles }).filter((item) => {
               const key = `${item.providerID}/${item.id}`;
               if (isExcludedModelKey(key)) return false;
-              if (allowPaidModels) return true;
-              const p = loadedProfiles[key];
-              return !p?.freeTierZeroQuota && !p?.retired;
+              return !isProfileFailedForFailover(loadedProfiles[key], allowPaidModels);
             })
           : [];
-      const cloudBackups = [
-        ...googleBackups,
-        ...DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID !== 'ollama' && !isExcludedModelKey(`${item.providerID}/${item.id}`))
-      ].slice(0, 5);
+      const opencodeBackups = DEFAULT_FAILOVER_CHAIN.filter((item) => {
+        if (item.providerID === 'ollama') return false;
+        const key = `${item.providerID}/${item.id}`;
+        if (isExcludedModelKey(key)) return false;
+        if (!allowPaidModels && key === 'opencode/big-pickle') return false;
+        return !isProfileFailedForFailover(loadedProfiles[key], allowPaidModels);
+      });
+      // Interleave verified Google Free + OpenCode Free backups so if one provider hits 429, failover immediately lands on a healthy model
+      const cloudBackups = [];
+      const maxLen = Math.max(googleBackups.length, opencodeBackups.length);
+      for (let k = 0; k < maxLen && cloudBackups.length < 6; k++) {
+        if (k < googleBackups.length) cloudBackups.push(googleBackups[k]);
+        if (k < opencodeBackups.length && cloudBackups.length < 6) cloudBackups.push(opencodeBackups[k]);
+      }
       const backups = reqIsOffline
         ? dynamicLocalBackups
         : [
@@ -1641,6 +1722,7 @@ class OpencodeBridge {
     let workspaceRevision = 0;
     let lastError = null;
     let lastAttemptedModelKey = null;
+    const attemptedModels = [];
     let rotatedFreeKeys = 0;
     let triedPaidFallback = false;
     const aggMetrics = {
@@ -1706,6 +1788,7 @@ class OpencodeBridge {
             });
           }
           lastAttemptedModelKey = candidateKey;
+          if (!attemptedModels.includes(candidateKey)) attemptedModels.push(candidateKey);
           if (typeof onModelChange === 'function') {
             try {
               onModelChange({ model: candidateKey, label: candidate.label, previousModel: previousModelKey });
@@ -1953,7 +2036,7 @@ class OpencodeBridge {
             const atCloudEnd =
               i === orderedCandidates.length - 1 ||
               orderedCandidates[i + 1]?.providerID === 'ollama';
-            if (autoFailover && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
+            if (autoFailover && allowPaidModels && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
               triedPaidFallback = true;
               const paidRot = await this.onGoogleQuotaExhausted({
                 error: errForCooldown,
@@ -1980,6 +2063,7 @@ class OpencodeBridge {
                 error: lastError.message,
                 messages: result.messages,
                 model: candidate,
+                attemptedModels,
                 rawToolJson: brokenReplyReason === 'tool_json' || brokenReplyReason === 'embedded_tool_json',
                 brokenReplyReason: brokenReplyReason || undefined
               };
@@ -1992,12 +2076,13 @@ class OpencodeBridge {
             messages: result.messages,
             assistant: result.assistant,
             model: candidate,
+            attemptedModels,
             failedOverFrom: i > 0 ? `${currentModel.providerID}/${currentModel.id}` : null,
             metrics: snapshotMetrics()
           };
         } catch (err) {
           if (isAbortedError(err) || (typeof isCancelled === 'function' && isCancelled())) {
-            return { ok: false, aborted: true, error: 'Stopped by user', messages: [], model: candidate };
+            return { ok: false, aborted: true, error: 'Stopped by user', messages: [], model: candidate, attemptedModels };
           }
           this.markModelUnhealthy(candidateKey, getCooldownForError(err));
           lastError = err;
@@ -2006,7 +2091,8 @@ class OpencodeBridge {
               ok: false,
               error: err.message || String(err),
               messages: await this.getMessages(sessionID).catch(() => []),
-              model: candidate
+              model: candidate,
+              attemptedModels
             };
           }
           if (
@@ -2030,7 +2116,7 @@ class OpencodeBridge {
           const atCloudEnd =
             i === orderedCandidates.length - 1 ||
             orderedCandidates[i + 1]?.providerID === 'ollama';
-          if (autoFailover && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
+          if (autoFailover && allowPaidModels && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
             triedPaidFallback = true;
             const paidRot = await this.onGoogleQuotaExhausted({
               error: err,
@@ -2056,7 +2142,8 @@ class OpencodeBridge {
               ok: false,
               error: err?.message || String(err),
               messages: await this.getMessages(sessionID).catch(() => []),
-              model: candidate
+              model: candidate,
+              attemptedModels
             };
           }
         }
@@ -2307,6 +2394,34 @@ function rankGoogleCodingModels(keysOrModels) {
   return scored.map((s) => s.key);
 }
 
+const INTERNAL_CHILD_TITLE_RX =
+  /^(?:Independent Code Reviewer|Plan Critique Reviewer|Chief Architect & Planner|Strategy & Risk Advisor|Codebase Researcher|Visual & UI QA|Recovery Planner|Lead Planner|Lead Architect)\s*:/i;
+
+function isInternalChildSession(session) {
+  if (!session || typeof session !== 'object') return false;
+  if (session.parentID || session.parentId || session.parent_id) return true;
+  const title = String(session.title || '').trim();
+  if (INTERNAL_CHILD_TITLE_RX.test(title)) return true;
+  return false;
+}
+
+function isProfileFailedForFailover(profile, allowPaidModels = false) {
+  if (!profile || profile.status !== 'tested') return false;
+  if (profile.retired) return true;
+  if (allowPaidModels && profile.paidTier?.status === 'tested') {
+    return Boolean(
+      profile.paidTier.capabilities?.conversation?.passed === false &&
+      !profile.paidTier.capabilities?.projectTask?.passed
+    );
+  }
+  return Boolean(
+    profile.freeTierZeroQuota ||
+    (profile.capabilities?.conversation?.passed === false &&
+      !profile.capabilities?.projectTask?.passed &&
+      !profile.capabilities?.uiEditTask?.passed)
+  );
+}
+
 module.exports = {
   OpencodeBridge,
   resolveOpencodeCli,
@@ -2320,6 +2435,8 @@ module.exports = {
   isQuotaOrAuthError,
   isZeroFreeTierQuotaError,
   isRetiredModelError,
+  isProfileFailedForFailover,
+  isInternalChildSession,
   getCooldownForError,
   getModelWaitPolicy,
   classifyModelCategory,
