@@ -154,6 +154,11 @@ export const ParityDashboardView: React.FC<ParityDashboardViewProps> = ({ onNoti
           <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--md-sys-color-tertiary)' }}>
             {counts.Working} / {features.length}
           </div>
+          {features.length > 0 && (
+            <div style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', marginTop: 2 }}>
+              {Math.round((counts.Working / features.length) * 100)}% verified working
+            </div>
+          )}
         </div>
         <div className="m3-card" style={{ padding: 14 }}>
           <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>Partial / Missing</div>

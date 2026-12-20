@@ -118,6 +118,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [open, initialTab]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const q = search.trim().toLowerCase();
@@ -147,7 +156,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { key: 'planner', label: 'Chief Architect & Planner', hint: 'Reads big context & plans steps cleanly' },
     { key: 'builder', label: 'Lead Builder & Coder', hint: 'Writes & edits files carefully' },
     { key: 'reviewer', label: 'Independent Critic & Reviewer', hint: 'Second opinion to catch bugs' },
-    { key: 'visual', label: 'Visual / Browser QA', hint: 'Inspects UI screenshots & web pages' }
+    { key: 'visual', label: 'Visual / Browser QA', hint: 'Inspects UI screenshots & web pages' },
+    { key: 'researcher', label: 'Codebase Researcher (Max Team)', hint: 'Explores project files in parallel during deep runs' }
   ];
 
   const handleExportSettings = async () => {
@@ -290,9 +300,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div className="m3-card" style={{ padding: 14, marginBottom: 16 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 14, marginBottom: 4 }}>
-                  <Users size={16} color="var(--md-sys-color-primary)" />
-                  Workflow Model Assignments
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 14 }}>
+                    <Users size={16} color="var(--md-sys-color-primary)" />
+                    Workflow Model Assignments
+                  </div>
+                  {selectedModelKey && selectedModelKey !== 'gravity/auto' && (
+                    <button
+                      type="button"
+                      className="m3-btn m3-btn-tonal"
+                      style={{ height: 26, fontSize: 11, padding: '0 10px' }}
+                      onClick={() => {
+                        onUpdateSettings?.({ builderFollowsChatModel: true });
+                        onUpdateOrchestrationModels({
+                          planner: selectedModelKey,
+                          builder: selectedModelKey,
+                          reviewer: selectedModelKey,
+                          visual: selectedModelKey,
+                          researcher: selectedModelKey
+                        });
+                        onNotify?.('Matched all workflow roles to your active chat model.');
+                      }}
+                    >
+                      Match All to Chat Model
+                    </button>
+                  )}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 12 }}>
                   Fast uses the model selected in the chat composer. Plan &amp; Build and Max Team use these role assignments. The Build role follows your chat model by default; you can give it a separate model below.

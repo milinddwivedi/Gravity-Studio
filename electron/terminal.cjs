@@ -1,5 +1,6 @@
 const { exec, spawn } = require('child_process');
 const fs = require('fs');
+const path = require('path');
 
 const activeProcesses = new Map();
 
@@ -27,7 +28,7 @@ function runCommand(projectDir, command, onChunk) {
   if (!fs.existsSync(cwd)) {
     return Promise.resolve({ ok: false, exitCode: -1, durationMs: 0, output: `Folder does not exist: ${cwd}` });
   }
-  const key = cwd.toLowerCase();
+  const key = path.resolve(cwd).toLowerCase();
 
   if (activeProcesses.has(key)) {
     const prev = activeProcesses.get(key);
@@ -116,7 +117,7 @@ function runCommand(projectDir, command, onChunk) {
 }
 
 function killCommand(projectDir) {
-  const key = String(projectDir || process.cwd()).toLowerCase();
+  const key = path.resolve(String(projectDir || process.cwd())).toLowerCase();
   const proc = activeProcesses.get(key);
   if (!proc) return false;
   killPidTree(proc.pid);

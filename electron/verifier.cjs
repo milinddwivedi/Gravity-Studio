@@ -156,35 +156,49 @@ function getRepoMap(projectDir, maxPaths = 60) {
     'node_modules',
     '.git',
     'dist',
+    'build',
+    'out',
+    'coverage',
     '.spiral-backups',
     '.audit',
     '.gravity-artifacts',
-    'data'
+    '.gravity-worktrees',
+    'data',
+    '.venv',
+    'venv',
+    '__pycache__',
+    '.pytest_cache',
+    '.next',
+    '.vercel',
+    '.turbo',
+    'target'
   ]);
   const files = [];
+  const queue = [{ dir: projectDir, depth: 0 }];
 
-  const walk = (dir, depth = 0) => {
-    if (files.length >= maxPaths || depth > 3) return;
+  while (queue.length > 0 && files.length < maxPaths) {
+    const { dir, depth } = queue.shift();
+    if (depth > 5) continue;
     let entries = [];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
-      return;
+      continue;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
+    const subDirs = [];
     for (const e of entries) {
       if (files.length >= maxPaths) break;
       if (ignore.has(e.name)) continue;
       const full = path.join(dir, e.name);
-      const rel = path.relative(projectDir, full);
       if (e.isDirectory()) {
-        walk(full, depth + 1);
+        subDirs.push({ dir: full, depth: depth + 1 });
       } else {
-        files.push(rel);
+        files.push(path.relative(projectDir, full).replace(/\\/g, '/'));
       }
     }
-  };
-  walk(projectDir);
+    queue.push(...subDirs);
+  }
 
   let memory = '';
   const memPath = path.join(projectDir, 'PROJECT_MEMORY.md');
@@ -200,8 +214,10 @@ async function runVerificationGate(projectDir, effort = 'standard') {
   const pkgPath = projectDir ? path.join(projectDir, 'package.json') : null;
   const checks = [];
   const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  let hasPkg = false;
 
   if (pkgPath && fs.existsSync(pkgPath)) {
+    hasPkg = true;
     let scripts = {};
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
@@ -243,14 +259,57 @@ async function runVerificationGate(projectDir, effort = 'standard') {
         durationMs: res.durationMs,
         output: res.output.slice(-4000)
       });
+      // Fast-fail in quick effort when typecheck fails
+      if (effort === 'quick' && item.name === 'typecheck' && !res.ok) {
+        break;
+      }
     }
   }
 
   const gitDiff = await getFullGitDiff(projectDir);
+
+  // Fallback Python syntax check for Python-only projects (no package.json)
+  if (!hasPkg && gitDiff?.changedFiles?.length) {
+    const pyFiles = gitDiff.changedFiles
+      .map((line) => String(line || '').replace(/^[ MADRCU?!]{2}\s+/, '').trim())
+      .map((p) => (p.includes(' -> ') ? p.split(' -> ').pop().trim() : p))
+      .filter((p) => p.toLowerCase().endsWith('.py'))
+      .filter((p) => {
+        const abs = path.resolve(projectDir, p);
+        const rel = path.relative(path.resolve(projectDir), abs);
+        return !rel.startsWith('..') && !path.isAbsolute(rel) && fs.existsSync(abs);
+      })
+      .slice(0, 10);
+    if (pyFiles.length > 0) {
+      const pyRes = await new Promise((resolve) => {
+        const started = Date.now();
+        execFile('python', ['-m', 'py_compile', ...pyFiles], { cwd: projectDir, windowsHide: true, timeout: 30000 }, (err, stdout, stderr) => {
+          if (err && /ENOENT/i.test(err.message)) {
+            resolve(null);
+            return;
+          }
+          resolve({
+            ok: !err,
+            exitCode: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+            durationMs: Date.now() - started,
+            output: `${stdout || ''}\n${stderr || (err ? err.message : '')}`.trim().slice(-4000)
+          });
+        });
+      });
+      if (pyRes) {
+        checks.push({
+          name: 'py_compile',
+          command: `python -m py_compile ${pyFiles.join(' ')}`,
+          ...pyRes
+        });
+      }
+    }
+  }
+
   const allOk = checks.every((c) => c.ok);
   const summary =
     checks.length === 0
-      ? 'No package.json verification scripts detected in this folder.'
+      ? 'No package.json or Python verification checks detected in this folder.'
       : checks
           .map((c) => `${c.ok ? 'PASS' : 'FAIL'} ${c.name} (${(c.durationMs / 1000).toFixed(1)}s)`)
           .join(' · ');

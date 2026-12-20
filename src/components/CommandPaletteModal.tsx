@@ -63,6 +63,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [activeIdx, setActiveIdx] = useState(0);
   const [selectedGroup, setSelectedGroup] = useState<PaletteGroup>(initialCategory);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -133,10 +134,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 onClose();
               } else if (e.key === 'ArrowDown' && filtered.length > 0) {
                 e.preventDefault();
-                setActiveIdx((i) => (i + 1) % filtered.length);
+                setActiveIdx((i) => {
+                  const next = (i + 1) % filtered.length;
+                  listRef.current?.querySelector(`[data-palette-idx="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+                  return next;
+                });
               } else if (e.key === 'ArrowUp' && filtered.length > 0) {
                 e.preventDefault();
-                setActiveIdx((i) => (i - 1 + filtered.length) % filtered.length);
+                setActiveIdx((i) => {
+                  const next = (i - 1 + filtered.length) % filtered.length;
+                  listRef.current?.querySelector(`[data-palette-idx="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+                  return next;
+                });
               } else if (e.key === 'Enter' && filtered[safeIdx]) {
                 e.preventDefault();
                 filtered[safeIdx].run();
@@ -177,9 +186,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               </button>
             );
           })}
+          <span style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', marginLeft: 'auto', flexShrink: 0 }}>
+            {filtered.length} result{filtered.length === 1 ? '' : 's'}
+          </span>
         </div>
 
-        <div style={{ flex: 1, overflowY: 'auto', padding: 8 }}>
+        <div ref={listRef} style={{ flex: 1, overflowY: 'auto', padding: 8 }}>
           {filtered.length === 0 ? (
             <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
               No matching {selectedGroup === 'all' ? 'items' : selectedGroup} found.
@@ -190,6 +202,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               return (
                 <button
                   key={a.id}
+                  data-palette-idx={idx}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => {
                     a.run();

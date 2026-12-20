@@ -502,7 +502,7 @@ function normalizeLiveMcpItems(raw) {
 }
 
 async function getLiveMcpMap(bridge, directory) {
-  if (!bridge || typeof bridge.listMcpServers !== 'function') {
+  if (!bridge || !bridge.started || typeof bridge.listMcpServers !== 'function') {
     return { available: false, map: new Map() };
   }
   try {

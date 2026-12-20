@@ -4,12 +4,47 @@ const verifier = require('./verifier.cjs');
 const integrations = require('./integrations.cjs');
 const { classifyIntent, isExplicitReadOnlyPrompt: _isExplicitReadOnly } = require('./intentClassifier.cjs');
 const { evaluatePermission } = require('./permissionPolicy.cjs');
-const { runPreActionHooks } = require('./hooksEngine.cjs');
+const { runPreActionHooks, runPostActionHooks } = require('./hooksEngine.cjs');
 const {
   gatherRelevantContext,
+  buildCompactContextFromGathered,
   resolveProgressiveSkills,
-  buildProgressiveSkillContext
+  buildProgressiveSkillContext,
+  extractMentionedFiles
 } = require('./contextEngine.cjs');
+const { selectAutoAgent } = require('./agentRouter.cjs');
+
+function isValidExplicitModel(key) {
+  const s = String(key || '').trim();
+  return Boolean(s && s !== 'auto' && s !== 'gravity/auto');
+}
+
+function resolveRoleModel(configured, activeModel, agentModel, fallback) {
+  if (isValidExplicitModel(configured)) return String(configured).trim();
+  if (isValidExplicitModel(activeModel)) return String(activeModel).trim();
+  if (isValidExplicitModel(agentModel)) return String(agentModel).trim();
+  if (isValidExplicitModel(fallback)) return String(fallback).trim();
+  return '';
+}
+
+function parseConnectedMcpsFromSummary(summaryText) {
+  const m = String(summaryText || '').match(/Connected right now in chat:\s*([^\n.]+)/i);
+  if (!m || !m[1]) return [];
+  return m[1]
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function buildFailureSignature(verification) {
+  if (!verification || verification.ok) return '';
+  const failed = (verification.checks || []).filter((c) => !c.ok);
+  if (failed.length === 0) return String(verification.summary || 'unknown').slice(0, 120);
+  return failed
+    .map((c) => `${c.name}:${String(c.output || '').split(/\r?\n/).find((l) => l.trim()) || ''}`)
+    .join('|')
+    .slice(0, 180);
+}
 
 function normalizeDir(p) {
   return path.resolve(String(p || '')).toLowerCase();
@@ -100,48 +135,6 @@ function hasToolParts(assistantMsg) {
       Array.isArray(assistantMsg.content) &&
       assistantMsg.content.some((p) => p.type === 'tool')
   );
-}
-
-function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
-  const list = Array.isArray(customAgents) && customAgents.length > 0 ? customAgents : [];
-  const findById = (id) => list.find((a) => a.id === id) || null;
-  const text = String(userPrompt || '').toLowerCase();
-
-  let targetId = 'everyday-coder';
-  let reason = 'General coding & implementation';
-
-  if (opts.hasScreenshot || /\b(browser|playwright|webpage|website|localhost|http:\/\/|https:\/\/|console error|click|tab)\b/i.test(text)) {
-    targetId = 'browser-ui-agent';
-    reason = 'Browser & visual UI task detected';
-  } else if (opts.isSelfEnhance || /\b(gravity studio|enhance this app|self-enhance)\b|\/enhance\b/i.test(text)) {
-    targetId = 'self-enhancer';
-    reason = 'Gravity Studio self-enhancement detected';
-  } else if (/\b(ui|ux|layout|curve|curved|border|font|typography|css|style|theme|material|dark mode|light mode|button|sidebar|design)\b/i.test(text)) {
-    targetId = 'material3-designer';
-    reason = 'UI/UX & visual design task detected';
-  } else if (/\b(review|audit|diff|critic|inspect|vulnerability|security|edge case)\b/i.test(text)) {
-    targetId = 'independent-critic';
-    reason = 'Code review & quality audit detected';
-  } else if (/\b(explain|research|how does|where is|architecture|understand|summarize|explore)\b/i.test(text)) {
-    targetId = 'codebase-researcher';
-    reason = 'Codebase investigation detected';
-  } else if (/\b(slow|performance|optimize|memory|lag|speed|fast|bundle)\b/i.test(text)) {
-    targetId = 'perf-optimizer';
-    reason = 'Performance optimization detected';
-  } else if (/\b(brainstorm|idea|ideas|notepad|options|suggest)\b/i.test(text)) {
-    targetId = 'brainstorm-coach';
-    reason = 'Brainstorming & ideation detected';
-  } else if (/\b(architect|multi-file|migration|pipeline|system|database|vercel|supabase|github|integration)\b/i.test(text)) {
-    targetId = 'system-architect';
-    reason = 'Multi-file engineering plan detected';
-  }
-
-  const picked = findById(targetId) || findById('everyday-coder') || list[0] || {
-    id: targetId,
-    name: 'Everyday Coder',
-    systemPrompt: 'Write clean code, verify changes, and explain clearly.'
-  };
-  return { agent: picked, reason };
 }
 
 function isDestructivePermission(perm) {
@@ -251,6 +244,7 @@ class GravityOrchestrator {
     this.runningSideAgents = new Map();
     this.permissionPolicyBySession = new Map();
     this.activePermissionPolicy = 'auto';
+    this.lastRoutedAgentBySession = new Map();
   }
 
   getPermissionPolicyForSession(sessionID) {
@@ -339,11 +333,11 @@ class GravityOrchestrator {
   async enforcePermissionPreset(sessionID, permissions, preset, projectDir = '') {
     if (!Array.isArray(permissions) || permissions.length === 0) return;
     const effectivePreset = preset || this.getPermissionPolicyForSession(sessionID);
-    const resolvedDir =
-      projectDir ||
-      (this.activeRuns.size > 0
-        ? Array.from(this.activeRuns.values()).find((r) => r.sessionID === sessionID || r.childSessionIDs?.has(sessionID))?.projectDir || ''
-        : '');
+    const activeRun =
+      this.activeRuns.size > 0
+        ? Array.from(this.activeRuns.values()).find((r) => r.sessionID === sessionID || r.childSessionIDs?.has(sessionID))
+        : null;
+    const resolvedDir = projectDir || activeRun?.projectDir || '';
 
     for (const perm of permissions) {
       try {
@@ -353,6 +347,15 @@ class GravityOrchestrator {
           projectDir: resolvedDir,
           preset: effectivePreset
         });
+        if (activeRun && Array.isArray(pre.hookLogs)) {
+          for (const hl of pre.hookLogs) {
+            const tag = `${hl.hook}:${hl.decision}`;
+            if (!activeRun.hooksTriggered.includes(tag)) {
+              activeRun.hooksTriggered.push(tag);
+              if (activeRun.hooksTriggered.length > 12) activeRun.hooksTriggered.shift();
+            }
+          }
+        }
         if (pre.decision === 'deny') {
           await this.bridge.replyPermission(sessionID, perm.id, 'reject', pre.reason || 'Blocked by Gravity Studio safety policy.');
           this.emit({
@@ -539,12 +542,6 @@ class GravityOrchestrator {
         isCancelled: () => Boolean(runState?.cancelled || saCtrl.cancelled),
         networkPreference: networkPreference || runState?.networkPreference || 'either',
         allowPaidModels: allowPaidModels !== null ? Boolean(allowPaidModels) : Boolean(runState?.allowPaidModels),
-        onModelChange: (info) => {
-          if (info?.model) runState?.modelsUsed?.add?.(info.model);
-          if (typeof onModelChange === 'function') {
-            try { onModelChange(info); } catch {}
-          }
-        },
         onActivity: (activity) => {
           const current = this.sideAgents.find((item) => item.id === id);
           const previous = Array.isArray(current?.activities) ? current.activities : [];
@@ -573,24 +570,31 @@ class GravityOrchestrator {
             lastActivityAt: Date.now()
           });
         },
-        onModelChange: ({ model: activeModel, previousModel }) => {
+        onModelChange: (info) => {
+          const activeModel = info?.model;
+          const previousModel = info?.previousModel;
           if (activeModel && runState?.modelsUsed) runState.modelsUsed.add(activeModel);
-          const updates = { id, model: activeModel, lastActivityAt: Date.now() };
-          if (previousModel && previousModel !== activeModel) {
-            const current = this.sideAgents.find((item) => item.id === id);
-            const activities = Array.isArray(current?.activities) ? current.activities : [];
-            const switchActivity = {
-              id: `model-switch-${Date.now()}`,
-              title: `Switched to ${activeModel.split('/').pop()} after the previous model could not finish`,
-              status: 'done',
-              technicalDetails: `${previousModel} -> ${activeModel}`,
-              startedAt: Date.now(),
-              updatedAt: Date.now(),
-              completedAt: Date.now()
-            };
-            updates.activities = [...activities, switchActivity].slice(-40);
+          if (activeModel) {
+            const updates = { id, model: activeModel, lastActivityAt: Date.now() };
+            if (previousModel && previousModel !== activeModel) {
+              const current = this.sideAgents.find((item) => item.id === id);
+              const activities = Array.isArray(current?.activities) ? current.activities : [];
+              const switchActivity = {
+                id: `model-switch-${Date.now()}`,
+                title: `Switched to ${activeModel.split('/').pop()} after the previous model could not finish`,
+                status: 'done',
+                technicalDetails: `${previousModel} -> ${activeModel}`,
+                startedAt: Date.now(),
+                updatedAt: Date.now(),
+                completedAt: Date.now()
+              };
+              updates.activities = [...activities, switchActivity].slice(-40);
+            }
+            this.upsertSideAgent(updates);
           }
-          this.upsertSideAgent(updates);
+          if (typeof onModelChange === 'function') {
+            try { onModelChange(info); } catch {}
+          }
         }
       });
 
@@ -649,19 +653,48 @@ class GravityOrchestrator {
     role = 'Specialist',
     agentName = 'Side Agent',
     systemPrompt = '',
-    model = 'opencode/subq-savant-1.4-free',
+    model = null,
     prompt,
     autoSkills = true
   }) {
     const execDir = worktreePath || projectDir;
-    const matched = autoSkills ? this.store.matchAutoSkills(prompt, execDir, 2) : [];
-    const skillText = buildSkillContext(matched);
-    const repoText = buildRepoContext(execDir);
+    const state = typeof this.store.getState === 'function' ? this.store.getState() : {};
+    const effectiveModel = resolveRoleModel(
+      model,
+      state?.settings?.orchestrationModels?.planner,
+      null,
+      'opencode/subq-savant-1.4-free'
+    );
+    const allProjectSkills = typeof this.store.listSkills === 'function' ? this.store.listSkills(execDir) : [];
+    const matched = resolveProgressiveSkills({
+      store: this.store,
+      userPrompt: prompt,
+      projectDir: execDir,
+      autoSkills,
+      allSkills: allProjectSkills
+    });
+    const skillText = buildProgressiveSkillContext(matched, allProjectSkills, prompt);
+    const gathered = gatherRelevantContext({
+      projectDir: execDir,
+      userPrompt: prompt,
+      modelKey: effectiveModel,
+      compact: true
+    });
+    const mcpContextBlock =
+      this.bridge && this.bridge.started
+        ? await Promise.race([
+            integrations.getPluginChatContextSummary(this.bridge, execDir),
+            new Promise((r) => setTimeout(() => r(''), 1000))
+          ]).catch(() => '')
+        : '';
     const fullPrompt = [
       `[Side Agent Role: ${agentName} (${role})]`,
       systemPrompt ? `Instructions: ${systemPrompt}` : '',
+      AUTONOMOUS_EXECUTION_MANDATE,
+      ANTIGRAVITY_STYLE_GUIDE,
+      mcpContextBlock,
       skillText,
-      repoText,
+      gathered.contextText,
       `\nTask:\n${prompt}`
     ]
       .filter(Boolean)
@@ -674,7 +707,7 @@ class GravityOrchestrator {
       cwd: execDir,
       role,
       agentName,
-      model,
+      model: effectiveModel,
       prompt: fullPrompt,
       displayPrompt: prompt,
       autoFailover: true
@@ -801,13 +834,14 @@ class GravityOrchestrator {
     }
   }
 
-  resolveSkillsForTurn({ userPrompt, projectDir, explicitSkillSlugs = [], autoSkills = true }) {
+  resolveSkillsForTurn({ userPrompt, projectDir, explicitSkillSlugs = [], autoSkills = true, allSkills = undefined }) {
     return resolveProgressiveSkills({
       store: this.store,
       userPrompt,
       projectDir,
       explicitSkillSlugs,
-      autoSkills
+      autoSkills,
+      allSkills
     });
   }
 
@@ -841,65 +875,75 @@ class GravityOrchestrator {
       hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
       isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
     });
+    const mcpContextBlock = await Promise.race([
+      integrations.getPluginChatContextSummary(this.bridge, projectDir),
+      new Promise((r) => setTimeout(() => r(''), 1500))
+    ]).catch(() => '');
+    const connectedMcps = parseConnectedMcpsFromSummary(mcpContextBlock);
+
     const autoPick = isAutoAgent
-      ? selectAutoAgent(
-          intentInfo.intent === 'review'
-            ? `review audit ${userPrompt}`
-            : intentInfo.intent === 'investigate' || intentInfo.intent === 'explain'
-              ? `explain research ${userPrompt}`
-              : userPrompt,
-          allAgents,
-          {
-            hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
-            isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
-          }
-        )
-      : { agent, reason: '' };
+      ? selectAutoAgent(userPrompt, allAgents, {
+          intent: intentInfo.intent,
+          confirmationKind: intentInfo.confirmationKind,
+          grillOnly,
+          hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
+          isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim()),
+          mentionedFiles: extractMentionedFiles(userPrompt),
+          previousAgentId: sessionID ? this.lastRoutedAgentBySession.get(sessionID) : '',
+          connectedMcps
+        })
+      : { agent, reason: '', confidence: 'high', consideredCount: allAgents.length };
     const resolvedAgent = autoPick.agent;
+    if (sessionID && resolvedAgent?.id) {
+      this.lastRoutedAgentBySession.set(sessionID, resolvedAgent.id);
+      if (this.lastRoutedAgentBySession.size > 50) {
+        const oldestKey = this.lastRoutedAgentBySession.keys().next().value;
+        this.lastRoutedAgentBySession.delete(oldestKey);
+      }
+    }
     const autoRoutedAgent = isAutoAgent
-      ? { id: resolvedAgent.id, name: resolvedAgent.name, reason: autoPick.reason }
+      ? {
+          id: resolvedAgent.id,
+          name: resolvedAgent.name,
+          reason: autoPick.reason,
+          confidence: autoPick.confidence,
+          consideredCount: autoPick.consideredCount
+        }
       : undefined;
 
+    const builderModel = resolveRoleModel(orchestrationModels.builder, model, resolvedAgent?.recommendedModel, '');
+    const fallbackModel = isValidExplicitModel(model) ? model : builderModel;
     const models = {
-      planner: orchestrationModels.planner || 'opencode/subq-savant-1.4-free',
-      builder: orchestrationModels.builder || model || resolvedAgent?.recommendedModel || 'opencode/deepseek-v4.1-flash-free',
-      reviewer: orchestrationModels.reviewer || 'opencode/mimo-v2.6-flash-free',
-      visual: orchestrationModels.visual || 'opencode/nemotron-3.5-super-vl-free',
-      researcher: orchestrationModels.researcher || 'opencode/subq-savant-1.4-free'
+      planner: resolveRoleModel(orchestrationModels.planner, fallbackModel, null, ''),
+      builder: builderModel || fallbackModel,
+      reviewer: resolveRoleModel(orchestrationModels.reviewer, fallbackModel, null, ''),
+      visual: resolveRoleModel(orchestrationModels.visual, fallbackModel, null, ''),
+      researcher: resolveRoleModel(orchestrationModels.researcher, orchestrationModels.planner, null, fallbackModel)
     };
 
+    const allProjectSkills = typeof this.store.listSkills === 'function' ? this.store.listSkills(projectDir) : [];
     const activeSkills = this.resolveSkillsForTurn({
       userPrompt,
       projectDir,
       explicitSkillSlugs,
-      autoSkills
+      autoSkills,
+      allSkills: allProjectSkills
     });
     const activeSkillChips = activeSkills.map((s) => ({
       slug: s.slug,
       name: s.name,
       autoMatched: Boolean(s.autoMatched)
     }));
-    const allProjectSkills = typeof this.store.listSkills === 'function' ? this.store.listSkills(projectDir) : [];
-    const skillContext = buildProgressiveSkillContext(activeSkills, allProjectSkills);
+    const skillContext = buildProgressiveSkillContext(activeSkills, allProjectSkills, userPrompt);
     const gathered = gatherRelevantContext({
       projectDir,
       userPrompt,
       modelKey: model || models.builder,
-      files
+      files,
+      effort
     });
     const repoContext = gathered.contextText;
-    const compactGathered = gatherRelevantContext({
-      projectDir,
-      userPrompt,
-      modelKey: model || models.builder,
-      files,
-      compact: true
-    });
-    const compactRepoContext = compactGathered.contextText;
-    const mcpContextBlock = await Promise.race([
-      integrations.getPluginChatContextSummary(this.bridge, projectDir),
-      new Promise((r) => setTimeout(() => r(''), 1500))
-    ]).catch(() => '');
+    const compactRepoContext = buildCompactContextFromGathered(gathered);
 
     const startedAt = Date.now();
     const modelsUsedSet = new Set();
@@ -910,6 +954,7 @@ class GravityOrchestrator {
       modelCallCount: 0,
       toolCallCount: 0,
       retryCount: 0,
+      replanCount: 0,
       filesInspected: new Set(),
       filesModified: new Set()
     };
@@ -929,6 +974,7 @@ class GravityOrchestrator {
       modelCallCount: aggMetrics.modelCallCount,
       toolCallCount: aggMetrics.toolCallCount,
       retryCount: aggMetrics.retryCount,
+      replanCount: aggMetrics.replanCount,
       filesInspected: Array.from(aggMetrics.filesInspected),
       filesModified: Array.from(aggMetrics.filesModified)
     });
@@ -1121,12 +1167,30 @@ class GravityOrchestrator {
               : intentInfo.intent === 'plan'
                 ? 'Draft implementation plan (read-only)'
                 : 'Investigate & explain (read-only)';
-        const readAgentName =
-          intentInfo.intent === 'review'
-            ? 'Independent Code Reviewer'
+        const hasSpecificAgent = Boolean(
+          resolvedAgent &&
+            resolvedAgent.id &&
+            resolvedAgent.id !== 'everyday-coder' &&
+            autoPick.confidence !== 'fallback'
+        );
+        const readAgentName = hasSpecificAgent
+          ? resolvedAgent.name
+          : intentInfo.intent === 'review'
+            ? 'Code & Safety Reviewer'
             : intentInfo.intent === 'plan'
-              ? 'Chief Architect & Planner'
-              : 'Codebase Researcher';
+              ? 'Feature Planner & Architect'
+              : 'Project Guide & Researcher';
+        const readAgentId = hasSpecificAgent
+          ? resolvedAgent.id
+          : intentInfo.intent === 'review'
+            ? 'independent-critic'
+            : intentInfo.intent === 'plan'
+              ? 'system-architect'
+              : 'codebase-researcher';
+        const specialistGuide =
+          hasSpecificAgent && resolvedAgent.systemPrompt
+            ? `[Active Specialist (Read-Only): ${readAgentName}]\n${resolvedAgent.systemPrompt}`
+            : '';
         agentsUsedSet.add(readAgentName);
         const steps = [{ id: 'answer', title: stepTitle, status: 'in_progress', model: readModel }];
         emitStatus(
@@ -1154,6 +1218,7 @@ class GravityOrchestrator {
 
         const answerPrompt = [
           modeHeader,
+          specialistGuide,
           ANTIGRAVITY_STYLE_GUIDE,
           mcpContextBlock,
           skillContext,
@@ -1176,7 +1241,7 @@ class GravityOrchestrator {
           onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
           metadata: {
             displayPrompt: userPrompt,
-            agentId: intentInfo.intent === 'review' ? 'independent-critic' : resolvedAgent?.id,
+            agentId: readAgentId,
             agentName: readAgentName,
             autoRoutedReason: autoPick.reason || intentInfo.reason,
             screenshotPreview,
@@ -1237,8 +1302,16 @@ class GravityOrchestrator {
         !effectiveApproval &&
         effort !== 'deep' &&
         !/\b(plan|architect|review|multi.?file)\b/i.test(userPrompt);
+      const canFastTrackSameModel =
+        mode === 'orchestrated' &&
+        !effectiveApproval &&
+        !isDeepEffort &&
+        intentInfo.intent !== 'plan' &&
+        Boolean(models.planner && models.builder && models.planner === models.builder);
       const effectiveMode =
-        (String(model || '').startsWith('ollama/') && mode === 'orchestrated') || canFastTrackQuick
+        (String(model || '').startsWith('ollama/') && mode === 'orchestrated') ||
+        canFastTrackQuick ||
+        canFastTrackSameModel
           ? 'fast'
           : mode;
       runState.executionPattern =
@@ -1248,7 +1321,7 @@ class GravityOrchestrator {
             ? 'max_team'
             : 'plan_and_build';
 
-      // FAST / QUICK / STREAMLINED LOCAL SINGLE-MODEL PATH
+      // FAST / QUICK / SAME-MODEL DIRECT EXECUTION PATH
       if (effectiveMode === 'fast') {
         const steps = [
           { id: 'exec', title: 'Editing code & running tools', status: 'in_progress', model: model || models.builder },
@@ -1259,11 +1332,15 @@ class GravityOrchestrator {
         const executionDirective = explicitReadOnly
           ? `[STRICT READ-ONLY CONSTRAINT]: Inspect and read workspace files ONLY. Do NOT edit, write, save, or modify any file.`
           : AUTONOMOUS_EXECUTION_MANDATE;
+        const inlinePlanNote = canFastTrackSameModel && !explicitReadOnly
+          ? `[Direct Execution Optimization]: Before editing, briefly confirm the target files and plan, then apply minimal verified edits.`
+          : '';
 
         const fullText = [
           `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
           resolvedAgent?.systemPrompt ? `Instructions: ${resolvedAgent.systemPrompt}` : '',
           `[Permission Preset: ${permissionPreset}]`,
+          inlinePlanNote,
           executionDirective,
           ANTIGRAVITY_STYLE_GUIDE,
           mcpContextBlock,
@@ -1338,6 +1415,8 @@ class GravityOrchestrator {
             emitStatus('cancelled', 'Stopped by user', steps);
             return { ok: false, cancelled: true, runId, messages: enforceRes.messages };
           }
+          if (enforceRes.model) modelsUsedSet.add(`${enforceRes.model.providerID}/${enforceRes.model.id}`);
+          if (enforceRes.metrics) recordMetrics(enforceRes.metrics);
           if (enforceRes.messages) res = enforceRes;
         }
 
@@ -1352,6 +1431,21 @@ class GravityOrchestrator {
         emitStatus('verifying', 'Running Auto-Check (build & tests)...', steps);
 
         const verification = await verifier.runVerificationGate(projectDir, effort);
+        const fastCheckOut = (verification.checks || []).map((c) => `${c.name}: ${c.output || ''}`).join('\n');
+        const fastPostHook = await runPostActionHooks({
+          action: 'verification',
+          ok: verification.ok,
+          output: fastCheckOut,
+          error: verification.ok ? '' : verification.summary,
+          projectDir
+        }).catch(() => ({ ok: true, warnings: [], hookLogs: [] }));
+        for (const hl of fastPostHook.hookLogs || []) {
+          const tag = `${hl.hook}:${hl.status}`;
+          if (!hooksTriggered.includes(tag)) {
+            hooksTriggered.push(tag);
+            if (hooksTriggered.length > 12) hooksTriggered.shift();
+          }
+        }
         runState.verificationSummary = {
           ok: Boolean(verification.ok),
           summary: String(verification.summary || ''),
@@ -1361,6 +1455,7 @@ class GravityOrchestrator {
             summary: check.ok ? 'Passed' : String(check.output || check.summary || 'Needs attention').slice(0, 240)
           })),
           changedFiles: verification.gitDiff?.changedFiles || [],
+          ...(fastPostHook.warnings?.length ? { hookWarnings: fastPostHook.warnings } : {}),
           timestamp: verification.timestamp || Date.now()
         };
         this.emit({ type: 'verification-result', sessionID, verification });
@@ -1441,7 +1536,7 @@ class GravityOrchestrator {
             agentName: 'Strategy & Risk Advisor',
             model: models.reviewer,
             displayPrompt: `Identify edge cases & verification criteria for: ${userPrompt.slice(0, 80)}`,
-            prompt: `You are a Strategy & Risk Advisor. List the top 4 edge cases, potential bugs, or UX traps to avoid when solving this request, plus concrete verification criteria:\n\n${userPrompt}`,
+            prompt: `You are a Strategy & Risk Advisor. List the top 4 edge cases, potential bugs, or UX traps to avoid when solving this request, plus concrete verification criteria:\n\n${userPrompt}${skillContext}${compactRepoContext}`,
             autoFailover,
             timeoutMs,
             networkPreference,
@@ -1462,7 +1557,7 @@ class GravityOrchestrator {
               agentName: 'Visual & UI QA',
               model: models.visual,
               displayPrompt: `Visual / UI quality guidance for: ${userPrompt.slice(0, 80)}`,
-              prompt: `You are a Google Material Design 3 & Visual QA specialist. Give concise UI, layout, and accessibility guidance for:\n\n${userPrompt}`,
+              prompt: `You are a Google Material Design 3 & Visual QA specialist. Give concise UI, layout, and accessibility guidance for:\n\n${userPrompt}${skillContext}${compactRepoContext}`,
               autoFailover,
               timeoutMs,
               networkPreference,
@@ -1500,11 +1595,20 @@ class GravityOrchestrator {
       steps[planIdx].status = 'in_progress';
       emitStatus('planning', 'Designing implementation plan...', steps);
 
+      const plannerEffortNote = isDeepEffort
+        ? `[Planning Depth: DEEP] Map every affected file, edge case, and dependency thoroughly.`
+        : isQuickEffort
+          ? `[Planning Depth: QUICK] Keep the plan concise and targeted to the smallest safe edit.`
+          : `[Planning Depth: STANDARD] Produce a clear, modular plan with minimal safe changes.`;
       const plannerPrompt = [
         `You are the Lead Architect & Planner (read-only: DO NOT edit files yet).`,
+        `[Active Persona: ${resolvedAgent?.name || 'Everyday Coder'}${autoPick.reason ? ` — ${autoPick.reason}` : ''}]`,
+        resolvedAgent?.systemPrompt ? `Specialist Focus: ${resolvedAgent.systemPrompt}` : '',
+        plannerEffortNote,
         `Do NOT call the "question" tool; write any questions or output directly in Markdown text.`,
         `Analyze the request and write a concise, accurate implementation plan.`,
-        `You MUST include a section starting with "CHECKLIST:" containing 3 to 5 bullet points of concrete steps, followed by "APPROACH:" (exact files/changes) and "VERIFICATION:" (how to verify).`,
+        `You MUST include a section starting with "CHECKLIST:" containing 3 to 5 bullet points of concrete steps, followed by "APPROACH:" (exact files/changes), "VERIFICATION:" (how to verify), and "RE-PLAN IF:" (1-2 concrete signs that execution hit a wrong assumption and should hand back to the Planner).`,
+        mcpContextBlock,
         skillContext,
         compactRepoContext,
         councilContext,
@@ -1563,6 +1667,8 @@ class GravityOrchestrator {
             runState
           });
           if (runState.cancelled) return { ok: false, cancelled: true, runId };
+          agentsUsedSet.add('Plan Critique Reviewer');
+          if (critique?.model) modelsUsedSet.add(critique.model);
           if (critique?.status === 'done' && critique?.fullOutput && !/^Error:/i.test(critique.fullOutput.trim())) {
             planMarkdown += `\n\n## Plan Critique Notes\n${critique.fullOutput}`;
           }
@@ -1702,6 +1808,8 @@ class GravityOrchestrator {
           emitStatus('cancelled', 'Stopped by user', steps);
           return { ok: false, cancelled: true, runId, messages: retryRes.messages };
         }
+        if (retryRes.model) modelsUsedSet.add(`${retryRes.model.providerID}/${retryRes.model.id}`);
+        if (retryRes.metrics) recordMetrics(retryRes.metrics);
         if (retryRes.messages) buildRes = retryRes;
       }
 
@@ -1723,11 +1831,13 @@ class GravityOrchestrator {
         };
       }
 
-      // STAGE 3 & 4: AUTO-CHECK -> FULL-DIFF REVIEW -> FIX LOOP
+      // STAGE 3 & 4: AUTO-CHECK -> FULL-DIFF REVIEW -> BIDIRECTIONAL RE-PLAN / FIX LOOP
       let verification = null;
       let reviewText = '';
       let verdict = 'PASS';
       let autoFixCount = 0;
+      let replanCount = 0;
+      let lastFailureSignature = '';
 
       for (let round = 0; round <= maxRepairRounds; round++) {
         if (runState.cancelled) break;
@@ -1742,6 +1852,21 @@ class GravityOrchestrator {
           emitStatus('cancelled', 'Stopped by user', steps);
           return { ok: false, cancelled: true, runId, messages: currentMessages, verification };
         }
+        const checkOutCombined = (verification.checks || []).map((c) => `${c.name}: ${c.output || ''}`).join('\n');
+        const postHookRes = await runPostActionHooks({
+          action: 'verification',
+          ok: verification.ok,
+          output: checkOutCombined,
+          error: verification.ok ? '' : verification.summary,
+          projectDir
+        }).catch(() => ({ ok: true, warnings: [], hookLogs: [] }));
+        for (const hl of postHookRes.hookLogs || []) {
+          const tag = `${hl.hook}:${hl.status}`;
+          if (!hooksTriggered.includes(tag)) {
+            hooksTriggered.push(tag);
+            if (hooksTriggered.length > 12) hooksTriggered.shift();
+          }
+        }
         runState.verificationSummary = {
           ok: Boolean(verification.ok),
           summary: String(verification.summary || ''),
@@ -1751,6 +1876,7 @@ class GravityOrchestrator {
             summary: check.ok ? 'Passed' : String(check.output || check.summary || 'Needs attention').slice(0, 240)
           })),
           changedFiles: verification.gitDiff?.changedFiles || [],
+          ...(postHookRes.warnings?.length ? { hookWarnings: postHookRes.warnings } : {}),
           timestamp: verification.timestamp || Date.now()
         };
         this.emit({ type: 'verification-result', sessionID, verification });
@@ -1797,9 +1923,10 @@ class GravityOrchestrator {
           `Otherwise, end with "VERDICT: PASS".`,
           `\nUser Request:\n${userPrompt}`,
           `\nReal Verification Gate Results (${verification.ok ? 'GREEN' : 'FAILED'}):\n${checksSection}`,
+          planMarkdown ? `\n[Approved Plan to Verify Against]:\n${planMarkdown.slice(0, 2200)}` : '',
           `\n${diffSection}`,
           `\nBuilder Summary:\n${builderText.slice(0, 3000)}`
-        ].join('\n');
+        ].filter(Boolean).join('\n');
 
         const reviewResult = await this.runChildAgent({
           parentSessionID: sessionID,
@@ -1852,6 +1979,66 @@ class GravityOrchestrator {
           break;
         }
 
+        // Antigravity Neon-style Bidirectional Friction Hand-Back:
+        // If verification fails again (or repeats the same failure signature), hand back
+        // to the Planner once to inspect the real errors + diff and emit a Revised Recovery Plan.
+        const currentFailureSig = buildFailureSignature(verification);
+        const repeatedFailure = Boolean(currentFailureSig && currentFailureSig === lastFailureSignature);
+        if (failedGate) lastFailureSignature = currentFailureSig;
+        const shouldReplan =
+          failedGate &&
+          replanCount < 1 &&
+          (round >= 1 || repeatedFailure) &&
+          (models.planner !== models.builder || isDeepEffort);
+
+        if (shouldReplan) {
+          replanCount++;
+          aggMetrics.replanCount = replanCount;
+          const replanStep = {
+            id: `replan-${round + 1}`,
+            title: 'Re-plan after check failure',
+            status: 'in_progress',
+            model: models.planner
+          };
+          steps.push(replanStep);
+          emitStatus('replanning', 'Planner inspecting failed checks and revising the plan...', steps);
+          const replanResult = await this.runChildAgent({
+            parentSessionID: sessionID,
+            projectDir,
+            role: 'Recovery Planner',
+            agentName: 'Chief Architect & Planner',
+            model: models.planner,
+            displayPrompt: `Revise plan after failed checks (round ${round + 1})`,
+            prompt: [
+              `You are the Lead Architect & Planner (read-only: DO NOT edit files).`,
+              `The Executor hit verification failures. Inspect the previous plan, failed check outputs, and current diff, then write a concise **Revised Recovery Plan** with the root cause and exact steps to fix it.`,
+              planMarkdown ? `\n[Previous Plan]:\n${planMarkdown.slice(0, 3000)}` : '',
+              `\n[Failed Checks]:\n${checksSection.slice(0, 3000)}`,
+              `\n[Current Diff]:\n${cappedFullDiff.slice(0, 4000)}`,
+              `\nUser Request:\n${userPrompt}`
+            ].filter(Boolean).join('\n'),
+            autoFailover,
+            timeoutMs,
+            networkPreference,
+            allowPaidModels,
+            runState
+          });
+          agentsUsedSet.add('Chief Architect & Planner');
+          if (replanResult?.model) modelsUsedSet.add(replanResult.model);
+          if (runState.cancelled || replanResult?.status === 'cancelled') {
+            replanStep.status = 'cancelled';
+            emitStatus('cancelled', 'Stopped by user', steps);
+            return { ok: false, cancelled: true, runId, messages: currentMessages, verification };
+          }
+          const revisedText = String(replanResult?.fullOutput || '').trim();
+          if (replanResult?.status === 'done' && revisedText.length >= 20 && !/^Error:/i.test(revisedText)) {
+            planMarkdown = `${planMarkdown ? planMarkdown + '\n\n' : ''}## Revised Recovery Plan\n${revisedText}`;
+            replanStep.status = 'done';
+          } else {
+            replanStep.status = 'error';
+          }
+        }
+
         // Repair Pass
         autoFixCount++;
         const fixStep = {
@@ -1863,9 +2050,11 @@ class GravityOrchestrator {
         steps.push(fixStep);
         emitStatus('fixing', `Applying fix pass ${autoFixCount} from real errors & review...`, steps);
 
+        const revisedPlanMatch = planMarkdown.match(/## Revised Recovery Plan[\s\S]*$/);
         const fixPrompt = [
           `Verification Gate Status: ${verification.summary}`,
           failedGate ? `Failed Command Output:\n${checksSection}` : '',
+          revisedPlanMatch ? `[Planner Revised Recovery Plan]:\n${revisedPlanMatch[0].slice(0, 3500)}` : '',
           `Independent Reviewer Feedback:\n${reviewText}`,
           `\nFix every concrete error or issue above carefully. After your edits, the Verification Gate and Reviewer will run again.`
         ]

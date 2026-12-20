@@ -92,7 +92,7 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
   const pct = steps.length > 0 ? Math.round((doneCount / steps.length) * 100) : 0;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 14, gap: 10 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 10, gap: 8 }}>
       {/* Live Orchestration Checklist (only shown when a run is active or has finished state) */}
       {orchestration && (
       <div className="m3-card" style={{ padding: 12 }}>
@@ -153,8 +153,33 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
 
         {orchestration ? (
           <>
-            <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 8 }}>
-              {orchestration.focusText}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {orchestration?.autoRoutedAgent && (
+                <span
+                  title={`${orchestration.autoRoutedAgent.reason}${
+                    orchestration.autoRoutedAgent.consideredCount
+                      ? ` (${orchestration.autoRoutedAgent.consideredCount} agents evaluated)`
+                      : ''
+                  }`}
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 500,
+                    padding: '1px 7px',
+                    borderRadius: 9999,
+                    background: 'var(--md-sys-color-surface-container-high)',
+                    color: 'var(--md-sys-color-on-surface-variant)',
+                    maxWidth: 140,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  Auto → {orchestration.autoRoutedAgent.name}
+                </span>
+              )}
+              <span style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                {orchestration.focusText}
+              </span>
             </div>
 
             {steps.length > 0 && (
@@ -226,24 +251,21 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
       )}
 
       {/* Ground-Truth Auto-Check Card */}
-      <div className="m3-card" style={{ padding: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13 }}>
-            <ShieldCheck size={15} color={verification?.ok === false ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-tertiary)'} />
+      <div className="m3-card" style={{ padding: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: verification ? 6 : 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
+            <ShieldCheck size={14} color={verification?.ok === false ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-tertiary)'} />
             Auto-Check (Build &amp; Tests)
           </div>
           <button
             className="m3-btn m3-btn-tonal"
-            style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+            style={{ height: 25, padding: '0 9px', fontSize: 11 }}
             disabled={verifyingNow}
             onClick={onRunVerificationNow}
           >
             <Play size={11} />
             {verifyingNow ? 'Running...' : 'Check Now'}
           </button>
-        </div>
-        <div style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 6 }}>
-          Automatically checks that your code compiles and passes tests with zero errors after edits.
         </div>
 
         {verification ? (
@@ -294,6 +316,24 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                 {verification.checks.find((c) => c.name === expandedCheck)?.output || '(No output)'}
               </pre>
             )}
+            {!verification.ok && !verification.checks.some((c) => !c.ok) && verification.summary && (
+              <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-error)' }}>{verification.summary}</div>
+            )}
+            {orchestration?.verificationSummary?.hookWarnings &&
+              orchestration.verificationSummary.hookWarnings.length > 0 && (
+                <div
+                  style={{
+                    fontSize: 11,
+                    padding: '5px 8px',
+                    borderRadius: 8,
+                    background: 'var(--ag-status-warn-bg)',
+                    color: 'var(--ag-status-warn-fg)',
+                    border: '1px solid var(--ag-status-warn-border)'
+                  }}
+                >
+                  Hook warning: {orchestration.verificationSummary.hookWarnings.join(' · ')}
+                </div>
+              )}
             {verification.gitDiff?.isGit && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -356,7 +396,7 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
           </div>
         ) : (
           <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-            Runs real <code>typecheck</code> &amp; <code>build</code> checks plus full Git diff review.
+            Runs real Node (<code>typecheck</code>/<code>build</code>) or Python (<code>py_compile</code>) checks plus Git diff review.
           </div>
         )}
       </div>

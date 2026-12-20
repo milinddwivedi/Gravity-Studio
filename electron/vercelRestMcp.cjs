@@ -242,6 +242,27 @@ function redactEnvList(payload) {
   }));
 }
 
+function normalizeDeploymentIdOrHost(raw) {
+  let clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) {
+    try {
+      clean = new URL(clean).hostname;
+    } catch {
+      clean = clean.replace(/^https?:\/\//i, '').split('/')[0];
+    }
+  } else if (clean.includes('/')) {
+    clean = clean.split('/')[0];
+  }
+  return clean.trim();
+}
+
+function capToolText(text, maxChars = 24000) {
+  const s = String(text || '');
+  if (s.length <= maxChars) return s;
+  return s.slice(0, maxChars) + `\n... [output truncated at ${maxChars} characters]`;
+}
+
 function formatError(res, fallback) {
   const apiErr = res?.data?.error?.message || res?.data?.message || res?.rawText || fallback;
   return sanitizeText(`Vercel API HTTP ${res.status}: ${String(apiErr).slice(0, 400)}`);
@@ -334,7 +355,7 @@ async function callVercelRestTool(name, args = {}, opts = {}) {
     }
 
     case 'vercel_get_deployment': {
-      const id = encodeURIComponent(String(args.idOrUrl || '').trim());
+      const id = encodeURIComponent(normalizeDeploymentIdOrHost(args.idOrUrl));
       if (!id) throw new Error('idOrUrl is required');
       const res = await vercelRequest('GET', `/v13/deployments/${id}`, {
         query: { teamId },
@@ -361,7 +382,7 @@ async function callVercelRestTool(name, args = {}, opts = {}) {
     }
 
     case 'vercel_get_deployment_events': {
-      const id = encodeURIComponent(String(args.idOrUrl || '').trim());
+      const id = encodeURIComponent(normalizeDeploymentIdOrHost(args.idOrUrl));
       if (!id) throw new Error('idOrUrl is required');
       const limit = Number(args.limit) > 0 ? Math.min(Number(args.limit), 250) : 80;
       const res = await vercelRequest('GET', `/v3/deployments/${id}/events`, {
@@ -548,6 +569,16 @@ function startStdioServer() {
         return;
       }
 
+      if (method === 'resources/list') {
+        sendMessage({ jsonrpc: '2.0', id, result: { resources: [] } });
+        return;
+      }
+
+      if (method === 'prompts/list') {
+        sendMessage({ jsonrpc: '2.0', id, result: { prompts: [] } });
+        return;
+      }
+
       if (method === 'tools/call') {
         const toolName = params?.name;
         const toolArgs = params?.arguments || {};
@@ -557,7 +588,7 @@ function startStdioServer() {
             jsonrpc: '2.0',
             id,
             result: {
-              content: [{ type: 'text', text: sanitizeText(JSON.stringify(result, null, 2)) }],
+              content: [{ type: 'text', text: capToolText(sanitizeText(JSON.stringify(result, null, 2)), 24000) }],
               isError: false
             }
           });
@@ -566,7 +597,7 @@ function startStdioServer() {
             jsonrpc: '2.0',
             id,
             result: {
-              content: [{ type: 'text', text: sanitizeText(toolErr?.message || String(toolErr)) }],
+              content: [{ type: 'text', text: capToolText(sanitizeText(toolErr?.message || String(toolErr)), 4000) }],
               isError: true
             }
           });
@@ -640,7 +671,8 @@ module.exports = {
   getVercelRestMcpTools,
   callVercelRestTool,
   sanitizeText,
-  redactEnvList
+  redactEnvList,
+  normalizeDeploymentIdOrHost
 };
 
 if (require.main === module) {

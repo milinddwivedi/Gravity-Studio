@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Trash2,
   Wrench,
+  X,
   XCircle
 } from 'lucide-react';
 import type { PluginIntegrationItem, SkillItem } from '../types';
@@ -84,7 +85,7 @@ function getStatusMeta(p: PluginIntegrationItem): {
       };
     case 'saved_not_loaded':
       return {
-        label: 'Saved (Unverified)',
+        label: 'Waiting for Engine',
         subtitle: 'In opencode.json — run Test Live Connections or Restart Engine',
         bg: 'rgba(110, 119, 129, 0.14)',
         fg: 'var(--md-sys-color-on-surface-variant)',
@@ -335,12 +336,25 @@ export const PluginsView: React.FC<PluginsViewProps> = ({
 
   const handleAddCustom = async () => {
     setFeedback(null);
+    const cleanName = customName.trim();
+    if (!cleanName) {
+      setFeedback({ text: 'Enter a server slug name first.', tone: 'warning' });
+      return;
+    }
+    if (customType === 'remote' && !/^https?:\/\/.+/i.test(customUrl.trim())) {
+      setFeedback({ text: 'Remote MCP URL must start with http:// or https://.', tone: 'warning' });
+      return;
+    }
+    if (customType === 'local' && !customCmd.trim()) {
+      setFeedback({ text: 'Enter a local command for your MCP server.', tone: 'warning' });
+      return;
+    }
     try {
       const res = await window.gravityAPI.addCustomMcp({
-        name: customName,
+        name: cleanName,
         type: customType,
-        url: customUrl,
-        command: customCmd
+        url: customUrl.trim(),
+        command: customCmd.trim()
       });
       applyResponse(res);
       setCustomName('');
@@ -607,7 +621,15 @@ export const PluginsView: React.FC<PluginsViewProps> = ({
             ) : (
               <ShieldCheck size={15} />
             )}
-            <span>{feedback.text}</span>
+            <span style={{ flex: 1 }}>{feedback.text}</span>
+            <button
+              className="m3-icon-btn"
+              style={{ width: 22, height: 22 }}
+              onClick={() => setFeedback(null)}
+              title="Dismiss message"
+            >
+              <X size={13} />
+            </button>
           </div>
         );
       })()}

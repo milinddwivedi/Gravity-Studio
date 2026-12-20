@@ -198,6 +198,91 @@ async function main() {
       if (revPick.agent.id !== 'independent-critic') {
         throw new Error(`Expected independent-critic for review task, got ${revPick.agent.id}`);
       }
+      const cloudPick = selectAutoAgent('check my latest Vercel deployment build log and Supabase tables', DEFAULT_AGENTS);
+      if (cloudPick.agent.id !== 'deploy-cloud-helper') {
+        throw new Error(`Expected deploy-cloud-helper for cloud task, got ${cloudPick.agent.id}`);
+      }
+      const bugPick = selectAutoAgent('my login form is broken and throws a 500 error', DEFAULT_AGENTS);
+      if (bugPick.agent.id !== 'bug-detective') {
+        throw new Error(`Expected bug-detective for bug task, got ${bugPick.agent.id}`);
+      }
+      const docsPick = selectAutoAgent('write a clearer README and user guide for new customers', DEFAULT_AGENTS);
+      if (docsPick.agent.id !== 'content-docs-writer') {
+        throw new Error(`Expected content-docs-writer for docs task, got ${docsPick.agent.id}`);
+      }
+      const grillPick = selectAutoAgent('/grill help me clarify requirements before building', DEFAULT_AGENTS);
+      if (grillPick.agent.id !== 'requirements-coach') {
+        throw new Error(`Expected requirements-coach for /grill task, got ${grillPick.agent.id}`);
+      }
+
+      // Dynamic custom agent consideration (simulates user-created or future AG-added specialist)
+      const customRoster = [
+        ...DEFAULT_AGENTS,
+        {
+          id: 'voice-audio-specialist',
+          name: 'Voice & Audio Pipeline Specialist',
+          tagline: 'Tunes Whisper transcription, microphone capture, and VAD silence detection.',
+          whenToUse: 'microphone, whisper, VAD, speech-to-text, audio latency',
+          notFor: 'CSS styling, Vercel deploys',
+          systemPrompt: 'You optimize real-time microphone audio capture, Whisper STT, and VAD latency.'
+        }
+      ];
+      const customPick = selectAutoAgent('Why is my Whisper microphone VAD latency spiking?', customRoster);
+      if (customPick.agent.id !== 'voice-audio-specialist') {
+        throw new Error(`Expected voice-audio-specialist for audio prompt, got ${customPick.agent.id} (candidates=${JSON.stringify(customPick.candidates)})`);
+      }
+      if (customPick.consideredCount !== customRoster.length) {
+        throw new Error(`Expected consideredCount=${customRoster.length}, got ${customPick.consideredCount}`);
+      }
+
+      // Explicit mention override
+      const mentionPick = selectAutoAgent('Use my Voice & Audio Pipeline Specialist to check settings', customRoster);
+      if (mentionPick.agent.id !== 'voice-audio-specialist' || mentionPick.confidence !== 'high') {
+        throw new Error(`Expected explicit mention to route to voice-audio-specialist (high), got ${mentionPick.agent.id} (${mentionPick.confidence})`);
+      }
+
+      // False-positive / negative-trigger guard ("tab" and "fix" inside a CSS styling prompt)
+      const cssTabPick = selectAutoAgent('Fix the tab order and button spacing in the CSS form', DEFAULT_AGENTS);
+      if (cssTabPick.agent.id !== 'material3-designer') {
+        throw new Error(`Expected material3-designer for CSS tab order prompt, got ${cssTabPick.agent.id} (candidates=${JSON.stringify(cssTabPick.candidates)})`);
+      }
+
+      // Multi-signal domain question (explain intent must not override a strong cloud specialist)
+      const cloudExplainPick = selectAutoAgent(
+        'Explain why my Vercel deployment failed with a 500 build error',
+        DEFAULT_AGENTS,
+        { intent: 'explain' }
+      );
+      if (cloudExplainPick.agent.id !== 'deploy-cloud-helper') {
+        throw new Error(`Expected deploy-cloud-helper for Vercel explain prompt, got ${cloudExplainPick.agent.id} (candidates=${JSON.stringify(cloudExplainPick.candidates)})`);
+      }
+
+      // Clean default fallback for generic coding prompts
+      const fallbackPick = selectAutoAgent('Add a greeting message', DEFAULT_AGENTS);
+      if (
+        fallbackPick.agent.id !== 'everyday-coder' ||
+        fallbackPick.confidence !== 'fallback' ||
+        fallbackPick.consideredCount !== DEFAULT_AGENTS.length
+      ) {
+        throw new Error(`Expected everyday-coder fallback (${DEFAULT_AGENTS.length} considered), got ${fallbackPick.agent.id} (${fallbackPick.confidence}, ${fallbackPick.consideredCount})`);
+      }
+
+      // Sub-millisecond latency check (100 consecutive routing calls < 100ms)
+      const benchPrompts = [
+        'fix CSS layout and curved borders in the composer',
+        'Why is my Whisper microphone VAD latency spiking?',
+        'Explain why my Vercel deployment failed with a 500 build error',
+        'Add a greeting message',
+        'review this diff and audit for security bugs'
+      ];
+      const benchStart = Date.now();
+      for (let i = 0; i < 100; i++) {
+        selectAutoAgent(benchPrompts[i % benchPrompts.length], customRoster);
+      }
+      const benchMs = Date.now() - benchStart;
+      if (benchMs >= 100) {
+        throw new Error(`Auto router latency benchmark too slow: ${benchMs}ms for 100 calls`);
+      }
 
       const plugRes = await integrations.listPlugins();
       const ids = (plugRes.plugins || []).map((p) => p.id);
@@ -243,7 +328,7 @@ async function main() {
       if (redactedEnvs[0].value !== '***REDACTED***' || redactedEnvs[1].value !== 'true') {
         throw new Error(`Vercel env redaction failed: ${JSON.stringify(redactedEnvs)}`);
       }
-      return `autoRouter=ok, plugins=[${ids.join(',')}], vercelTools=${vTools.length}, honestStatus=ok, gh=${plugRes.githubCli?.summary || 'checked'}`;
+      return `autoRouter=ok (bench100=${benchMs}ms, considered=${customPick.consideredCount}), plugins=[${ids.join(',')}], vercelTools=${vTools.length}, honestStatus=ok, gh=${plugRes.githubCli?.summary || 'checked'}`;
     })
   );
 
@@ -2238,6 +2323,236 @@ async function main() {
         throw new Error(`Synonym expansion triggered false plugin skill: ${noFalsePlugin.map((s) => s.slug).join(',')}`);
       }
       return '16 excluded pruned, loopback 127.0.0.1, reasoning fingerprint, single_agent fast-track, zero-diff review skip, progressive skills index ok';
+    })
+  );
+
+  tests.push(
+    await runCase('T-23', 'Neon Bidirectional Re-Plan, Antigravity Hooks/Permissions, Protected Context & Router Polish', async () => {
+      const { extractCleanUserPrompt } = require(path.join(appRoot, 'electron', 'intentClassifier.cjs'));
+      const { evaluatePermission } = require(path.join(appRoot, 'electron', 'permissionPolicy.cjs'));
+      const { discoverHooks, runPostActionHooks } = require(path.join(appRoot, 'electron', 'hooksEngine.cjs'));
+      const { gatherRelevantContext, buildCompactContextFromGathered } = require(path.join(appRoot, 'electron', 'contextEngine.cjs'));
+      const { explainRoutingDecision } = require(path.join(appRoot, 'electron', 'agentRouter.cjs'));
+      const vercelMcp = require(path.join(appRoot, 'electron', 'vercelRestMcp.cjs'));
+      const { getRepoMap } = require(path.join(appRoot, 'electron', 'verifier.cjs'));
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gravity-t23-'));
+      try {
+        // 1. Same-model direct execution fast-track (no redundant planner child session)
+        let childCalls = 0;
+        let mainCalls = 0;
+        const sameModelOrch = new GravityOrchestrator({
+          bridge: {
+            sendPromptAndWait: async () => {
+              mainCalls++;
+              return {
+                ok: true,
+                messages: [{ id: 'm1', type: 'assistant', content: [{ type: 'text', text: 'Done.' }] }],
+                assistant: { id: 'm1', type: 'assistant', content: [{ type: 'text', text: 'Done.' }] },
+                model: { providerID: 'google', id: 'gemini-4-neon' }
+              };
+            },
+            createSession: async () => { childCalls++; return { id: `child-${childCalls}` }; },
+            interruptSession: async () => {}
+          },
+          store: {
+            getState: () => ({ customAgents: DEFAULT_AGENTS }),
+            loadSideAgents: () => [], saveSideAgents: () => {},
+            loadOrchestrationRuns: () => [], saveOrchestrationRuns: () => {}, upsertOrchestrationRun: () => {},
+            listSkills: () => [], matchAutoSkills: () => [], recordTelemetry: () => {}, saveArtifact: () => null
+          },
+          onEvent: () => {}
+        });
+        const sameRes = await sameModelOrch.runTask({
+          sessionID: 's-t23-same',
+          projectDir: tmpDir,
+          userPrompt: 'Refactor multiple components across the project to support theming',
+          mode: 'orchestrated',
+          effort: 'standard',
+          requirePlanApproval: false,
+          orchestrationModels: {
+            planner: 'google/gemini-4-neon',
+            builder: 'google/gemini-4-neon',
+            reviewer: 'google/gemini-4-neon'
+          }
+        });
+        if (!sameRes.ok || childCalls !== 0 || mainCalls !== 1 || sameRes.executionPattern !== 'single_agent') {
+          throw new Error(`Same-model fast-track failed: ${JSON.stringify({ sameRes: sameRes.executionPattern, childCalls, mainCalls })}`);
+        }
+
+        // 2. Bidirectional Neon re-plan on repeated verification failure
+        fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({
+          name: 'replan-fixture',
+          scripts: { build: 'node -e "console.error(\'BROKEN_BUILD\'); process.exit(1)"' }
+        }), 'utf8');
+        let plannerCalls = 0;
+        let sawReplanningStage = false;
+        let capturedPlannerPrompt = '';
+        let capturedReviewerPrompt = '';
+        const replanOrch = new GravityOrchestrator({
+          bridge: {
+            createSession: async ({ title }) => ({ id: `c-${Math.random().toString(36).slice(2, 6)}`, title }),
+            sendPromptAndWait: async ({ text, isChildSession }) => {
+              if (isChildSession && /Lead Architect & Planner/i.test(text)) {
+                plannerCalls++;
+                if (plannerCalls === 1) capturedPlannerPrompt = text;
+                const body = plannerCalls === 1
+                  ? 'CHECKLIST:\n- Fix src/app.js\nAPPROACH: edit src/app.js\nVERIFICATION: npm run build\nRE-PLAN IF: build fails twice'
+                  : 'Root cause: broken build script. Update build command cleanly.';
+                return { ok: true, assistant: { content: [{ type: 'text', text: body }] }, messages: [], model: { providerID: 'google', id: 'gemini-4-neon' } };
+              }
+              if (isChildSession && /Independent Critic/i.test(text)) {
+                capturedReviewerPrompt = text;
+                return { ok: true, assistant: { content: [{ type: 'text', text: 'VERDICT: FIX_REQUIRED' }] }, messages: [], model: { providerID: 'google', id: 'gemini-4-hydrogen' } };
+              }
+              return { ok: true, assistant: { content: [{ type: 'text', text: 'Attempted fix.' }] }, messages: [], model: { providerID: 'google', id: 'gemini-4-hydrogen' } };
+            },
+            interruptSession: async () => {}
+          },
+          store: {
+            getState: () => ({ customAgents: DEFAULT_AGENTS }),
+            loadSideAgents: () => [], saveSideAgents: () => {},
+            loadOrchestrationRuns: () => [], saveOrchestrationRuns: () => {}, upsertOrchestrationRun: () => {},
+            listSkills: () => [], matchAutoSkills: () => [], recordTelemetry: () => {}, saveArtifact: () => null
+          },
+          onEvent: (evt) => {
+            if (evt.type === 'orchestration-status' && evt.status?.stage === 'replanning') {
+              sawReplanningStage = true;
+            }
+          }
+        });
+        await replanOrch.runTask({
+          sessionID: 's-t23-replan',
+          projectDir: tmpDir,
+          userPrompt: 'Fix the failing build across multiple files and verify',
+          mode: 'orchestrated',
+          effort: 'standard',
+          orchestrationModels: {
+            planner: 'google/gemini-4-neon',
+            builder: 'google/gemini-4-hydrogen',
+            reviewer: 'google/gemini-4-hydrogen'
+          }
+        });
+        if (plannerCalls < 2 || !sawReplanningStage) {
+          throw new Error(`Bidirectional re-plan did not trigger: plannerCalls=${plannerCalls}, sawReplanningStage=${sawReplanningStage}`);
+        }
+        if (!capturedPlannerPrompt.includes('RE-PLAN IF:') || !capturedPlannerPrompt.includes('[Active Persona:')) {
+          throw new Error('Planner prompt missing persona or RE-PLAN IF directive');
+        }
+        if (!capturedReviewerPrompt.includes('[Approved Plan to Verify Against]:')) {
+          throw new Error('Reviewer prompt missing Approved Plan context');
+        }
+
+        // 3. Antigravity named hooks.json format + enabled:false + regex matcher
+        fs.mkdirSync(path.join(tmpDir, '.agents', 'rules'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, '.agents', 'hooks.json'), JSON.stringify({
+          'browser-check': {
+            enabled: true,
+            PreToolUse: [{ matcher: 'browser_.*', hooks: [{ command: 'echo ok', timeout: 5 }] }]
+          },
+          'disabled-hook': {
+            enabled: false,
+            PreToolUse: [{ matcher: '*', hooks: [{ command: 'echo nope' }] }]
+          }
+        }), 'utf8');
+        const disc = discoverHooks(tmpDir);
+        if (!disc.preToolUse.some((h) => h.name === 'browser-check' && h.timeoutMs === 5000)) {
+          throw new Error(`Named Antigravity hook not discovered: ${JSON.stringify(disc.preToolUse)}`);
+        }
+        if (disc.preToolUse.some((h) => h.name === 'disabled-hook')) {
+          throw new Error('Disabled Antigravity hook should have been skipped');
+        }
+        const postSilent = await runPostActionHooks({ action: 'verification', ok: true, output: 'TypeError: boom', projectDir: tmpDir });
+        if (postSilent.ok || !postSilent.warnings.length) {
+          throw new Error('runPostActionHooks failed to detect silent TypeError');
+        }
+
+        // 4. Antigravity action(target) permission expressions + extra sensitive secrets
+        const rules = { deny: ['command(git push)', 'edit(src/locked/*)'], ask: ['edit(package.json)'], allow: ['*'] };
+        if (evaluatePermission({ permission: { type: 'bash', pattern: 'git push origin main' }, preset: 'turbo', projectDir: tmpDir, workspaceRules: rules }).decision !== 'deny') {
+          throw new Error('command(git push) deny expression failed');
+        }
+        if (evaluatePermission({ permission: { type: 'edit', pattern: 'src/locked/core.ts' }, preset: 'turbo', projectDir: tmpDir, workspaceRules: rules }).decision !== 'deny') {
+          throw new Error('edit(src/locked/*) deny expression failed');
+        }
+        if (evaluatePermission({ permission: { type: 'read', pattern: '.npmrc' }, preset: 'turbo', projectDir: tmpDir }).decision !== 'deny') {
+          throw new Error('.npmrc should be denied as sensitive');
+        }
+
+        // 5. Protected rules budget + bare filename excerpt resolution + zero-IO compact helper
+        fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, 'AGENTS.md'), 'PROTECTED_RULE_TOKEN=KEEP_ME', 'utf8');
+        fs.writeFileSync(path.join(tmpDir, 'src', 'helper.js'), 'export const MAGIC_HELPER = 42;\n' + 'x'.repeat(2400), 'utf8');
+        const gathered = gatherRelevantContext({ projectDir: tmpDir, userPrompt: 'Check helper.js please', modelKey: 'ollama/qwen3-coder:30b' });
+        if (!gathered.contextText.includes('PROTECTED_RULE_TOKEN=KEEP_ME')) {
+          throw new Error('AGENTS.md rule was truncated out of tight local context budget');
+        }
+        if (!gathered.contextText.includes('export const MAGIC_HELPER = 42')) {
+          throw new Error('Bare filename helper.js did not resolve to src/helper.js excerpt');
+        }
+        const compact = buildCompactContextFromGathered(gathered);
+        if (!compact.includes('PROTECTED_RULE_TOKEN=KEEP_ME') || compact.length > 3900) {
+          throw new Error(`Compact context helper invalid: len=${compact.length}`);
+        }
+
+        // 6. Skill negative trigger + short tech token + cache invalidation
+        const negSkills = [
+          { id: 'sk-neg', slug: 'deploy-only', scope: 'global', name: 'Deploy Only', description: 'Helps with styling tasks. Do not use for CSS layout.', instructions: 'x' },
+          { id: 'sk-css', slug: 'ui-css-polish', scope: 'global', name: 'UI CSS Polish', description: 'Improves css and ui spacing.', instructions: 'y' }
+        ];
+        const skMatched = store.matchAutoSkills('fix css ui styling', tmpDir, 2, negSkills);
+        if (skMatched.some((s) => s.slug === 'deploy-only')) {
+          throw new Error(`Negative trigger skill matched falsely: ${JSON.stringify(skMatched.map((s) => s.slug))}`);
+        }
+        if (!skMatched.some((s) => s.slug === 'ui-css-polish')) {
+          throw new Error('Short tech tokens (css/ui) failed to match ui-css-polish');
+        }
+
+        // 7. Auto router continuity + inline negative extraction + code-fence noise guard
+        const followPick = selectAutoAgent('now do the next button', DEFAULT_AGENTS, { previousAgentId: 'material3-designer' });
+        if (followPick.agent.id !== 'material3-designer') {
+          throw new Error(`Multi-turn continuity failed: got ${followPick.agent.id}`);
+        }
+        const inlineNegRoster = [
+          ...DEFAULT_AGENTS,
+          { id: 'custom-helper', name: 'Custom Helper', tagline: "Handles vercel and deploy tasks. Don't use for Vercel deploys.", systemPrompt: 'test' }
+        ];
+        const inlineNegPick = selectAutoAgent('Check my Vercel deploy status', inlineNegRoster);
+        if (inlineNegPick.agent.id === 'custom-helper') {
+          throw new Error('Inline negative clause failed to block custom-helper');
+        }
+        const noisePick = selectAutoAgent(
+          'Fix this crash:\n```\nTypeError: cannot read readme in browser\n```',
+          DEFAULT_AGENTS
+        );
+        if (noisePick.agent.id !== 'bug-detective') {
+          throw new Error(`Code-fence noise guard failed: got ${noisePick.agent.id}`);
+        }
+        if (!/Picked /.test(explainRoutingDecision(noisePick))) {
+          throw new Error('explainRoutingDecision returned unexpected string');
+        }
+
+        // 8. Vercel URL normalizer + BFS repo map ignoring .venv
+        if (vercelMcp.normalizeDeploymentIdOrHost('https://my-app-123.vercel.app/logs') !== 'my-app-123.vercel.app') {
+          throw new Error('Vercel deployment URL normalizer failed');
+        }
+        fs.mkdirSync(path.join(tmpDir, '.venv', 'lib'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, '.venv', 'lib', 'junk.py'), 'x=1', 'utf8');
+        const mapRes = getRepoMap(tmpDir, 50);
+        if (mapRes.files.some((f) => f.includes('.venv')) || !mapRes.files.includes('src/helper.js')) {
+          throw new Error(`BFS getRepoMap invalid: ${JSON.stringify(mapRes.files)}`);
+        }
+
+        // 9. Turn cleanliness strips new internal headers
+        const cleanedPrompt = extractCleanUserPrompt('[Active Specialist (Read-Only): Deploy & Cloud Helper]\n[Live Connected MCP Integrations]:\n- Connected: Vercel\n\nUser Question:\nWhy did my deploy fail?');
+        if (cleanedPrompt !== 'Why did my deploy fail?') {
+          throw new Error(`extractCleanUserPrompt leaked new header: ${JSON.stringify(cleanedPrompt)}`);
+        }
+
+        return 'same-model fast-track, bidirectional replan, antigravity hooks/permissions, protected rules, bare filename, skill negatives/short tokens, router continuity/noise guard, vercel url norm, bfs map ok';
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     })
   );
 

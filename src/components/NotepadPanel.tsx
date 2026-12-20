@@ -7,7 +7,6 @@ import {
   Copy,
   Download,
   Eye,
-  HelpCircle,
   Pencil,
   Plus,
   Search,
@@ -41,7 +40,6 @@ export const NotepadPanel: React.FC<NotepadPanelProps> = ({
   onNotify
 }) => {
   const [newTodo, setNewTodo] = useState('');
-  const [showGuide, setShowGuide] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
   const [noteFilter, setNoteFilter] = useState('');
   const [copiedNote, setCopiedNote] = useState(false);
@@ -134,61 +132,30 @@ export const NotepadPanel: React.FC<NotepadPanelProps> = ({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 14, gap: 10 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 10, gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 14 }}>Brainstorm Notepad</div>
-          <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-            Auto-saved for {projectName}
-          </div>
+        <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+          Notes
+          <span style={{ fontWeight: 400, fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', marginLeft: 6 }}>
+            {projectName}
+          </span>
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <button
-            className="m3-icon-btn"
-            style={{ width: 32, height: 32 }}
-            onClick={() => setShowGuide((v) => !v)}
-            title="Which AI Model is for what?"
-          >
-            <HelpCircle size={17} />
-          </button>
-          <button
-            className="m3-btn m3-btn-tonal"
-            style={{ height: 32, padding: '0 10px', fontSize: 12 }}
-            onClick={addNote}
-          >
-            <Plus size={14} /> Note
-          </button>
-        </div>
-      </div>
-
-      {/* Collapsible Which Model Is For What Cheat-Card */}
-      {showGuide && (
-        <div
-          className="m3-card"
-          style={{
-            padding: 12,
-            background: 'var(--md-sys-color-primary-container)',
-            color: 'var(--md-sys-color-on-primary-container)',
-            fontSize: 12,
-            lineHeight: 1.5
-          }}
+        <button
+          className="m3-btn m3-btn-tonal"
+          style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+          onClick={addNote}
         >
-          <div style={{ fontWeight: 700, marginBottom: 4 }}>Which Model Should I Pick?</div>
-          <div>• <strong>Everyday Coding:</strong> DeepSeek V4.1 Flash Free (Default)</div>
-          <div>• <strong>Huge Multi-File Projects:</strong> SubQ Savant 1.4 Free</div>
-          <div>• <strong>UI & Screenshots:</strong> Nemotron 3.5 Super VL Free</div>
-          <div>• <strong>Quick Tweaks:</strong> Nemotron 3.5 Lightning Free</div>
-          <div>• <strong>Unlimited Offline:</strong> Qwen 3 8B / Qwen 3 Coder 30B (local Ollama)</div>
-        </div>
-      )}
+          <Plus size={13} /> Note
+        </button>
+      </div>
 
       {/* Note Search */}
       <div style={{ position: 'relative' }}>
-        <Search size={12} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--md-sys-color-on-surface-variant)' }} />
+        <Search size={12} style={{ position: 'absolute', left: 9, top: '50%', transform: 'translateY(-50%)', color: 'var(--md-sys-color-on-surface-variant)' }} />
         <input
           data-testid="notepad-search-input"
           className="m3-input"
-          style={{ height: 28, paddingLeft: 28, paddingRight: noteFilter ? 28 : 12, fontSize: 12, borderRadius: 9999 }}
+          style={{ height: 26, paddingLeft: 26, paddingRight: noteFilter ? 24 : 10, fontSize: 11.5, borderRadius: 9999 }}
           placeholder="Search notes..."
           value={noteFilter}
           onChange={(e) => setNoteFilter(e.target.value)}
@@ -236,10 +203,18 @@ export const NotepadPanel: React.FC<NotepadPanelProps> = ({
                   fontWeight: isSel ? 600 : 400,
                   color: 'var(--md-sys-color-on-surface)',
                   cursor: 'pointer',
-                  whiteSpace: 'nowrap'
+                  whiteSpace: 'nowrap',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5
                 }}
               >
-                {n.title || 'Untitled'}
+                <span>{n.title || 'Untitled'}</span>
+                {(n.todos || []).length > 0 && (
+                  <span style={{ fontSize: 10, opacity: 0.68 }}>
+                    {(n.todos || []).filter((t) => t.done).length}/{(n.todos || []).length}
+                  </span>
+                )}
               </button>
               {allNotes.length > 1 && (
                 confirmDeleteId === n.id ? (

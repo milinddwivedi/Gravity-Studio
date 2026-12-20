@@ -1,4 +1,7 @@
 const { app, BrowserWindow, dialog, ipcMain, session, shell, webContents } = require('electron');
+if (!app.isPackaged) {
+  process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
+}
 const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -1437,11 +1440,18 @@ function registerIpc() {
 
   ipcMain.handle('skills:list', async (_e, projectDir) => {
     const localSkills = store.listSkills(projectDir);
+    const seenSlugs = new Set(localSkills.map((s) => String(s.slug || '').toLowerCase()));
     let builtinSkills = [];
     try {
       const fromEngine = await bridge.listBuiltinSkills(projectDir);
       builtinSkills = fromEngine
         .filter((s) => s.path && s.path.startsWith('skill://'))
+        .filter((s) => {
+          const slug = String(s.id || '').toLowerCase();
+          if (!slug || seenSlugs.has(slug)) return false;
+          seenSlugs.add(slug);
+          return true;
+        })
         .map((s) => ({
           id: `builtin:${s.id}`,
           slug: s.id,
@@ -1461,7 +1471,12 @@ function registerIpc() {
 
   ipcMain.handle('files:list', async (_e, dirPath) => store.listFiles(dirPath));
   ipcMain.handle('files:index', async (_e, dirPath) => store.listAllWorkspaceFiles(dirPath));
-  ipcMain.handle('files:read', async (_e, filePath) => store.readTextFile(filePath));
+  ipcMain.handle('files:read', async (_e, filePath) => {
+    if (/(?:^|[\\/])(?:gemini-keys\.vault\.json|[^\\/]+\.vault\.json)$/i.test(String(filePath || ''))) {
+      throw new Error('Blocked reading secret vault file from editor.');
+    }
+    return store.readTextFile(filePath);
+  });
   ipcMain.handle('files:read-data-url', async (_e, filePath) => {
     if (!filePath || !fs.existsSync(filePath)) {
       throw new Error('File not found');
@@ -1490,9 +1505,12 @@ function registerIpc() {
       fullPath: filePath
     };
   });
-  ipcMain.handle('files:write', async (_e, { filePath, content }) =>
-    store.writeTextFile(filePath, content)
-  );
+  ipcMain.handle('files:write', async (_e, { filePath, content }) => {
+    if (/(?:^|[\\/])(?:gemini-keys\.vault\.json|[^\\/]+\.vault\.json)$/i.test(String(filePath || ''))) {
+      throw new Error('Blocked writing secret vault file from editor.');
+    }
+    return store.writeTextFile(filePath, content);
+  });
   ipcMain.handle('files:create', async (_e, { dirPath, relativePath, initialContent }) =>
     store.createNewFile(dirPath, relativePath, initialContent)
   );
@@ -1593,46 +1611,7 @@ function registerIpc() {
       await bridge.start();
       emitToRenderer({ type: 'engine-ready' });
       return { ok: true };
-      // 21. Turn Grouping, Zero System-Prompt Leakage & Universal Model Badge
-    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue'); window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness && window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness();`);
-    await settle(300);
-    const inspectTurnGrouping = () => win.webContents.executeJavaScript(`(() => {
-      const userBubbles = document.querySelectorAll('[data-testid="chat-user-message"]');
-      const toggles = document.querySelectorAll('[data-testid="turn-activity-toggle"]');
-      const modelBadges = document.querySelectorAll('[data-testid="turn-model-badge"]');
-      const bodyText = document.querySelector('main.center-stage')?.innerText || '';
-      const hasLeakedPrompt = /\\[Active Persona:|\\[AUTONOMOUS EXECUTION MANDATE|\\[Gravity Studio local tool result\\]|\\[QUESTION & INVESTIGATION MODE\\]/i.test(bodyText);
-      const hasStuckWorking = /working on your request\\.\\.\\./i.test(bodyText);
-      return {
-        userBubbleCount: userBubbles.length,
-        turnToggleCount: toggles.length,
-        modelBadgeCount: modelBadges.length,
-        hasLeakedPrompt,
-        hasStuckWorking,
-        firstUserText: userBubbles[0]?.innerText || ''
-      };
-    })()`);
-    const groupingLight = await inspectTurnGrouping();
-    await snap('23-turn-grouping-light.png');
-    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald');`);
-    await settle(250);
-    const groupingDark = await inspectTurnGrouping();
-    await snap('24-turn-grouping-dark.png');
-    uiE2eResults.turnGroupingAndPromptCleanliness = {
-      light: groupingLight,
-      dark: groupingDark,
-      pass: Boolean(
-        [groupingLight, groupingDark].every((c) =>
-          c.userBubbleCount === 1 &&
-          c.turnToggleCount === 1 &&
-          c.modelBadgeCount >= 1 &&
-          !c.hasLeakedPrompt &&
-          !c.hasStuckWorking &&
-          c.firstUserText.includes('Fix the discount bug')
-        )
-      )
-    };
-  } catch (err) {
+    } catch (err) {
       return { ok: false, error: err?.message || 'Restart failed' };
     }
   });

@@ -27,7 +27,14 @@ const SKIP_DIRS = new Set([
   'node_modules',
   'dist',
   'build',
-  'coverage'
+  'out',
+  'coverage',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.next',
+  '.vercel',
+  '.turbo'
 ]);
 const BLOCKED_DIRS = new Set([
   '.git',
@@ -46,6 +53,7 @@ function isSensitiveSegment(name) {
     return true;
   }
   if (lower.endsWith('.vault.json') || lower === 'gemini-keys.vault.json') return true;
+  if (lower === 'id_rsa' || lower === 'id_ed25519' || lower === '.npmrc' || lower === '.netrc' || lower === 'credentials.json') return true;
   if (/\.(pem|key|pfx|p12|jks)$/.test(lower)) return true;
   return false;
 }
@@ -195,7 +203,7 @@ function listFiles(root, maxResults) {
     try { entries = fs.readdirSync(current.directory, { withFileTypes: true }); } catch { continue; }
     for (const entry of entries) {
       if (entry.name.startsWith('.') && entry.isDirectory()) continue;
-      if (entry.isDirectory() && !SKIP_DIRS.has(entry.name.toLowerCase()) && current.depth < 3) {
+      if (entry.isDirectory() && !SKIP_DIRS.has(entry.name.toLowerCase()) && current.depth < 5) {
         queue.push({ directory: path.join(current.directory, entry.name), depth: current.depth + 1 });
       } else if (entry.isFile()) {
         const rel = path.relative(root, path.join(current.directory, entry.name)).replace(/\\/g, '/');

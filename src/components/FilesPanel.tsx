@@ -286,14 +286,14 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
                 display: 'flex',
                 alignItems: 'center',
                 gap: 6,
-                padding: `5px 8px 5px ${8 + depth * 12}px`,
+                padding: `4px 8px 4px ${8 + depth * 12}px`,
                 border: 'none',
                 background: 'transparent',
                 color: 'var(--md-sys-color-on-surface)',
                 cursor: 'pointer',
-                fontSize: 12.5,
+                fontSize: 12,
                 textAlign: 'left',
-                borderRadius: 8
+                borderRadius: 7
               }}
             >
               {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -319,14 +319,14 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
             display: 'flex',
             alignItems: 'center',
             gap: 6,
-            padding: `5px 8px 5px ${22 + depth * 12}px`,
+            padding: `4px 8px 4px ${22 + depth * 12}px`,
             border: 'none',
             background: isSel ? 'var(--md-sys-color-secondary-container)' : 'transparent',
             color: 'var(--md-sys-color-on-surface)',
             cursor: 'pointer',
-            fontSize: 12.5,
+            fontSize: 12,
             textAlign: 'left',
-            borderRadius: 8
+            borderRadius: 7
           }}
         >
           <FileCode2 size={13} style={{ color: getFileTint(node.name), flexShrink: 0 }} />
@@ -340,22 +340,22 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
   const lineCount = fileContent ? fileContent.split(/\r?\n/).length : 0;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 12, gap: 8 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 10, gap: 6 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
         <div style={{ display: 'flex', gap: 4 }}>
           <button
             className={`m3-chip ${subTab === 'tree' ? 'active' : ''}`}
-            style={{ borderRadius: 9999 }}
+            style={{ height: 26, fontSize: 11.5, borderRadius: 9999, padding: '0 10px' }}
             onClick={() => setSubTab('tree')}
           >
-            Project Files
+            Files
           </button>
           <button
             className={`m3-chip ${subTab === 'diffs' ? 'active' : ''}`}
-            style={{ borderRadius: 9999 }}
+            style={{ height: 26, fontSize: 11.5, borderRadius: 9999, padding: '0 10px' }}
             onClick={() => setSubTab('diffs')}
           >
-            Git Diff ({gitDiff?.changedFiles?.length ?? diffs.length})
+            Changes ({gitDiff?.changedFiles?.length ?? diffs.length})
           </button>
         </div>
         <div style={{ display: 'flex', gap: 3 }}>

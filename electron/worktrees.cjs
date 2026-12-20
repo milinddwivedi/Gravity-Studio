@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const verifier = require('./verifier.cjs');
+const { isSensitivePath } = require('./permissionPolicy.cjs');
 
 function execGit(args, cwd) {
   return new Promise((resolve) => {
@@ -141,7 +142,7 @@ async function applyWorktree(projectDir, worktreePath) {
 
   for (const line of untrackedLines) {
     const rel = unquoteGitPath(line.slice(3));
-    if (!rel) continue;
+    if (!rel || isSensitivePath(rel)) continue;
     const src = path.resolve(resolvedTarget, rel);
     const dst = path.resolve(resolvedProject, rel);
     if (!src.toLowerCase().startsWith((resolvedTarget + path.sep).toLowerCase())) continue;

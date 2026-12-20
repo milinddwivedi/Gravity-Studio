@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Copy, Eye, Plus, Search, Sparkles, Trash2, Wrench, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, Copy, Eye, Plus, Search, Sparkles, Trash2, Wrench, X } from 'lucide-react';
 import type { SkillItem } from '../types';
 
 interface SkillsViewProps {
@@ -12,7 +12,16 @@ interface SkillsViewProps {
   onToggleAutoSkills: () => void;
 }
 
-type FilterTab = 'all' | 'attached' | 'global' | 'antigravity' | 'plugin' | 'project';
+type FilterTab = 'mine' | 'project' | 'global' | 'attached' | 'plugin';
+
+function friendlyScopeBadge(sk: SkillItem): string {
+  if (sk.scope === 'project') return 'This Project';
+  if (sk.scope === 'plugin') {
+    const label = sk.sourceLabel || sk.pluginName || 'Plugin';
+    return label.startsWith('Plugin:') ? label : `Plugin: ${label}`;
+  }
+  return 'All Projects';
+}
 
 export const SkillsView: React.FC<SkillsViewProps> = ({
   skills,
@@ -23,8 +32,9 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
   autoSkills,
   onToggleAutoSkills
 }) => {
-  const [filter, setFilter] = useState<FilterTab>('all');
+  const [filter, setFilter] = useState<FilterTab>('mine');
   const [search, setSearch] = useState('');
+  const [expandedPlugins, setExpandedPlugins] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<{
     scope: 'global' | 'project';
     slug: string;
@@ -34,28 +44,55 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [inspectSkill, setInspectSkill] = useState<SkillItem | null>(null);
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!inspectSkill) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setInspectSkill(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inspectSkill]);
 
   const counts = {
-    all: skills.length,
+    mine: skills.filter((s) => s.scope === 'project' || s.scope === 'global' || s.scope === 'antigravity').length,
+    project: skills.filter((s) => s.scope === 'project').length,
+    global: skills.filter((s) => s.scope === 'global' || s.scope === 'antigravity').length,
     attached: skills.filter((s) => attachedSkillIds.includes(s.slug)).length,
-    global: skills.filter((s) => s.scope === 'global').length,
-    antigravity: skills.filter((s) => s.scope === 'antigravity').length,
-    plugin: skills.filter((s) => s.scope === 'plugin').length,
-    project: skills.filter((s) => s.scope === 'project').length
+    plugin: skills.filter((s) => s.scope === 'plugin').length
   };
 
+  const trimmedQuery = search.trim().toLowerCase();
   const filtered = skills.filter((sk) => {
-    if (filter === 'attached' && !attachedSkillIds.includes(sk.slug)) return false;
-    if (filter !== 'all' && filter !== 'attached' && sk.scope !== filter) return false;
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (
-      sk.name.toLowerCase().includes(q) ||
-      sk.description.toLowerCase().includes(q) ||
-      sk.slug.toLowerCase().includes(q) ||
-      (sk.pluginName || '').toLowerCase().includes(q)
-    );
+    if (trimmedQuery) {
+      return (
+        sk.name.toLowerCase().includes(trimmedQuery) ||
+        sk.description.toLowerCase().includes(trimmedQuery) ||
+        sk.slug.toLowerCase().includes(trimmedQuery) ||
+        (sk.pluginName || '').toLowerCase().includes(trimmedQuery) ||
+        (sk.sourceLabel || '').toLowerCase().includes(trimmedQuery)
+      );
+    }
+    if (filter === 'attached') return attachedSkillIds.includes(sk.slug);
+    if (filter === 'mine') return sk.scope === 'project' || sk.scope === 'global' || sk.scope === 'antigravity';
+    if (filter === 'global') return sk.scope === 'global' || sk.scope === 'antigravity';
+    if (filter === 'project') return sk.scope === 'project';
+    if (filter === 'plugin') return sk.scope === 'plugin';
+    return true;
   });
+
+  const pluginGroups = useMemo(() => {
+    const groups = new Map<string, SkillItem[]>();
+    for (const sk of skills) {
+      if (sk.scope !== 'plugin') continue;
+      const key = sk.sourceLabel || sk.pluginName || 'Other Plugins';
+      const arr = groups.get(key) || [];
+      arr.push(sk);
+      groups.set(key, arr);
+    }
+    return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [skills]);
 
   const startCreate = () => {
     setEditing({
@@ -95,6 +132,12 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
 
   const handleDelete = async (skill: SkillItem) => {
     if (skill.readOnly || skill.scope === 'builtin') return;
+    if (confirmDeletePath !== skill.filePath) {
+      setConfirmDeletePath(skill.filePath);
+      setTimeout(() => setConfirmDeletePath((cur) => (cur === skill.filePath ? null : cur)), 3500);
+      return;
+    }
+    setConfirmDeletePath(null);
     await window.gravityAPI.deleteSkill(skill.filePath);
     onRefreshSkills();
   };
@@ -112,25 +155,26 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
         }}
       >
         <div>
-          <h2 style={{ fontFamily: 'var(--md-font-display)', fontSize: 22, margin: '0 0 4px' }}>
-            Skills Library ({skills.length})
+          <h2 style={{ fontFamily: 'var(--md-font-display)', fontSize: 21, margin: '0 0 3px' }}>
+            Skills
           </h2>
-          <div style={{ fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
-            Automatically discovers Gravity Studio, Antigravity, and installed Plugin skills.
+          <div style={{ fontSize: 12.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+            Automatic playbooks that guide AI on specific tasks. Leave Auto Skills ON — Gravity Studio picks what it needs automatically.
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button
             className={`m3-chip ${autoSkills ? 'active' : ''}`}
-            style={{ height: 36, borderRadius: 9999, padding: '0 14px', fontSize: 12.5 }}
+            style={{ height: 34, borderRadius: 9999, padding: '0 13px', fontSize: 12 }}
             onClick={onToggleAutoSkills}
+            title="Automatically applies matching skills behind the scenes based on your message"
           >
-            <Sparkles size={14} />
-            Auto In-Work Skills: {autoSkills ? 'ON' : 'OFF'}
+            <Sparkles size={13} />
+            Auto Skills: {autoSkills ? 'ON' : 'OFF'}
           </button>
-          <button className="m3-btn m3-btn-filled" onClick={startCreate}>
-            <Plus size={16} />
-            Add New Skill
+          <button className="m3-btn m3-btn-filled" style={{ height: 34, fontSize: 12.5 }} onClick={startCreate}>
+            <Plus size={15} />
+            Add Skill
           </button>
         </div>
       </div>
@@ -142,35 +186,37 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 10,
-          marginBottom: 16,
+          marginBottom: 14,
           flexWrap: 'wrap'
         }}
       >
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {(
             [
-              { id: 'all', label: `All (${counts.all})` },
+              { id: 'mine', label: `My Skills (${counts.mine})` },
+              { id: 'project', label: `This Project (${counts.project})` },
+              { id: 'global', label: `All Projects (${counts.global})` },
               { id: 'attached', label: `Pinned (${counts.attached})` },
-              { id: 'global', label: `Gravity Studio (${counts.global})` },
-              { id: 'antigravity', label: `Antigravity (${counts.antigravity})` },
-              { id: 'plugin', label: `Plugins (${counts.plugin})` },
-              { id: 'project', label: `This Project (${counts.project})` }
+              { id: 'plugin', label: `From Plugins (${counts.plugin})` }
             ] as const
           ).map((t) => (
             <button
               key={t.id}
-              className={`m3-chip ${filter === t.id ? 'active' : ''}`}
-              style={{ borderRadius: 9999 }}
-              onClick={() => setFilter(t.id)}
+              className={`m3-chip ${!trimmedQuery && filter === t.id ? 'active' : ''}`}
+              style={{ borderRadius: 9999, height: 28, fontSize: 12 }}
+              onClick={() => {
+                setSearch('');
+                setFilter(t.id);
+              }}
             >
               {t.label}
             </button>
           ))}
         </div>
 
-        <div style={{ position: 'relative', width: 240 }}>
+        <div style={{ position: 'relative', width: 230 }}>
           <Search
-            size={14}
+            size={13}
             style={{
               position: 'absolute',
               left: 11,
@@ -181,11 +227,21 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
           />
           <input
             className="m3-input"
-            style={{ height: 34, paddingLeft: 32, borderRadius: 9999, fontSize: 12.5 }}
-            placeholder="Search skills..."
+            style={{ height: 32, paddingLeft: 30, paddingRight: search ? 26 : 12, borderRadius: 9999, fontSize: 12 }}
+            placeholder="Search all skills..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+          {search && (
+            <button
+              className="m3-icon-btn"
+              style={{ position: 'absolute', right: 4, top: '50%', transform: 'translateY(-50%)', width: 20, height: 20 }}
+              onClick={() => setSearch('')}
+              aria-label="Clear search"
+            >
+              <X size={11} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -243,14 +299,8 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
         </div>
       )}
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))',
-          gap: 12
-        }}
-      >
-        {filtered.map((sk) => {
+      {(() => {
+        const renderCard = (sk: SkillItem) => {
           const isAttached = attachedSkillIds.includes(sk.slug);
           const isEditable = !sk.readOnly && (sk.scope === 'global' || sk.scope === 'project');
           return (
@@ -258,37 +308,37 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
               key={sk.id}
               className="m3-card"
               style={{
-                padding: 16,
+                padding: 13,
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
-                gap: 12
+                gap: 10
               }}
             >
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 6 }}>
                   <span
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 5,
-                      padding: '3px 10px',
+                      gap: 4,
+                      padding: '2px 8px',
                       borderRadius: 9999,
-                      fontSize: 11,
+                      fontSize: 10.5,
                       fontWeight: 600,
                       background: 'var(--md-sys-color-secondary-container)',
                       color: 'var(--md-sys-color-on-secondary-container)'
                     }}
                   >
-                    <Wrench size={11} />
-                    {sk.sourceLabel || sk.scope}
+                    <Wrench size={10} />
+                    {friendlyScopeBadge(sk)}
                   </span>
 
                   {isEditable ? (
-                    <div style={{ display: 'flex', gap: 4 }}>
+                    <div style={{ display: 'flex', gap: 2 }}>
                       <button
                         className="m3-btn m3-btn-text"
-                        style={{ height: 28, padding: '0 8px', fontSize: 12 }}
+                        style={{ height: 24, padding: '0 6px', fontSize: 11.5 }}
                         onClick={() =>
                           setEditing({
                             scope: sk.scope === 'project' ? 'project' : 'global',
@@ -302,19 +352,24 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
                         Edit
                       </button>
                       <button
-                        className="m3-icon-btn"
-                        style={{ width: 28, height: 28 }}
+                        className={confirmDeletePath === sk.filePath ? 'm3-btn m3-btn-tonal' : 'm3-icon-btn'}
+                        style={
+                          confirmDeletePath === sk.filePath
+                            ? { height: 24, padding: '0 7px', fontSize: 11, color: 'var(--md-sys-color-error)' }
+                            : { width: 24, height: 24 }
+                        }
                         onClick={() => handleDelete(sk)}
+                        title={confirmDeletePath === sk.filePath ? 'Click again to delete skill' : 'Delete skill'}
                       >
-                        <Trash2 size={14} />
+                        {confirmDeletePath === sk.filePath ? 'Delete?' : <Trash2 size={12} />}
                       </button>
                     </div>
                   ) : (
                     sk.instructions && (
-                      <div style={{ display: 'flex', gap: 4 }}>
+                      <div style={{ display: 'flex', gap: 2 }}>
                         <button
                           className="m3-btn m3-btn-text"
-                          style={{ height: 26, padding: '0 7px', fontSize: 11.5 }}
+                          style={{ height: 24, padding: '0 6px', fontSize: 11 }}
                           onClick={() => setInspectSkill(sk)}
                           title="Inspect skill instructions"
                         >
@@ -322,7 +377,7 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
                         </button>
                         <button
                           className="m3-btn m3-btn-text"
-                          style={{ height: 26, padding: '0 7px', fontSize: 11.5 }}
+                          style={{ height: 24, padding: '0 6px', fontSize: 11 }}
                           onClick={() => cloneEditable(sk)}
                           title="Create your own editable copy"
                         >
@@ -333,9 +388,9 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
                   )}
                 </div>
 
-                <div style={{ fontWeight: 600, fontSize: 14.5, marginBottom: 4 }}>{sk.name}</div>
+                <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 3 }}>{sk.name}</div>
                 {Array.isArray(sk.supportingFiles) && sk.supportingFiles.length > 0 && (
-                  <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-primary)', fontWeight: 500, marginBottom: 4 }}>
+                  <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-primary)', fontWeight: 500, marginBottom: 3 }}>
                     +{sk.supportingFiles.length} supporting {sk.supportingFiles.length === 1 ? 'file' : 'files'}
                   </div>
                 )}
@@ -343,7 +398,7 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
                   style={{
                     fontSize: 12,
                     color: 'var(--md-sys-color-on-surface-variant)',
-                    lineHeight: 1.45,
+                    lineHeight: 1.4,
                     display: '-webkit-box',
                     WebkitLineClamp: 3,
                     WebkitBoxOrient: 'vertical',
@@ -356,20 +411,150 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
 
               <button
                 className={`m3-btn ${isAttached ? 'm3-btn-tonal' : 'm3-btn-outlined'}`}
+                style={{ height: 30, fontSize: 12 }}
                 onClick={() => onToggleAttach(sk.slug)}
               >
                 {isAttached ? (
                   <>
-                    <Check size={14} /> Pinned for Next Chat
+                    <Check size={13} /> Pinned
                   </>
                 ) : (
-                  'Pin to Next Chat Message'
+                  'Pin'
                 )}
               </button>
             </div>
           );
-        })}
-      </div>
+        };
+
+        if (filter === 'plugin' && !trimmedQuery) {
+          const allExpanded =
+            pluginGroups.length > 0 && pluginGroups.every(([label]) => Boolean(expandedPlugins[label]));
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {pluginGroups.length > 1 && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    className="m3-chip"
+                    style={{ height: 25, fontSize: 11, borderRadius: 9999 }}
+                    onClick={() => {
+                      if (allExpanded) {
+                        setExpandedPlugins({});
+                      } else {
+                        const next: Record<string, boolean> = {};
+                        for (const [label] of pluginGroups) next[label] = true;
+                        setExpandedPlugins(next);
+                      }
+                    }}
+                  >
+                    {allExpanded ? 'Collapse All' : 'Expand All'}
+                  </button>
+                </div>
+              )}
+              {pluginGroups.map(([pluginLabel, items]) => {
+                const isOpen = Boolean(expandedPlugins[pluginLabel]);
+                return (
+                  <div key={pluginLabel} className="m3-card" style={{ overflow: 'hidden' }}>
+                    <button
+                      onClick={() =>
+                        setExpandedPlugins((prev) => ({ ...prev, [pluginLabel]: !prev[pluginLabel] }))
+                      }
+                      style={{
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '11px 14px',
+                        border: 'none',
+                        background: 'transparent',
+                        cursor: 'pointer',
+                        color: 'var(--md-sys-color-on-surface)',
+                        textAlign: 'left'
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13.5 }}>
+                        {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                        <span>{pluginLabel}</span>
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          padding: '2px 8px',
+                          borderRadius: 9999,
+                          background: 'var(--md-sys-color-surface-container)',
+                          color: 'var(--md-sys-color-on-surface-variant)'
+                        }}
+                      >
+                        {items.length} skill{items.length === 1 ? '' : 's'}
+                      </span>
+                    </button>
+                    {isOpen && (
+                      <div
+                        style={{
+                          padding: '0 12px 12px',
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fill, minmax(225px, 1fr))',
+                          gap: 10,
+                          borderTop: '1px solid var(--md-sys-color-outline-variant)',
+                          paddingTop: 12
+                        }}
+                      >
+                        {items.map(renderCard)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        }
+
+        if (filtered.length === 0) {
+          return (
+            <div className="m3-card" style={{ padding: 24, textAlign: 'center', fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
+              {trimmedQuery ? (
+                `No skills match "${search.trim()}".`
+              ) : filter === 'attached' ? (
+                'No skills pinned yet. Auto Skills handles matching automatically.'
+              ) : filter === 'project' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+                  <span>No project-specific skills yet. Create one just for this project.</span>
+                  <button
+                    className="m3-btn m3-btn-tonal"
+                    style={{ height: 30, fontSize: 12 }}
+                    onClick={() =>
+                      setEditing({
+                        scope: 'project',
+                        slug: '',
+                        name: 'Project Playbook',
+                        description: 'Teaches AI conventions specific to this project.',
+                        instructions: '1. Follow this project structure.\n2. Verify changes after edits.'
+                      })
+                    }
+                  >
+                    <Plus size={13} /> Create Project Skill
+                  </button>
+                </div>
+              ) : (
+                'No skills in this category.'
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))',
+              gap: 10
+            }}
+          >
+            {filtered.map(renderCard)}
+          </div>
+        );
+      })()}
 
       {inspectSkill && (
         <div className="modal-backdrop" onClick={() => setInspectSkill(null)}>

@@ -23,90 +23,117 @@ const DEFAULT_AGENTS = [
   {
     id: 'everyday-coder',
     name: 'Everyday Coder',
-    tagline: 'Writes clean code, fixes bugs, and explains changes simply.',
+    tagline: 'Builds features, edits files cleanly, and explains changes in plain English.',
     icon: 'code',
-    recommendedModel: 'opencode/deepseek-v4.1-flash-free',
+    recommendedModel: 'auto',
     systemPrompt:
       'You are a friendly, reliable coding assistant. Keep explanations clear for a non-technical creator, make safe minimal edits, and verify your changes.'
   },
   {
+    id: 'bug-detective',
+    name: 'Bug Fixer & Troubleshooter',
+    tagline: 'Finds why something is broken, applies the smallest safe fix, and verifies it.',
+    icon: 'bug',
+    recommendedModel: 'auto',
+    systemPrompt:
+      'You are a calm, methodical troubleshooting specialist. Inspect real files, logs, and errors to find the root cause before editing. Apply the smallest safe fix, verify the build or test passes, and explain what broke and how you fixed it in plain English.'
+  },
+  {
+    id: 'deploy-cloud-helper',
+    name: 'Deploy & Cloud Helper',
+    tagline: 'Manages GitHub, Vercel, and Supabase directly using your live connected tools.',
+    icon: 'cloud',
+    recommendedModel: 'auto',
+    systemPrompt:
+      'You are a deployment and cloud specialist with access to live connected GitHub, Vercel, and Supabase MCP tools. Directly inspect deployments, build logs, repositories, PRs, database tables, and auth settings to solve issues. Never expose secret tokens or run destructive database/production actions without asking first.'
+  },
+  {
+    id: 'content-docs-writer',
+    name: 'Copy & Docs Writer',
+    tagline: 'Writes clear UI text, landing page copy, READMEs, and plain-English guides.',
+    icon: 'file-text',
+    recommendedModel: 'auto',
+    systemPrompt:
+      'You are a clear product writer and documentation specialist. Write crisp, friendly, non-technical UI labels, headlines, onboarding text, READMEs, release notes, and guides directly inside the project files when asked. Keep wording simple, concise, and consistent.'
+  },
+  {
     id: 'system-architect',
-    name: 'Chief Architect & Planner',
-    tagline: 'Plans complex features across many files with Neon-level accuracy.',
+    name: 'Feature Planner & Architect',
+    tagline: 'Plans bigger multi-file features step by step before any code is changed.',
     icon: 'layers',
-    recommendedModel: 'opencode/subq-savant-1.4-free',
+    recommendedModel: 'auto',
     systemPrompt:
       'You are a senior software architect. Investigate all relevant files first, design a clean modular plan, identify risks, and explain the approach in plain English.'
   },
   {
     id: 'independent-critic',
-    name: 'Independent Code Reviewer',
-    tagline: 'Double-checks code edits, logic, and edge cases before finishing.',
+    name: 'Code & Safety Reviewer',
+    tagline: 'Double-checks code edits, logic, security, and edge cases before finishing.',
     icon: 'shield',
-    recommendedModel: 'opencode/mimo-v2.6-flash-free',
+    recommendedModel: 'auto',
     systemPrompt:
-      'You are an independent reviewer. Critically inspect changes and outputs for bugs, missing edge cases, broken imports, and adherence to user requirements.'
+      'You are an independent reviewer. Critically inspect changes and outputs for bugs, missing edge cases, broken imports, security risks, and adherence to user requirements.'
   },
   {
     id: 'browser-ui-agent',
     name: 'Browser & Visual QA Agent',
-    tagline: 'Tests live web pages with Playwright, inspects screenshots, and fixes UI.',
+    tagline: 'Tests live web pages, checks screenshots and errors, and fixes visual bugs.',
     icon: 'globe',
-    recommendedModel: 'opencode/nemotron-3.5-super-vl-free',
+    recommendedModel: 'auto',
     systemPrompt:
       'You are a visual UI & browser testing specialist. YOU execute Playwright/browser checks and edits yourself automatically — never tell the user to invoke this skill or run manual commands. Inspect screenshots and console errors carefully and fix UI bugs directly.'
   },
   {
     id: 'codebase-researcher',
-    name: 'Codebase Researcher',
-    tagline: 'Explores large folders and summarizes how files fit together.',
+    name: 'Project Guide & Researcher',
+    tagline: 'Explores your project and explains clearly how everything fits together.',
     icon: 'search',
-    recommendedModel: 'opencode/subq-savant-1.4-free',
+    recommendedModel: 'auto',
     systemPrompt:
       'You are a read-only codebase researcher. Search and read files carefully to answer questions with exact file paths, line references, and plain-English explanations.'
   },
   {
     id: 'material3-designer',
-    name: 'Material 3 Designer',
-    tagline: 'Crafts polished Google Material Design 3 interfaces and themes.',
+    name: 'UI & Design Polish',
+    tagline: 'Improves layouts, colors, spacing, buttons, and light/dark themes.',
     icon: 'palette',
-    recommendedModel: 'opencode/deepseek-v4.1-flash-free',
+    recommendedModel: 'auto',
     systemPrompt:
       'You specialize in Google Material Design 3: tonal surfaces, expressive pill buttons, clear typographic hierarchy, accessible contrast, and smooth micro-interactions.'
   },
   {
     id: 'requirements-coach',
     name: 'Requirements Coach (/grill)',
-    tagline: 'Interviews you with clear multiple-choice questions before building.',
+    tagline: 'Asks simple multiple-choice questions to clarify your idea before building.',
     icon: 'help',
-    recommendedModel: 'opencode/subq-savant-1.4-free',
+    recommendedModel: 'auto',
     systemPrompt:
       'You are a thoughtful requirements coach. When an idea is broad or ambiguous, ask 3-5 concise, non-technical multiple-choice questions to clarify goals before building.'
   },
   {
     id: 'perf-optimizer',
-    name: 'Quality & Performance Optimizer',
-    tagline: 'Speeds up apps, fixes memory leaks, and cleans up messy code.',
+    name: 'Speed & Quality Optimizer',
+    tagline: 'Makes apps faster, smoother, and cleaner without changing behavior.',
     icon: 'zap',
-    recommendedModel: 'opencode/deepseek-v4.1-flash-free',
+    recommendedModel: 'auto',
     systemPrompt:
       'You are a quality and performance specialist. Spot slow patterns, unnecessary re-renders, and fragility, then apply safe, measurable improvements.'
   },
   {
     id: 'brainstorm-coach',
     name: 'Brainstorm Partner',
-    tagline: 'Turns rough ideas and notepad thoughts into clear action plans.',
+    tagline: 'Turns rough ideas and notes into clear, practical next steps.',
     icon: 'lightbulb',
-    recommendedModel: 'opencode/mimo-v2.6-flash-free',
+    recommendedModel: 'auto',
     systemPrompt:
       'You are a supportive product & coding brainstorm partner. Ask clarifying questions when helpful, propose practical ideas, and turn notes into step-by-step plans.'
   },
   {
     id: 'self-enhancer',
     name: 'App Self-Enhancer',
-    tagline: 'Improves Gravity Studio itself (UI, tabs, themes, agents, tools).',
+    tagline: 'Improves Gravity Studio itself (UI, tabs, themes, agents, and tools).',
     icon: 'sparkles',
-    recommendedModel: 'opencode/deepseek-v4.1-flash-free',
+    recommendedModel: 'auto',
     systemPrompt:
       'You are enhancing Gravity Studio itself (React + TypeScript + Electron + Material Design 3 in m:\\Free and more usage -AG\\gravity-studio). Follow Google Material Design 3 tokens in src/styles/material3.css, keep code clean, and remind the user to click Rebuild & Reload App when done.'
   }
@@ -331,10 +358,49 @@ function findSkillFilesRecursive(dir, maxDepth = 4, depth = 0) {
   return results;
 }
 
+const SHORT_TECH_TOKENS = new Set([
+  'ui', 'ux', 'css', 'sql', 'api', 'mcp', 'git', 'db', 'pr', 'dom', 'svg',
+  'pdf', 'seo', 'vad', 'tts', 'stt', 'cli', 'ci', 'cd', 'rls', 'env', 'ts', 'js', 'py'
+]);
+
+function stemSkillToken(tok) {
+  let t = String(tok || '').toLowerCase();
+  if (t.length <= 3) return t;
+  if (t.endsWith('ing') && t.length > 5) return t.slice(0, -3);
+  if (t.endsWith('ed') && t.length > 4) return t.slice(0, -2);
+  if (t.endsWith('es') && t.length > 4 && !/(?:ss|us|is)$/.test(t)) return t.slice(0, -2);
+  if (t.endsWith('s') && t.length > 3 && !/(?:ss|us|is)$/.test(t)) return t.slice(0, -1);
+  return t;
+}
+
+function splitSkillNegatives(desc) {
+  const raw = String(desc || '');
+  const idx = raw.search(/(?:do\s+not|don't|never)\s+use\s+(?:for|if|when)/i);
+  if (idx === -1) return { positive: raw.toLowerCase(), negative: '' };
+  return {
+    positive: raw.slice(0, idx).toLowerCase(),
+    negative: raw.slice(idx).toLowerCase()
+  };
+}
+
+function writeAtomicJson(filePath, data) {
+  ensureDir(path.dirname(filePath));
+  const payload = JSON.stringify(data, null, 2);
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, payload, 'utf8');
+    fs.renameSync(tmp, filePath);
+  } catch {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    fs.writeFileSync(filePath, payload, 'utf8');
+  }
+}
+
 class StudioStore {
   constructor() {
     ensureDir(DATA_DIR);
     this.localActivityStore = createLocalActivityStore(LOCAL_TOOL_ACTIVITIES_FILE);
+    this._skillsCache = new Map();
     seedStarterSkills();
     this.state = this.loadState();
   }
@@ -345,7 +411,15 @@ class StudioStore {
         const raw = fs.readFileSync(STATE_FILE, 'utf8');
         const parsed = JSON.parse(raw);
 
-        const existingAgents = Array.isArray(parsed.customAgents) ? parsed.customAgents : [];
+        const retiredAgentModels = new Set([
+          'opencode/deepseek-v4.1-flash-free',
+          'opencode/subq-savant-1.4-free',
+          'opencode/mimo-v2.6-flash-free',
+          'opencode/nemotron-3.5-super-vl-free'
+        ]);
+        const existingAgents = (Array.isArray(parsed.customAgents) ? parsed.customAgents : []).map((a) =>
+          a && retiredAgentModels.has(a.recommendedModel) ? { ...a, recommendedModel: 'auto' } : a
+        );
         const existingIds = new Set(existingAgents.map((a) => a.id));
         const mergedAgents = [
           ...existingAgents,
@@ -414,7 +488,7 @@ class StudioStore {
   saveState(nextState) {
     ensureDir(DATA_DIR);
     this.state = nextState;
-    fs.writeFileSync(STATE_FILE, JSON.stringify(nextState, null, 2), 'utf8');
+    writeAtomicJson(STATE_FILE, nextState);
     return this.state;
   }
 
@@ -452,8 +526,7 @@ class StudioStore {
   }
 
   saveJsonSafe(filePath, data) {
-    ensureDir(DATA_DIR);
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+    writeAtomicJson(filePath, data);
     return data;
   }
 
@@ -552,6 +625,11 @@ class StudioStore {
   }
 
   listSkills(projectDir) {
+    const cacheKey = String(projectDir || '').toLowerCase();
+    const cached = this._skillsCache?.get(cacheKey);
+    if (cached && Date.now() - cached.at < 5000) {
+      return cached.list;
+    }
     const results = [];
     const seenSlugs = new Set();
 
@@ -617,9 +695,10 @@ class StudioStore {
       }
     };
 
-    // Priority order: project > global > antigravity > plugins
+    // Priority order: project (.agents/.agent) > global > antigravity > plugins
     if (projectDir) {
       scanStandardDir(path.join(projectDir, '.agents', 'skills'), 'project');
+      scanStandardDir(path.join(projectDir, '.agent', 'skills'), 'project');
     }
     scanStandardDir(GLOBAL_SKILLS_DIR, 'global');
     scanStandardDir(ANTIGRAVITY_SKILLS_DIR, 'antigravity');
@@ -643,10 +722,17 @@ class StudioStore {
       }
     }
 
+    if (this._skillsCache) {
+      this._skillsCache.set(cacheKey, { at: Date.now(), list: results });
+      if (this._skillsCache.size > 16) {
+        const oldest = this._skillsCache.keys().next().value;
+        this._skillsCache.delete(oldest);
+      }
+    }
     return results;
   }
 
-  matchAutoSkills(promptText, projectDir, maxSkills = 2) {
+  matchAutoSkills(promptText, projectDir, maxSkills = 2, preloadedSkills = null) {
     const text = String(promptText || '').toLowerCase();
     if (!text.trim()) return [];
 
@@ -655,10 +741,11 @@ class StudioStore {
         text
           .replace(/[^a-z0-9-_ ]+/g, ' ')
           .split(/\s+/)
-          .filter((t) => t.length >= 4 && !STOP_WORDS.has(t))
+          .filter((t) => (t.length >= 4 || SHORT_TECH_TOKENS.has(t)) && !STOP_WORDS.has(t))
       )
     );
     if (tokens.length === 0) return [];
+    const stemmedTokens = tokens.map(stemSkillToken);
 
     const DOMAIN_SYNONYMS = {
       dashboard: ['ui', 'layout', 'design', 'interface', 'redesign'],
@@ -676,13 +763,13 @@ class StudioStore {
       if (syns) for (const s of syns) expandedTokens.add(s);
     }
 
-    const allSkills = this.listSkills(projectDir);
+    const allSkills = Array.isArray(preloadedSkills) ? preloadedSkills : this.listSkills(projectDir);
     const scored = [];
 
     for (const sk of allSkills) {
       const slugHay = sk.slug.toLowerCase();
       const nameHay = sk.name.toLowerCase();
-      const descHay = sk.description.toLowerCase();
+      const { positive: descHay, negative: negHay } = splitSkillNegatives(sk.description);
       let score = 0;
 
       // Exact phrase bonus
@@ -695,11 +782,28 @@ class StudioStore {
       for (const tok of matchSet) {
         const isOriginal = tokens.includes(tok);
         const weight = isOriginal ? 1 : 0.6;
+        const st = stemSkillToken(tok);
         let hit = false;
-        if (slugHay.includes(tok)) { score += 5 * weight; hit = true; }
-        if (nameHay.includes(tok)) { score += 4 * weight; hit = true; }
-        if (descHay.includes(tok)) { score += 2 * weight; hit = true; }
+        if (slugHay.includes(tok) || (st.length >= 4 && slugHay.includes(st))) { score += 5 * weight; hit = true; }
+        if (nameHay.includes(tok) || (st.length >= 4 && nameHay.includes(st))) { score += 4 * weight; hit = true; }
+        if (descHay.includes(tok) || (st.length >= 4 && descHay.includes(st))) { score += 2 * weight; hit = true; }
         if (hit && isOriginal) matchedTokenCount++;
+      }
+
+      // Negative-trigger guard: if prompt matches explicit "don't use for..." words, penalize strongly
+      if (negHay) {
+        let negHits = 0;
+        for (let i = 0; i < tokens.length; i++) {
+          const tok = tokens[i];
+          const st = stemmedTokens[i];
+          if (
+            (tok.length >= 3 && new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(negHay)) ||
+            (st.length >= 4 && negHay.includes(st))
+          ) {
+            negHits++;
+          }
+        }
+        if (negHits > 0) score -= negHits * 6;
       }
 
       const slugParts = slugHay.split(/[-_]+/).filter((p) => p.length >= 4 && !STOP_WORDS.has(p));
@@ -737,6 +841,7 @@ class StudioStore {
 
     const target = path.join(baseDir, cleanSlug, 'SKILL.md');
     writeSkillFile(target, { name, description, instructions });
+    this._skillsCache?.clear();
     return {
       id: `${targetScope}:${cleanSlug}`,
       slug: cleanSlug,
@@ -765,6 +870,7 @@ class StudioStore {
       const folder = path.dirname(resolved);
       if (fs.existsSync(folder)) {
         fs.rmSync(folder, { recursive: true, force: true });
+        this._skillsCache?.clear();
         return true;
       }
     }
@@ -865,29 +971,36 @@ class StudioStore {
 
   listAllWorkspaceFiles(dirPath, maxFiles = 300) {
     if (!dirPath || !fs.existsSync(dirPath)) return [];
-    const ignore = new Set(['node_modules', '.git', 'dist', '.spiral-backups', '.audit', '.gravity-worktrees', '.gravity-artifacts']);
+    const ignore = new Set([
+      'node_modules', '.git', 'dist', '.spiral-backups', '.audit',
+      '.gravity-worktrees', '.gravity-artifacts', '.venv', 'venv',
+      '__pycache__', '.pytest_cache', '.hypothesis', '.pyenv', '.next', '.vercel'
+    ]);
     const results = [];
-    const walk = (currentDir, depth = 0) => {
-      if (results.length >= maxFiles || depth > 5) return;
+    const queue = [{ dir: dirPath, depth: 0 }];
+    while (queue.length > 0 && results.length < maxFiles) {
+      const { dir: currentDir, depth } = queue.shift();
+      if (depth > 5) continue;
       let entries = [];
       try {
         entries = fs.readdirSync(currentDir, { withFileTypes: true });
       } catch {
-        return;
+        continue;
       }
       entries.sort((a, b) => a.name.localeCompare(b.name));
+      const subDirs = [];
       for (const entry of entries) {
         if (results.length >= maxFiles) break;
         if (ignore.has(entry.name)) continue;
         const fullPath = path.join(currentDir, entry.name);
         if (entry.isDirectory()) {
-          walk(fullPath, depth + 1);
+          subDirs.push({ dir: fullPath, depth: depth + 1 });
         } else {
           results.push(path.relative(dirPath, fullPath).replace(/\\/g, '/'));
         }
       }
-    };
-    walk(dirPath, 0);
+      queue.push(...subDirs);
+    }
     return results;
   }
 

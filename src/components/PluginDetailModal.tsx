@@ -90,7 +90,7 @@ function getStatusPill(status?: PluginIntegrationItem['runtimeStatus']) {
       };
     case 'saved_not_loaded':
       return {
-        label: 'Saved (Unverified)',
+        label: 'Waiting for Engine',
         bg: 'rgba(110, 119, 129, 0.14)',
         fg: 'var(--md-sys-color-on-surface-variant)',
         border: 'var(--md-sys-color-outline-variant)'
@@ -132,6 +132,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
   const [tokenInput, setTokenInput] = useState('');
   const [toolSearch, setToolSearch] = useState('');
   const [skillSearch, setSkillSearch] = useState('');
+  const [copiedTool, setCopiedTool] = useState<string | null>(null);
 
   useEffect(() => {
     if (plugin) {
@@ -714,22 +715,37 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
                     />
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {filteredTools.map((toolName) => (
-                      <span
-                        key={toolName}
-                        style={{
-                          fontFamily: 'var(--md-font-mono)',
-                          fontSize: 11,
-                          padding: '4px 8px',
-                          borderRadius: 8,
-                          background: 'var(--md-sys-color-surface-container)',
-                          border: '1px solid var(--md-sys-color-outline-variant)',
-                          color: 'var(--md-sys-color-on-surface)'
-                        }}
-                      >
-                        {toolName}
-                      </span>
-                    ))}
+                    {filteredTools.map((toolName) => {
+                      const isCopied = copiedTool === toolName;
+                      return (
+                        <button
+                          key={toolName}
+                          type="button"
+                          title="Click to copy tool name"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(toolName).catch(() => {});
+                            setCopiedTool(toolName);
+                            setTimeout(() => setCopiedTool((c) => (c === toolName ? null : c)), 1400);
+                          }}
+                          style={{
+                            fontFamily: 'var(--md-font-mono)',
+                            fontSize: 11,
+                            padding: '4px 8px',
+                            borderRadius: 8,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            background: isCopied ? 'var(--ag-status-ok-bg)' : 'var(--md-sys-color-surface-container)',
+                            border: `1px solid ${isCopied ? 'var(--ag-status-ok-border)' : 'var(--md-sys-color-outline-variant)'}`,
+                            color: isCopied ? 'var(--ag-status-ok-fg)' : 'var(--md-sys-color-on-surface)'
+                          }}
+                        >
+                          {isCopied && <Check size={10} />}
+                          {toolName}
+                        </button>
+                      );
+                    })}
                   </div>
                 </>
               )}

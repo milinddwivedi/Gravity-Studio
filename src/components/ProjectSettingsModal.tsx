@@ -47,9 +47,19 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const [overrides, setOverrides] = useState<ProjectOverrideSettings>({});
   const [agentsMd, setAgentsMd] = useState('');
   const [memoryMd, setMemoryMd] = useState('');
+  const [rulesDirty, setRulesDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open || !project) return;
@@ -61,6 +71,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
       defaultPermissionPreset: currentSettings?.defaultPermissionPreset || 'inherit',
       defaultAgentId: currentSettings?.defaultAgentId || 'auto'
     });
+    setRulesDirty(false);
     setSavedNotice(null);
     setConfirmRemove(false);
 
@@ -70,6 +81,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     ]).then(([a, m]) => {
       setAgentsMd(a || '');
       setMemoryMd(m || '');
+      setRulesDirty(false);
     });
   }, [open, project, currentSettings]);
 
@@ -80,7 +92,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     setSavedNotice(null);
     try {
       await onSaveProject(project.id, name.trim() || project.name, overrides);
-      if (tab === 'rules') {
+      if (rulesDirty || tab === 'rules') {
         await window.gravityAPI.writeProjectDoc({
           projectDir: project.path,
           filename: 'AGENTS.md',
@@ -91,6 +103,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
           filename: 'PROJECT_MEMORY.md',
           content: memoryMd
         });
+        setRulesDirty(false);
       }
       setSavedNotice('Project settings saved cleanly.');
     } catch (err: any) {
@@ -365,7 +378,10 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                   rows={7}
                   style={{ fontFamily: 'var(--md-font-mono)', fontSize: 12 }}
                   value={agentsMd}
-                  onChange={(e) => setAgentsMd(e.target.value)}
+                  onChange={(e) => {
+                    setAgentsMd(e.target.value);
+                    setRulesDirty(true);
+                  }}
                   placeholder="Write rules every AI session in this workspace should follow..."
                 />
               </div>
@@ -378,7 +394,10 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                   rows={6}
                   style={{ fontFamily: 'var(--md-font-mono)', fontSize: 12 }}
                   value={memoryMd}
-                  onChange={(e) => setMemoryMd(e.target.value)}
+                  onChange={(e) => {
+                    setMemoryMd(e.target.value);
+                    setRulesDirty(true);
+                  }}
                   placeholder="Key conventions, tech stack, or decisions remembered across chats..."
                 />
               </div>

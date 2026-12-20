@@ -28,7 +28,7 @@ const ACTION_FIX_OR_BUILD_RX =
   /\b(?:fix|build|create|add|edit|update|change|modify|implement|refactor|wire|upgrade|enhance|install|write|design|replicate|solve|resolve|apply|replace|rename|move|setup|configure|connect|polish|optimize|swap|switch|tweak|adjust|relabel|reword|restyle|convert|should\s+say|should\s+be|and\s+fix|then\s+fix|also\s+fix|fix\s+(?:it|them|this|that|the\s+bug|the\s+issue|any\s+errors?))\b/i;
 
 const COMPLEX_EXEC_RX =
-  /\b(?:build\s+(?:a\s+)?(?:new|full|complete)?\s*(?:app|application|website|dashboard|feature|system|api|service)|improve\s+(?:this|the)\s+(?:dashboard|app|application|architecture|ui|codebase)|multi[\s-]?file|across\s+(?:the\s+)?(?:project|files?|codebase)|refactor|migrate|migration|implement\s+(?:a\s+)?(?:new\s+)?(?:feature|system|flow|auth|pipeline)|investigate\s+[\s\S]{0,120}\band\s+fix|find\s+why\s+[\s\S]{0,120}\band\s+fix)\b/i;
+  /\b(?:build\s+(?:a\s+)?(?:new|full|complete)?\s*(?:app|application|website|dashboard|feature|system|api|service)|improve\s+(?:this|the)\s+(?:dashboard|app|application|architecture|ui|codebase)|multi[\s-]?file|multiple\s+files?|across\s+(?:the\s+|multiple\s+)?(?:project|files?|codebase)|refactor|migrate|migration|implement\s+(?:a\s+)?(?:new\s+)?(?:feature|system|flow|auth|pipeline)|investigate\s+[\s\S]{0,120}\band\s+fix|find\s+why\s+[\s\S]{0,120}\band\s+fix)\b/i;
 
 const QUICK_EXEC_RX =
   /\b(?:swap|relabel|reword|restyle|rename|tweak|adjust|typo|run\s+(?:the\s+)?(?:tests?|verify|build|typecheck|checks?)|verify\s+(?:the\s+)?build|change\s+(?:the\s+)?(?:text|label|icon|title|heading|color|button)|should\s+say|should\s+be)\b/i;
@@ -62,6 +62,30 @@ function classifyIntent(userPrompt, opts = {}) {
     };
   }
 
+  // Leading /review or /plan slash aliases (unless paired with explicit fix/build)
+  if (/^\/review\b/i.test(raw) && !/\b(?:and\s+fix|then\s+fix|also\s+fix|and\s+apply)\b/i.test(strippedLower)) {
+    return {
+      intent: 'review',
+      readOnly: true,
+      requiresConfirmation: false,
+      confirmationKind: null,
+      confirmationSummary: '',
+      suggestedComplexity: 'quick',
+      reason: 'Read-only /review command requested'
+    };
+  }
+  if (/^\/plan\b/i.test(raw) && !/\b(?:and\s+build|then\s+build|and\s+implement|then\s+implement)\b/i.test(strippedLower)) {
+    return {
+      intent: 'plan',
+      readOnly: true,
+      requiresConfirmation: false,
+      confirmationKind: null,
+      confirmationSummary: '',
+      suggestedComplexity: 'complex',
+      reason: 'Read-only /plan command requested before edits'
+    };
+  }
+
   // Self-enhance commands always intend execution unless explicitly read-only
   if (opts.isSelfEnhance && !explicitReadOnly) {
     return {
@@ -79,7 +103,10 @@ function classifyIntent(userPrompt, opts = {}) {
   const startsAsExplain = EXPLAIN_HOW_TO_RX.test(raw);
   const isHypothetical = HYPOTHETICAL_RX.test(lower);
   const hasExplicitActionAfterExplain =
-    startsAsExplain && /\b(?:and\s+(?:fix|edit|update|change|apply|implement)|then\s+(?:fix|edit|update|change|apply|implement))\b/i.test(strippedLower);
+    startsAsExplain &&
+    /\b(?:and\s+(?:fix|edit|update|change|apply|implement|build|add)|then\s+(?:fix|edit|update|change|apply|implement|build|add))\b/i.test(
+      strippedLower
+    );
 
   if ((isHypothetical || (startsAsExplain && !hasExplicitActionAfterExplain)) && !explicitReadOnly) {
     // Still allow "explain this screen" with an action like "and fix it" to fall through
@@ -223,7 +250,11 @@ function classifyIntent(userPrompt, opts = {}) {
   }
 
   // Pure questions ending with '?' with no actionable edit verb
-  if (raw.endsWith('?') && !ACTION_FIX_OR_BUILD_RX.test(strippedLower)) {
+  const isPoliteActionQuestion =
+    /^\s*(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:fix|add|build|create|edit|update|change|modify|implement|refactor|remove|delete|rename|write|polish|optimize|setup|configure)\b/i.test(
+      strippedLower
+    );
+  if (raw.endsWith('?') && !ACTION_FIX_OR_BUILD_RX.test(strippedLower) && !isPoliteActionQuestion) {
     return {
       intent: 'explain',
       readOnly: true,
@@ -298,7 +329,7 @@ function classifyIntent(userPrompt, opts = {}) {
 }
 
 const INTERNAL_WRAPPER_RX =
-  /^\s*(?:\[Active Persona:|\[QUESTION & INVESTIGATION MODE\]|\[STRICT READ-ONLY|\[AUTONOMOUS EXECUTION MANDATE|\[Gravity Studio local tool adapter\]|\[Gravity Studio local tool result\]|\[Permission Preset:|\[Workspace Repo Map|\[Code Review Mode|\[PROJECT_MEMORY\.md\]|\[Rules \(|\[Antigravity Response Style|\[Active In-Work Skills)/i;
+  /^\s*(?:\[Active Persona:|\[Active Specialist \(Read-Only\):|\[Live Connected MCP Integrations\]:|\[Available Project\/Studio Skills Index|\[Approved Plan to Execute\]:|\[QUESTION & INVESTIGATION MODE\]|\[STRICT READ-ONLY|\[AUTONOMOUS EXECUTION MANDATE|\[Gravity Studio local tool adapter\]|\[Gravity Studio local tool result\]|\[Permission Preset:|\[Workspace Repo Map|\[Code Review Mode|\[PROJECT_MEMORY\.md\]|\[Rules \(|\[Antigravity Response Style|\[Active In-Work Skills)/i;
 
 function extractCleanUserPrompt(rawText) {
   const raw = String(rawText || '').trim();

@@ -380,7 +380,7 @@ export default function App() {
       name: 'Auto (Smart Router)',
       tagline: 'Automatically picks the best specialist for each prompt.',
       icon: 'sparkles',
-      recommendedModel: 'opencode/deepseek-v4.1-flash-free',
+      recommendedModel: 'auto',
       systemPrompt: ''
     };
     if (activeAgentId === 'auto') return autoAgent;
@@ -389,7 +389,7 @@ export default function App() {
       name: 'Everyday Coder',
       tagline: 'Writes clean code and fixes bugs.',
       icon: 'code',
-      recommendedModel: 'opencode/deepseek-v4.1-flash-free',
+      recommendedModel: 'auto',
       systemPrompt: 'Be clear, helpful, and explain changes in plain English.'
     };
     if (!studioState) return autoAgent;
@@ -652,26 +652,59 @@ export default function App() {
 
   // Keep provider indicators tied to the live services, including after Ollama
   // starts or stops while Gravity Studio remains open.
+  // Bounded polling while MCP servers finish connecting after engine boot
+  const hasPendingMcp =
+    plugins.length === 0 ||
+    plugins.some((p) => p.mcpEnabled && p.runtimeStatus === 'saved_not_loaded');
+
   useEffect(() => {
-    if (!status.engine.ok) return;
-    const needsMcpRefresh =
-      plugins.length === 0 ||
-      plugins.some((p) => p.mcpEnabled && p.runtimeStatus === 'saved_not_loaded');
-    if (!needsMcpRefresh || !window.gravityAPI.listPlugins) return;
+    if (!status.engine.ok || !hasPendingMcp || !window.gravityAPI.listPlugins) return;
     let cancelled = false;
-    const timer = setTimeout(() => {
+    let ticks = 0;
+    const poll = () => {
+      if (cancelled) return;
+      ticks += 1;
       window.gravityAPI
         .listPlugins({ directory: activeProject?.path })
         .then((res: any) => {
           if (!cancelled && res?.plugins) setPlugins(res.plugins);
         })
         .catch(() => {});
-    }, 2500);
+      if (ticks >= 12) window.clearInterval(timer);
+    };
+    const timer = window.setInterval(poll, 2000);
+    const kick = window.setTimeout(poll, 800);
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      window.clearInterval(timer);
+      window.clearTimeout(kick);
     };
-  }, [status.engine.ok, activeProject?.path, plugins.length]);
+  }, [status.engine.ok, hasPendingMcp, activeProject?.path]);
+
+  // Auto-recover online models if engine turns ready while online model list is still empty
+  const onlineRecoveryRef = useRef<{ attempts: number; lastAt: number; wasOk: boolean }>({
+    attempts: 0,
+    lastAt: 0,
+    wasOk: false
+  });
+  useEffect(() => {
+    const isOk = Boolean(status.engine.ok);
+    const becameOk = isOk && !onlineRecoveryRef.current.wasOk;
+    onlineRecoveryRef.current.wasOk = isOk;
+    if (!isOk) return;
+    const onlineCount = models.filter((m) => !m.isOffline && m.key !== 'gravity/auto').length;
+    if (onlineCount > 0) {
+      onlineRecoveryRef.current.attempts = 0;
+      return;
+    }
+    const now = Date.now();
+    if (!becameOk && (onlineRecoveryRef.current.attempts >= 3 || now - onlineRecoveryRef.current.lastAt < 4000)) {
+      return;
+    }
+    onlineRecoveryRef.current.attempts += 1;
+    onlineRecoveryRef.current.lastAt = now;
+    refreshEngineData(activeProjectRef.current?.path);
+  }, [status.engine.ok, models, refreshEngineData]);
 
   useEffect(() => {
     let disposed = false;
@@ -726,30 +759,12 @@ export default function App() {
     }
   }, []);
 
-  // Boot sequence
+  // Boot sequence (register engine event listener BEFORE async calls so 'engine-ready' is never missed)
   useEffect(() => {
-    let cleanupEvent: (() => void) | undefined;
-    (async () => {
-      window.gravityAPI.getAppInfo?.().then((info: any) => {
-        if (info?.version) setAppVersion(info.version);
-      }).catch(() => notify('Failed to get app info', 'info'));
-      const st: StudioState = await window.gravityAPI.getState();
-      setStudioState(st);
-      setLeftWidth(Math.min(380, Math.max(210, st.settings.leftSidebarWidth || 268)));
-      setRightWidth(Math.min(720, Math.max(340, st.settings.rightPanelWidth || 450)));
-
-      const proj =
-        st.projects.find((p) => p.id === st.activeProjectId) || st.projects[0];
-      const savedWb = proj?.id ? st.settings.workbenchTabsByProject?.[proj.id] : null;
-      const initialWorkbench = restoreWorkbenchState(savedWb, st.settings.defaultRightTab);
-      setWorkbenchTabs(initialWorkbench.tabs);
-      setActiveWorkbenchTabId(initialWorkbench.activeTabId);
-      await refreshEngineData(proj?.path);
-      if (proj?.path) await refreshSessions(proj.path);
-
-      cleanupEvent = window.gravityAPI.onEngineEvent((evt: any) => {
+    let activeProjPath: string | undefined;
+    const cleanupEvent = window.gravityAPI.onEngineEvent((evt: any) => {
         if (evt.type === 'engine-ready') {
-          const curPath = activeProjectRef.current?.path || proj?.path;
+          const curPath = activeProjectRef.current?.path || activeProjPath;
           refreshEngineData(curPath);
           if (curPath) refreshSessions(curPath);
         } else if (evt.type === 'session-messages-updated') {
@@ -970,6 +985,25 @@ export default function App() {
           }
         }
       });
+
+    (async () => {
+      window.gravityAPI.getAppInfo?.().then((info: any) => {
+        if (info?.version) setAppVersion(info.version);
+      }).catch(() => notify('Failed to get app info', 'info'));
+      const st: StudioState = await window.gravityAPI.getState();
+      setStudioState(st);
+      setLeftWidth(Math.min(500, Math.max(180, st.settings.leftSidebarWidth || 256)));
+      setRightWidth(Math.min(1400, Math.max(280, st.settings.rightPanelWidth || 460)));
+
+      const proj =
+        st.projects.find((p) => p.id === st.activeProjectId) || st.projects[0];
+      activeProjPath = proj?.path;
+      const savedWb = proj?.id ? st.settings.workbenchTabsByProject?.[proj.id] : null;
+      const initialWorkbench = restoreWorkbenchState(savedWb, st.settings.defaultRightTab);
+      setWorkbenchTabs(initialWorkbench.tabs);
+      setActiveWorkbenchTabId(initialWorkbench.activeTabId);
+      await refreshEngineData(proj?.path);
+      if (proj?.path) await refreshSessions(proj.path);
     })();
 
     return () => {
@@ -1077,10 +1111,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Clamped Left & Right Panel Resizers (protects MIN_CHAT_WIDTH = 520px)
+  // Clamped Left & Right Panel Resizers (full range up to MIN_CHAT_WIDTH = 340px)
   useEffect(() => {
-    const NAV_RAIL_WIDTH = 76;
-    const MIN_CHAT_WIDTH = 520;
+    const NAV_RAIL_WIDTH = 66;
+    const MIN_CHAT_WIDTH = 340;
 
     const clampWidthsOnResize = () => {
       setViewportWidth(window.innerWidth);
@@ -1091,11 +1125,11 @@ export default function App() {
       if (activeLeft + activeRight > avail) {
         const overflow = activeLeft + activeRight - avail;
         if (activeRight > 0) {
-          const nextR = Math.max(340, activeRight - overflow);
+          const nextR = Math.max(280, activeRight - overflow);
           setRightWidth(nextR);
         }
-        if (activeLeft > 0 && activeLeft + Math.max(340, activeRight - overflow) > avail) {
-          const nextL = Math.max(210, avail - Math.max(340, activeRight - overflow));
+        if (activeLeft > 0 && activeLeft + Math.max(280, activeRight - overflow) > avail) {
+          const nextL = Math.max(180, avail - Math.max(280, activeRight - overflow));
           setLeftWidth(nextL);
         }
       }
@@ -1108,18 +1142,18 @@ export default function App() {
       if (side === 'left') {
         const activeRight = settings?.rightPanelCollapsed ? 0 : rightWidthRef.current;
         const maxLeft = Math.max(
-          210,
-          Math.min(380, window.innerWidth - NAV_RAIL_WIDTH - activeRight - MIN_CHAT_WIDTH)
+          180,
+          Math.min(500, window.innerWidth - NAV_RAIL_WIDTH - activeRight - MIN_CHAT_WIDTH)
         );
-        const nextLeft = Math.min(maxLeft, Math.max(210, e.clientX - NAV_RAIL_WIDTH));
+        const nextLeft = Math.min(maxLeft, Math.max(180, e.clientX - NAV_RAIL_WIDTH));
         setLeftWidth(nextLeft);
       } else if (side === 'right') {
         const activeLeft = settings?.leftSidebarCollapsed ? 0 : leftWidthRef.current;
         const maxRight = Math.max(
-          340,
-          Math.min(720, window.innerWidth - NAV_RAIL_WIDTH - activeLeft - MIN_CHAT_WIDTH)
+          280,
+          window.innerWidth - NAV_RAIL_WIDTH - activeLeft - MIN_CHAT_WIDTH
         );
-        const nextRight = Math.min(maxRight, Math.max(340, window.innerWidth - e.clientX));
+        const nextRight = Math.min(maxRight, Math.max(280, window.innerWidth - e.clientX));
         setRightWidth(nextRight);
       }
     };
@@ -2282,7 +2316,7 @@ export default function App() {
       role: agent.name,
       agentName: agent.name,
       systemPrompt: agent.systemPrompt,
-      model: agent.recommendedModel || selectedModelKey,
+      model: agent.recommendedModel && agent.recommendedModel !== 'auto' ? agent.recommendedModel : selectedModelKey,
       prompt: taskText,
       autoSkills: studioState?.settings.autoSkills ?? true
     });
@@ -2731,7 +2765,17 @@ export default function App() {
   };
 
   return (
-    <div className="studio-shell">
+    <div className={`studio-shell ${draggingDivider ? 'is-resizing' : ''}`}>
+      {draggingDivider && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            cursor: 'col-resize'
+          }}
+        />
+      )}
       <NavRail
         activeNav={activeNav}
         onSelectNav={(nav) => {
@@ -2819,7 +2863,11 @@ export default function App() {
               setDraggingDivider('left');
               document.body.style.userSelect = 'none';
             }}
-            title="Drag to resize Projects sidebar (protects chat width)"
+            onDoubleClick={() => {
+              setLeftWidth(256);
+              updateSettings({ leftSidebarWidth: 256 });
+            }}
+            title="Drag to resize · Double-click to reset"
           />
         </>
       )}
@@ -2963,6 +3011,11 @@ export default function App() {
                 setSettingsOpen(true);
               }}
               plugins={plugins}
+              onRefreshPlugins={() => {
+                window.gravityAPI.listPlugins?.({ directory: activeProject?.path }).then((res: any) => {
+                  if (res?.plugins) setPlugins(res.plugins);
+                }).catch(() => {});
+              }}
               onOpenPlugin={(pluginId, tab) => {
                 setPluginOpenRequest({ id: pluginId, tab: tab || 'accounts' });
                 setActiveNav('plugins');
@@ -3090,19 +3143,21 @@ export default function App() {
               setDraggingDivider('right');
               document.body.style.userSelect = 'none';
             }}
-            title="Drag to resize side workbench (protects chat width)"
+            onDoubleClick={() => {
+              setWorkbenchMaximized(false);
+              setRightWidth(460);
+              updateSettings({ rightPanelWidth: 460 });
+            }}
+            title="Drag to resize · Double-click to reset"
           />
 
           <aside
             className="right-studio"
             style={{
               width: workbenchMaximized
-                ? Math.min(
-                    Math.max(
-                      340,
-                      viewportWidth - 76 - (!leftCollapsed ? leftWidth : 0) - 520
-                    ),
-                    Math.max(580, rightWidth)
+                ? Math.max(
+                    360,
+                    viewportWidth - 66 - (!leftCollapsed ? leftWidth : 0) - 340
                   )
                 : rightWidth
             }}

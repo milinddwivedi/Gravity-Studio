@@ -94,7 +94,7 @@ function profileSupports(profile, task, opts = {}) {
   return tier === 'verified' || tier === 'chat-only';
 }
 
-function scoreCandidateForTask(model, profile, task, activeGeminiTier) {
+function scoreCandidateForTask(model, profile, task, activeGeminiTier, effort = 'standard') {
   const view = getEffectiveTierView(profile, activeGeminiTier, model.providerID === 'google') || {};
   const tier = getModelCapabilityTier(profile, task, {
     activeGeminiTier,
@@ -106,16 +106,21 @@ function scoreCandidateForTask(model, profile, task, activeGeminiTier) {
   score += Number(s[task] || s.coding || s.everyday || 0);
   if (view.capabilities?.uiEditTask?.passed) score += 80;
   if (view.capabilities?.projectTask?.passed) score += 80;
-  if (view.capabilities?.multiFile?.passed && task === 'multiFile') score += 120;
+  if (view.capabilities?.multiFile?.passed && (task === 'multiFile' || effort === 'deep')) {
+    score += effort === 'deep' ? 150 : 120;
+  }
+  if (view.capabilities?.planning?.passed && effort === 'deep') score += 70;
   if (view.capabilities?.vision?.passed && task === 'vision') score += 150;
   if (view.capabilities?.review?.passed && task === 'review') score += 100;
   // Prefer faster verified models for quick/fast/everyday; stronger for complex/planning/multiFile
   const durationMs = Number(view.metrics?.taskDurationMs || view.capabilities?.uiEditTask?.durationMs || 60000);
-  if (task === 'fast' || task === 'everyday' || task === 'coding') {
-    score += Math.max(0, 60 - Math.round(durationMs / 2000));
+  if (effort === 'quick' || task === 'fast' || task === 'everyday' || task === 'coding') {
+    const speedCap = effort === 'quick' ? 95 : 60;
+    const speedDiv = effort === 'quick' ? 1400 : 2000;
+    score += Math.max(0, speedCap - Math.round(durationMs / speedDiv));
   }
   // Prefer cloud slightly over very slow >3m CPU-offloaded local when preference === 'either'
-  if (model.isOffline && durationMs > 120000) score -= 40;
+  if (model.isOffline && durationMs > 120000) score -= effort === 'deep' ? 15 : 40;
   // When user actively turned on Paid key, slightly boost Paid-verified flagship coding models on complex work
   if (model.providerID === 'google' && activeGeminiTier === 'paid' && profile?.paidTier?.capabilities?.projectTask?.passed && ['multiFile', 'planning', 'review'].includes(task)) {
     score += 110;
@@ -123,7 +128,7 @@ function scoreCandidateForTask(model, profile, task, activeGeminiTier) {
   return score;
 }
 
-function buildRoleModels(models, profiles, preference, activeGeminiTier) {
+function buildRoleModels(models, profiles, preference, activeGeminiTier, effort = 'standard', defaultFallbackKey = '') {
   const pick = (task, fallbackKey) => {
     const allowed = models
       .filter((m) => m?.key && m.key !== AUTO_MODEL_KEY && !isExcludedModelKey(m.key))
@@ -131,16 +136,16 @@ function buildRoleModels(models, profiles, preference, activeGeminiTier) {
       .filter((m) => (m.isOffline ? m.runtimeReady !== false : true))
       .filter((m) => !(m.providerID === 'google' && activeGeminiTier !== 'paid' && (m.freeTierZeroQuota || profiles[m.key]?.freeTierZeroQuota)))
       .filter((m) => profileSupports(profiles[m.key], task, { activeGeminiTier, isGoogle: m.providerID === 'google', category: m.category || '' }))
-      .sort((a, b) => scoreCandidateForTask(b, profiles[b.key], task, activeGeminiTier) - scoreCandidateForTask(a, profiles[a.key], task, activeGeminiTier));
+      .sort((a, b) => scoreCandidateForTask(b, profiles[b.key], task, activeGeminiTier, effort) - scoreCandidateForTask(a, profiles[a.key], task, activeGeminiTier, effort));
     return allowed[0]?.key || fallbackKey;
   };
-  const fallback = pick('coding', '');
+  const fallback = pick('coding', defaultFallbackKey) || defaultFallbackKey;
   return {
-    planner: pick('planning', fallback),
-    builder: pick('coding', fallback),
-    reviewer: pick('review', fallback),
-    visual: pick('vision', fallback),
-    researcher: pick('planning', fallback)
+    planner: pick('planning', fallback) || fallback,
+    builder: pick('coding', fallback) || fallback,
+    reviewer: pick('review', fallback) || fallback,
+    visual: pick('vision', fallback) || fallback,
+    researcher: pick('planning', fallback) || fallback
   };
 }
 
@@ -150,7 +155,8 @@ function recommendModel({
   prompt = '',
   preference = 'either',
   activeGeminiTier = 'free',
-  hasImage = false
+  hasImage = false,
+  effort = 'standard'
 } = {}) {
   const task = classifyTask(prompt, { hasImage });
   const allowedPreference = ['offline', 'online'].includes(preference) ? preference : 'either';
@@ -166,7 +172,7 @@ function recommendModel({
         category: model.category || ''
       })
     )
-    .sort((a, b) => scoreCandidateForTask(b, profiles[b.key], task, activeGeminiTier) - scoreCandidateForTask(a, profiles[a.key], task, activeGeminiTier));
+    .sort((a, b) => scoreCandidateForTask(b, profiles[b.key], task, activeGeminiTier, effort) - scoreCandidateForTask(a, profiles[a.key], task, activeGeminiTier, effort));
 
   if (eligible.length === 0) {
     const taskLabel =
@@ -185,9 +191,10 @@ function recommendModel({
   }
 
   const chosen = eligible[0];
+  const runnerUp = eligible[1] ? { key: eligible[1].key, name: eligible[1].name } : null;
   const view = getEffectiveTierView(profiles[chosen.key], activeGeminiTier, chosen.providerID === 'google');
   const durationMs = Number(view?.metrics?.taskDurationMs || view?.capabilities?.uiEditTask?.durationMs || 0);
-  const roleModels = buildRoleModels(models, profiles, allowedPreference, activeGeminiTier);
+  const roleModels = buildRoleModels(models, profiles, allowedPreference, activeGeminiTier, effort, chosen.key);
   const tierNote = chosen.providerID === 'google'
     ? activeGeminiTier === 'paid' ? ' (Paid key)' : ' (Free key)'
     : chosen.isOffline ? ' (Offline)' : ' (Free cloud)';
@@ -197,8 +204,10 @@ function recommendModel({
     task,
     preference: allowedPreference,
     activeGeminiTier,
+    effort,
     model: chosen.key,
     modelName: chosen.name,
+    runnerUp,
     roleModels,
     reason: `Auto selected ${chosen.name}${tierNote} — verified for ${task} tasks${durationMs ? ` (${Math.max(1, Math.round(durationMs / 1000))}s check)` : ''}.`,
     testedAt: view?.testedAt || null

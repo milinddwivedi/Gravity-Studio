@@ -56,9 +56,9 @@ export const NavRail: React.FC<NavRailProps> = ({
       <div
         title="Gravity Studio"
         style={{
-          width: 44,
-          height: 44,
-          borderRadius: 14,
+          width: 38,
+          height: 38,
+          borderRadius: 12,
           background: 'var(--md-sys-color-primary-container)',
           color: 'var(--md-sys-color-on-primary-container)',
           display: 'flex',
@@ -66,8 +66,8 @@ export const NavRail: React.FC<NavRailProps> = ({
           justifyContent: 'center',
           fontFamily: 'var(--md-font-display)',
           fontWeight: 700,
-          fontSize: 18,
-          marginBottom: 6,
+          fontSize: 16,
+          marginBottom: 4,
           boxShadow: 'var(--md-elevation-1)'
         }}
       >
@@ -80,11 +80,12 @@ export const NavRail: React.FC<NavRailProps> = ({
           <button
             key={id}
             className={`nav-rail-item ${isActive ? 'active' : ''}`}
+            aria-current={isActive ? 'page' : undefined}
             onClick={() => onSelectNav(id)}
             title={label}
           >
             <div className="nav-rail-pill">
-              <Icon size={20} />
+              <Icon size={18} />
             </div>
             <span>{label}</span>
           </button>
@@ -104,11 +105,11 @@ export const NavRail: React.FC<NavRailProps> = ({
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          gap: 6,
-          padding: '8px 4px',
-          borderRadius: 12,
+          gap: 5,
+          padding: '6px 4px',
+          borderRadius: 10,
           background: 'var(--md-sys-color-surface-container)',
-          width: 58,
+          width: 54,
           marginBottom: 4
         }}
         title={`Cloud model service: ${engineReady ? 'Available' : 'Not connected'}. ${ollamaReady

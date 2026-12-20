@@ -3,21 +3,24 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  BookmarkPlus,
+  Bookmark,
   Bot,
-  Camera,
+  Check,
   CopyPlus,
+  CornerDownLeft,
   ExternalLink,
   Globe,
   History,
   Loader2,
   Monitor,
+  MoreVertical,
   Plus,
   RotateCw,
   SearchCheck,
   ShieldAlert,
   Smartphone,
   Sparkles,
+  Star,
   Tablet,
   Terminal as TerminalIcon,
   X,
@@ -85,6 +88,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const historyPopoverRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const webviewRefs = useRef<Record<string, any>>({});
   const urlInputRef = useRef<HTMLInputElement | null>(null);
   const browserStateRef = useRef(browserState);
@@ -109,6 +113,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [showConsoleDrawer, setShowConsoleDrawer] = useState(false);
   const [historyList, setHistoryList] = useState<string[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [showBookmarksBar, setShowBookmarksBar] = useState(true);
+  const [showAiTaskInput, setShowAiTaskInput] = useState(false);
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dropTabId, setDropTabId] = useState<string | null>(null);
   const attachedElementsRef = useRef<WeakSet<object>>(new WeakSet());
@@ -249,8 +256,10 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   useEffect(() => {
     if (!isActive) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && historyOpen) {
+      if (e.key === 'Escape' && (historyOpen || moreMenuOpen || showAiTaskInput)) {
         setHistoryOpen(false);
+        setMoreMenuOpen(false);
+        setShowAiTaskInput(false);
         return;
       }
       const root = containerRef.current;
@@ -287,18 +296,21 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isActive, historyOpen]);
+  }, [isActive, historyOpen, moreMenuOpen]);
 
   useEffect(() => {
-    if (!historyOpen) return;
+    if (!historyOpen && !moreMenuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (historyPopoverRef.current && !historyPopoverRef.current.contains(e.target as Node)) {
+      if (historyOpen && historyPopoverRef.current && !historyPopoverRef.current.contains(e.target as Node)) {
         setHistoryOpen(false);
+      }
+      if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [historyOpen]);
+  }, [historyOpen, moreMenuOpen]);
 
   const syncNavState = (tabId: string, el: any) => {
     try {
@@ -389,9 +401,18 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     });
     el.addEventListener('console-message', (e: any) => {
       if (e.level >= 2 && e.message) {
+        const raw = String(e.message).trim();
+        if (
+          /^%?c?Electron Security Warning\b/i.test(raw) ||
+          raw.includes('Electron Security Warning (Insecure Content-Security-Policy)')
+        ) {
+          return;
+        }
+        const cleaned = raw.replace(/^%c\s*/i, '').replace(/\bfont-weight:\s*bold;\s*/gi, '').trim();
+        if (!cleaned) return;
         setConsoleErrorsMap((prev) => {
           const cur = prev[tabId] || [];
-          return { ...prev, [tabId]: [...cur.slice(-19), String(e.message)] };
+          return { ...prev, [tabId]: [...cur.slice(-19), cleaned] };
         });
       }
     });
@@ -449,8 +470,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       onAnalyzeCapture({ ...capture, consoleErrors: tabErrs });
       setStatusNote(
         inspectDom
-          ? 'DOM audit, broken images & screenshot added to Chat!'
-          : 'Active tab screenshot, text & console errors added to Chat!'
+          ? 'Page health check & screenshot sent to Chat!'
+          : 'Page screenshot & summary sent to Chat!'
       );
     } catch (err: any) {
       setStatusNote(`Could not capture page: ${err?.message || 'Try reloading'}`);
@@ -480,16 +501,18 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       }}
       style={{ display: 'flex', flexDirection: 'column', height: '100%', outline: 'none' }}
     >
-      {/* Multi-Tab Strip (Draggable) */}
+      {/* Row 1: Chrome-Style Tab Strip (Draggable) */}
       <div
         style={{
           display: 'flex',
-          alignItems: 'center',
-          gap: 4,
-          padding: '6px 8px',
+          alignItems: 'flex-end',
+          gap: 3,
+          height: 34,
+          padding: '5px 8px 0',
           background: 'var(--md-sys-color-surface-container)',
           borderBottom: '1px solid var(--md-sys-color-outline-variant)',
-          overflowX: 'auto'
+          overflowX: 'auto',
+          scrollbarWidth: 'none'
         }}
       >
         {tabs.map((tab) => {
@@ -526,18 +549,22 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 5,
-                height: 28,
-                maxWidth: 160,
-                padding: '0 6px 0 8px',
-                borderRadius: 10,
+                height: 29,
+                maxWidth: 164,
+                minWidth: 86,
+                padding: '0 6px 0 9px',
+                borderRadius: '9px 9px 0 0',
                 background: isSel
                   ? 'var(--md-sys-color-surface-container-lowest)'
                   : 'transparent',
                 border: isSel
                   ? '1px solid var(--md-sys-color-outline-variant)'
                   : '1px solid transparent',
+                borderBottom: isSel ? '1px solid var(--md-sys-color-surface-container-lowest)' : 'none',
+                marginBottom: isSel ? -1 : 0,
                 fontSize: 11.5,
-                flexShrink: 0
+                flexShrink: 0,
+                transition: 'background-color 110ms ease'
               }}
             >
               <button
@@ -552,16 +579,18 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                   gap: 5,
                   cursor: 'pointer',
                   padding: 0,
-                  maxWidth: 118
+                  minWidth: 0,
+                  flex: 1,
+                  color: isSel ? 'var(--md-sys-color-on-surface)' : 'var(--md-sys-color-on-surface-variant)'
                 }}
                 title={tab.url}
               >
                 {isLoading ? (
-                  <Loader2 size={11} className="pulse-dot" />
+                  <Loader2 size={11} className="spin" />
                 ) : tab.favicon ? (
-                  <img src={tab.favicon} alt="" style={{ width: 12, height: 12, borderRadius: 2 }} />
+                  <img src={tab.favicon} alt="" style={{ width: 12, height: 12, borderRadius: 2, flexShrink: 0 }} />
                 ) : (
-                  <Globe size={11} />
+                  <Globe size={11} style={{ flexShrink: 0 }} />
                 )}
                 <span
                   style={{
@@ -571,17 +600,17 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                     fontWeight: isSel ? 600 : 400
                   }}
                 >
-                  {tab.title || 'Tab'}
+                  {tab.title || 'New Tab'}
                 </span>
               </button>
               <button
                 data-testid="browser-close-tab"
                 onClick={() => closeTab(tab.id)}
                 className="m3-icon-btn"
-                style={{ width: 18, height: 18 }}
+                style={{ width: 16, height: 16, flexShrink: 0, opacity: isSel ? 0.78 : 0.45 }}
                 title="Close tab (Ctrl+W)"
               >
-                <X size={11} />
+                <X size={10} />
               </button>
             </div>
           );
@@ -590,19 +619,11 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         <button
           data-testid="browser-new-tab"
           className="m3-icon-btn"
-          style={{ width: 26, height: 26, flexShrink: 0 }}
+          style={{ width: 24, height: 24, flexShrink: 0, marginBottom: 3, marginLeft: 2 }}
           onClick={() => addTab()}
           title="New tab (Ctrl+T)"
         >
           <Plus size={14} />
-        </button>
-        <button
-          className="m3-icon-btn"
-          style={{ width: 26, height: 26, flexShrink: 0 }}
-          onClick={duplicateTab}
-          title="Duplicate active tab"
-        >
-          <CopyPlus size={13} />
         </button>
       </div>
 
@@ -610,21 +631,22 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         <div style={{ height: 2, background: 'var(--md-sys-color-primary)', width: '100%' }} className="pulse-dot" />
       )}
 
-      {/* Navigation & Responsive Controls */}
+      {/* Row 2: Chrome-Style Omnibox + Slim Bookmarks Strip */}
       <div
         style={{
-          padding: '8px 10px',
+          padding: '6px 8px',
+          background: 'var(--md-sys-color-surface-container-lowest)',
           borderBottom: '1px solid var(--md-sys-color-outline-variant)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 7,
+          gap: 5,
           position: 'relative'
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
           <button
             className="m3-icon-btn"
-            style={{ width: 26, height: 26 }}
+            style={{ width: 26, height: 26, flexShrink: 0 }}
             disabled={!activeNavState.canGoBack}
             onClick={() => webviewRefs.current[activeTab.id]?.goBack?.()}
             title="Back"
@@ -633,7 +655,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           </button>
           <button
             className="m3-icon-btn"
-            style={{ width: 26, height: 26 }}
+            style={{ width: 26, height: 26, flexShrink: 0 }}
             disabled={!activeNavState.canGoForward}
             onClick={() => webviewRefs.current[activeTab.id]?.goForward?.()}
             title="Forward"
@@ -642,66 +664,157 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           </button>
           <button
             className="m3-icon-btn"
-            style={{ width: 26, height: 26 }}
+            style={{ width: 26, height: 26, flexShrink: 0 }}
             onClick={() => {
               const wv = webviewRefs.current[activeTab.id];
               if (activeLoading) wv?.stop?.();
               else wv?.reload?.();
             }}
-            title={activeLoading ? 'Stop loading' : 'Reload (Ctrl+R / F5)'}
+            title={activeLoading ? 'Stop loading' : 'Reload (Ctrl+R)'}
           >
             {activeLoading ? <X size={13} /> : <RotateCw size={13} />}
           </button>
 
-          <input
-            ref={urlInputRef}
-            data-testid="browser-url-input"
-            className="m3-input"
-            style={{ height: 30, borderRadius: 9999, fontSize: 12, padding: '0 11px', flex: 1 }}
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) navigateTo(urlInput);
+          {/* Chrome-Style Omnibox Pill */}
+          <div
+            className="ag-omnibox"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 32,
+              borderRadius: 9999,
+              background: 'var(--md-sys-color-surface-container)',
+              border: '1px solid transparent',
+              display: 'flex',
+              alignItems: 'center',
+              paddingLeft: 11,
+              paddingRight: 4,
+              gap: 3,
+              transition: 'border-color 140ms ease, background-color 140ms ease'
             }}
-            placeholder="Enter website, localhost URL, or search query (Ctrl+L)..."
-          />
-          <button
-            data-testid="browser-go"
-            className="m3-btn m3-btn-tonal"
-            style={{ height: 29, padding: '0 9px', fontSize: 11.5 }}
-            onClick={() => navigateTo(urlInput)}
           >
-            Go
-          </button>
-          {onAddCustomBookmark && (
-            <button
-              className="m3-icon-btn"
-              style={{ width: 26, height: 26 }}
-              onClick={() => {
-                if (!activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
-                  setStatusNote('Open a web URL before bookmarking.');
-                  return;
-                }
-                if (allBookmarks.some((b) => b.url === activeTab.url)) {
-                  setStatusNote('This URL is already bookmarked.');
-                  return;
-                }
-                const label = (activeTab.title || activeTab.url || 'Bookmark').slice(0, 18);
-                onAddCustomBookmark({ label, url: activeTab.url });
-                setStatusNote(`Saved bookmark "${label}"`);
+            <Globe size={12} style={{ color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.7, flexShrink: 0 }} />
+            <input
+              ref={urlInputRef}
+              data-testid="browser-url-input"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: '100%',
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--md-sys-color-on-surface)',
+                fontFamily: 'var(--md-font-sans)',
+                fontSize: 12.5,
+                outline: 'none',
+                padding: '0 4px'
               }}
-              title="Bookmark this URL"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) navigateTo(urlInput);
+              }}
+              placeholder="Search Google or type a website address"
+            />
+            {onAddCustomBookmark && (() => {
+              const isBookmarked = Boolean(activeTab.url && allBookmarks.some((b) => b.url === activeTab.url));
+              const isCustomBm = Boolean(activeTab.url && customBookmarks.some((b) => b.url === activeTab.url));
+              return (
+                <button
+                  className="m3-icon-btn"
+                  style={{
+                    width: 24,
+                    height: 24,
+                    flexShrink: 0,
+                    color: isBookmarked ? 'var(--md-sys-color-primary)' : 'var(--md-sys-color-on-surface-variant)'
+                  }}
+                  onClick={() => {
+                    if (!activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
+                      setStatusNote('Open a web page first to bookmark it.');
+                      return;
+                    }
+                    if (isBookmarked) {
+                      if (isCustomBm && onRemoveCustomBookmark) {
+                        onRemoveCustomBookmark(activeTab.url);
+                        setStatusNote('Bookmark removed.');
+                      } else {
+                        setStatusNote('This page is already in your bookmarks bar.');
+                      }
+                      return;
+                    }
+                    const label = (activeTab.title || activeTab.url || 'Bookmark').slice(0, 18);
+                    onAddCustomBookmark({ label, url: activeTab.url });
+                    setStatusNote(`Saved "${label}" to bookmarks.`);
+                  }}
+                  title={isBookmarked ? 'Bookmarked' : 'Bookmark this page'}
+                >
+                  <Star size={13} fill={isBookmarked ? 'currentColor' : 'none'} />
+                </button>
+              );
+            })()}
+            <button
+              data-testid="browser-go"
+              className="m3-icon-btn"
+              style={{ width: 24, height: 24, flexShrink: 0, color: 'var(--md-sys-color-on-surface-variant)' }}
+              onClick={() => navigateTo(urlInput)}
+              title="Go to address"
+              aria-label="Go"
             >
-              <BookmarkPlus size={13} />
+              <CornerDownLeft size={12} />
+            </button>
+          </div>
+
+          {/* Primary Plain-English Action: Ask AI */}
+          <button
+            data-testid="browser-ask-ai"
+            className="m3-btn m3-btn-filled"
+            style={{ height: 28, fontSize: 11.5, padding: '0 10px', flexShrink: 0, gap: 5 }}
+            disabled={capturing}
+            onClick={() => handleAnalyze(false)}
+            title="Send a screenshot and summary of this page to Chat"
+          >
+            <Sparkles size={12} />
+            {capturing ? 'Sending...' : 'Ask AI'}
+          </button>
+
+          {/* Real Page Errors Badge (hidden when 0 errors) */}
+          {activeErrors.length > 0 && (
+            <button
+              data-testid="browser-error-badge"
+              onClick={() => setShowConsoleDrawer((v) => !v)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                height: 26,
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '0 8px',
+                borderRadius: 9999,
+                border: 'none',
+                cursor: 'pointer',
+                flexShrink: 0,
+                background: 'var(--md-sys-color-error-container)',
+                color: 'var(--md-sys-color-on-error-container)'
+              }}
+              title="Show errors reported by this website"
+            >
+              <AlertCircle size={11} />
+              {activeErrors.length}
             </button>
           )}
-          <div ref={historyPopoverRef} style={{ position: 'relative', display: 'inline-flex' }}>
+
+          {/* History Button & Popover */}
+          <div ref={historyPopoverRef} style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
             <button
               data-testid="browser-history-btn"
               className={`m3-icon-btn ${historyOpen ? 'active' : ''}`}
               style={{ width: 26, height: 26 }}
-              onClick={() => setHistoryOpen((v) => !v)}
-              title="Recent browser history"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                setHistoryOpen((v) => !v);
+              }}
+              title="Recent pages"
             >
               <History size={13} />
             </button>
@@ -714,10 +827,10 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                   top: 32,
                   right: 0,
                   width: 280,
-                  maxHeight: 210,
+                  maxHeight: 220,
                   overflowY: 'auto',
                   padding: 6,
-                  zIndex: 40
+                  zIndex: 45
                 }}
               >
                 {historyList.length === 0 ? (
@@ -727,7 +840,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                 ) : (
                   <>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '2px 6px 4px', fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                      <span>Session History</span>
+                      <span>Recent History</span>
                       <button
                         className="m3-btn m3-btn-text"
                         style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
@@ -763,32 +876,216 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
               </div>
             )}
           </div>
-          <button
-            className="m3-icon-btn"
-            style={{ width: 26, height: 26 }}
-            disabled={!activeTab.url || !/^https?:\/\//i.test(activeTab.url)}
-            onClick={() => {
-              if (activeTab.url && /^https?:\/\//i.test(activeTab.url)) {
-                window.gravityAPI.openExternal(activeTab.url);
-                onNotify?.('Opened page in external browser', 'info');
-              }
-            }}
-            title="Open in default external browser"
-          >
-            <ExternalLink size={13} />
-          </button>
+
+          {/* Chrome-Style More Menu (⋮) */}
+          <div ref={moreMenuRef} style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
+            <button
+              data-testid="browser-more-menu-btn"
+              className={`m3-icon-btn ${moreMenuOpen ? 'active' : ''}`}
+              style={{ width: 26, height: 26 }}
+              onClick={() => {
+                setHistoryOpen(false);
+                setMoreMenuOpen((v) => !v);
+              }}
+              title="Browser menu (Screen size, Zoom, AI tools)"
+            >
+              <MoreVertical size={13} />
+            </button>
+            {moreMenuOpen && (
+              <div
+                data-testid="browser-more-menu"
+                className="ag-popover"
+                style={{
+                  position: 'absolute',
+                  top: 32,
+                  right: 0,
+                  width: 248,
+                  padding: 8,
+                  zIndex: 46,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6
+                }}
+              >
+                {/* Screen Size */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px', gap: 6 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--md-sys-color-on-surface-variant)' }}>Screen Size</span>
+                  <div style={{ display: 'flex', gap: 2 }}>
+                    {(
+                      [
+                        { id: 'desktop', label: 'Desktop', Icon: Monitor },
+                        { id: 'tablet', label: 'Tablet', Icon: Tablet },
+                        { id: 'mobile', label: 'Phone', Icon: Smartphone }
+                      ] as const
+                    ).map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        className={`m3-icon-btn ${viewportPreset === id ? 'active' : ''}`}
+                        style={{
+                          width: 26,
+                          height: 24,
+                          borderRadius: 6,
+                          background: viewportPreset === id ? 'var(--md-sys-color-secondary-container)' : undefined,
+                          color: viewportPreset === id ? 'var(--md-sys-color-on-secondary-container)' : undefined
+                        }}
+                        onClick={() => setViewportPreset(id)}
+                        title={label}
+                      >
+                        <Icon size={12} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Zoom */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px', gap: 6 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--md-sys-color-on-surface-variant)' }}>Zoom</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                    <button className="m3-icon-btn" style={{ width: 24, height: 24 }} onClick={() => applyZoom(activeZoom - 0.1)} title="Zoom out">
+                      <ZoomOut size={12} />
+                    </button>
+                    <button
+                      data-testid="browser-zoom-reset"
+                      className="m3-chip"
+                      style={{ height: 22, fontSize: 11, padding: '0 7px', border: 'none', background: 'transparent' }}
+                      onClick={() => applyZoom(1)}
+                      title="Reset zoom to 100%"
+                    >
+                      {Math.round(activeZoom * 100)}%
+                    </button>
+                    <button className="m3-icon-btn" style={{ width: 24, height: 24 }} onClick={() => applyZoom(activeZoom + 0.1)} title="Zoom in">
+                      <ZoomIn size={12} />
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ height: 1, background: 'var(--md-sys-color-outline-variant)', margin: '2px 0' }} />
+
+                {/* AI Tools */}
+                <button
+                  className="ag-timeline-row"
+                  style={{ height: 28, fontSize: 12, color: 'var(--md-sys-color-on-surface)' }}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    handleAnalyze(true);
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <SearchCheck size={13} color="var(--md-sys-color-primary)" />
+                    Check Page Health
+                  </span>
+                </button>
+                <button
+                  className="ag-timeline-row"
+                  style={{ height: 28, fontSize: 12, color: 'var(--md-sys-color-on-surface)' }}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setShowAiTaskInput((v) => !v);
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <Bot size={13} color="var(--md-sys-color-primary)" />
+                    {showAiTaskInput ? 'Hide AI Task Bar' : 'Ask AI to Click or Test...'}
+                  </span>
+                </button>
+
+                <div style={{ height: 1, background: 'var(--md-sys-color-outline-variant)', margin: '2px 0' }} />
+
+                {/* Standard Browser Actions */}
+                <button
+                  className="ag-timeline-row"
+                  style={{ height: 28, fontSize: 12, color: 'var(--md-sys-color-on-surface)' }}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    duplicateTab();
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <CopyPlus size={13} />
+                    Duplicate Tab
+                  </span>
+                </button>
+                <button
+                  className="ag-timeline-row"
+                  style={{ height: 28, fontSize: 12, color: 'var(--md-sys-color-on-surface)' }}
+                  disabled={!activeTab.url || !/^https?:\/\//i.test(activeTab.url)}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    if (activeTab.url && /^https?:\/\//i.test(activeTab.url)) {
+                      window.gravityAPI.openExternal(activeTab.url);
+                      onNotify?.('Opened page in your default browser', 'info');
+                    }
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <ExternalLink size={13} />
+                    Open in Chrome / Default
+                  </span>
+                </button>
+                <button
+                  className="ag-timeline-row"
+                  style={{ height: 28, fontSize: 12, color: 'var(--md-sys-color-on-surface)' }}
+                  onClick={() => setShowBookmarksBar((v) => !v)}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <Bookmark size={13} />
+                    Bookmarks Bar
+                  </span>
+                  {showBookmarksBar && <Check size={12} color="var(--md-sys-color-primary)" />}
+                </button>
+                <button
+                  className="ag-timeline-row"
+                  style={{ height: 28, fontSize: 12, color: 'var(--md-sys-color-on-surface)' }}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    const wv = webviewRefs.current[activeTab.id];
+                    try {
+                      if (wv?.isDevToolsOpened?.()) wv.closeDevTools?.();
+                      else wv?.openDevTools?.();
+                    } catch (err: any) {
+                      onNotify?.(err?.message || 'Could not toggle page inspector', 'info');
+                    }
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <TerminalIcon size={13} />
+                    Inspect Page (DevTools)
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Bookmarks + Viewport Presets + Zoom + Console Counter */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 5, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+        {/* Row 3: Slim Chrome Bookmarks Strip */}
+        {showBookmarksBar && allBookmarks.length > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              overflowX: 'auto',
+              flexWrap: 'nowrap',
+              scrollbarWidth: 'none',
+              paddingTop: 1
+            }}
+          >
             {allBookmarks.map((bm) => {
               const isCustom = onRemoveCustomBookmark && !DEFAULT_BOOKMARKS.some((d) => d.url === bm.url);
               return (
                 <div
                   key={bm.url}
                   className="m3-chip"
-                  style={{ height: 23, fontSize: 10.5, borderRadius: 9999, padding: isCustom ? '0 4px 0 8px' : '0 8px', gap: 4 }}
+                  style={{
+                    height: 22,
+                    fontSize: 10.5,
+                    borderRadius: 9999,
+                    padding: isCustom ? '0 4px 0 8px' : '0 8px',
+                    gap: 4,
+                    borderColor: 'transparent',
+                    background: 'var(--md-sys-color-surface-container)',
+                    flexShrink: 0
+                  }}
                 >
                   <button
                     onClick={() => navigateTo(bm.url)}
@@ -804,7 +1101,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                       font: 'inherit'
                     }}
                   >
-                    <Globe size={10} />
+                    <Globe size={10} style={{ opacity: 0.7 }} />
                     {bm.label}
                   </button>
                   {isCustom && (
@@ -821,117 +1118,94 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                         padding: 2
                       }}
                     >
-                      <X size={10} />
+                      <X size={9} />
                     </button>
                   )}
                 </div>
               );
             })}
           </div>
+        )}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+        {/* Conditional AI Page Task Bar (opened from ⋮ menu) */}
+        {showAiTaskInput && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, paddingTop: 2 }}>
+            <input
+              data-testid="browser-ai-task-input"
+              className="m3-input"
+              autoFocus
+              style={{ height: 28, fontSize: 11.5, padding: '0 10px', flex: 1, borderRadius: 9999 }}
+              value={agentGoal}
+              onChange={(e) => setAgentGoal(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && agentGoal.trim()) {
+                  onRunBrowserAgent(agentGoal, activeTab.url, activeErrors);
+                  setAgentGoal('');
+                }
+              }}
+              placeholder={
+                playwrightConnected === false
+                  ? 'Enable Playwright in Plugins to let AI interact with pages...'
+                  : 'Tell AI what to click, test, or check on this page...'
+              }
+            />
             <button
-              className={`m3-icon-btn ${viewportPreset === 'desktop' ? 'active' : ''}`}
-              style={{ width: 23, height: 23, color: viewportPreset === 'desktop' ? 'var(--md-sys-color-primary)' : undefined }}
-              onClick={() => setViewportPreset('desktop')}
-              title="Desktop full width"
+              className="m3-btn m3-btn-tonal"
+              style={{ height: 28, padding: '0 10px', fontSize: 11 }}
+              disabled={!agentGoal.trim()}
+              onClick={() => {
+                onRunBrowserAgent(agentGoal, activeTab.url, activeErrors);
+                setAgentGoal('');
+              }}
             >
-              <Monitor size={12} />
-            </button>
-            <button
-              className={`m3-icon-btn ${viewportPreset === 'tablet' ? 'active' : ''}`}
-              style={{ width: 23, height: 23, color: viewportPreset === 'tablet' ? 'var(--md-sys-color-primary)' : undefined }}
-              onClick={() => setViewportPreset('tablet')}
-              title="Tablet preview (768px)"
-            >
-              <Tablet size={12} />
-            </button>
-            <button
-              className={`m3-icon-btn ${viewportPreset === 'mobile' ? 'active' : ''}`}
-              style={{ width: 23, height: 23, color: viewportPreset === 'mobile' ? 'var(--md-sys-color-primary)' : undefined }}
-              onClick={() => setViewportPreset('mobile')}
-              title="Mobile preview (390px)"
-            >
-              <Smartphone size={12} />
-            </button>
-            <button className="m3-icon-btn" style={{ width: 22, height: 22 }} onClick={() => applyZoom(activeZoom - 0.1)} title="Zoom out">
-              <ZoomOut size={11} />
-            </button>
-            <button
-              data-testid="browser-zoom-reset"
-              className="m3-chip"
-              style={{ height: 20, fontSize: 10.5, padding: '0 6px', border: 'none', background: 'transparent' }}
-              onClick={() => applyZoom(1)}
-              title="Reset zoom to 100%"
-            >
-              {Math.round(activeZoom * 100)}%
-            </button>
-            <button className="m3-icon-btn" style={{ width: 22, height: 22 }} onClick={() => applyZoom(activeZoom + 0.1)} title="Zoom in">
-              <ZoomIn size={11} />
+              <Bot size={12} />
+              Run
             </button>
             <button
               className="m3-icon-btn"
-              style={{ width: 22, height: 22 }}
-              onClick={() => {
-                const wv = webviewRefs.current[activeTab.id];
-                try {
-                  if (wv?.isDevToolsOpened?.()) wv.closeDevTools?.();
-                  else wv?.openDevTools?.();
-                } catch (err: any) {
-                  onNotify?.(err?.message || 'Could not toggle dev tools', 'info');
-                }
-              }}
-              title="Toggle Page DevTools Inspector"
+              style={{ width: 24, height: 24 }}
+              onClick={() => setShowAiTaskInput(false)}
+              title="Close AI task bar"
             >
-              <TerminalIcon size={11} />
+              <X size={12} />
             </button>
-
-            {activeErrors.length > 0 && (
-              <button
-                onClick={() => setShowConsoleDrawer((v) => !v)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  fontSize: 10.5,
-                  fontWeight: 600,
-                  padding: '2px 7px',
-                  borderRadius: 9999,
-                  border: 'none',
-                  cursor: 'pointer',
-                  background: 'var(--md-sys-color-error-container)',
-                  color: 'var(--md-sys-color-on-error-container)'
-                }}
-                title="Click to inspect browser console errors"
-              >
-                <AlertCircle size={10} />
-                {activeErrors.length} Err
-              </button>
-            )}
           </div>
-        </div>
+        )}
 
+        {/* Real Website Errors Drawer */}
         {showConsoleDrawer && activeErrors.length > 0 && (
           <div
             className="m3-card"
             style={{
               padding: 8,
               background: 'var(--md-sys-color-surface)',
-              maxHeight: 110,
+              maxHeight: 120,
               overflowY: 'auto',
               fontSize: 11,
               fontFamily: 'var(--md-font-mono)'
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-              <strong>Console Errors ({activeErrors.length})</strong>
-              <button
-                className="m3-btn m3-btn-text"
-                style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
-                onClick={() => setConsoleErrorsMap((prev) => ({ ...prev, [activeTab.id]: [] }))}
-              >
-                Clear
-              </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5, fontFamily: 'var(--md-font-sans)' }}>
+              <strong style={{ fontSize: 11.5 }}>Page Errors ({activeErrors.length})</strong>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  className="m3-chip"
+                  style={{ height: 21, padding: '0 7px', fontSize: 10.5 }}
+                  onClick={() => {
+                    onRunBrowserAgent('Help diagnose and fix these page errors', activeTab.url, activeErrors);
+                    setShowConsoleDrawer(false);
+                  }}
+                >
+                  <Sparkles size={10} /> Ask AI to Fix
+                </button>
+                <button
+                  className="m3-btn m3-btn-text"
+                  style={{ height: 21, padding: '0 6px', fontSize: 10.5 }}
+                  onClick={() => setConsoleErrorsMap((prev) => ({ ...prev, [activeTab.id]: [] }))}
+                >
+                  Clear
+                </button>
+              </div>
             </div>
             {activeErrors.map((err, i) => (
               <div key={i} style={{ color: 'var(--md-sys-color-error)', marginBottom: 2 }}>
@@ -966,68 +1240,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           </div>
         )}
 
-        {/* AI Analyze + Inspect DOM + Playwright Agent Bar */}
-        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-          <button
-            className="m3-btn m3-btn-filled"
-            style={{ height: 29, fontSize: 11, padding: '0 9px' }}
-            disabled={capturing}
-            onClick={() => handleAnalyze(false)}
-          >
-            <Camera size={12} />
-            {capturing ? 'Capturing...' : 'Analyze'}
-          </button>
-          <button
-            className="m3-btn m3-btn-tonal"
-            style={{ height: 29, fontSize: 11, padding: '0 9px' }}
-            disabled={capturing}
-            onClick={() => handleAnalyze(true)}
-            title="Inspect DOM buttons/inputs/broken images + screenshot & send to AI"
-          >
-            <SearchCheck size={12} />
-            DOM QA
-          </button>
-
-          <input
-            className="m3-input"
-            style={{ height: 29, fontSize: 11.5, padding: '0 9px', flex: 1, minWidth: 120 }}
-            value={agentGoal}
-            onChange={(e) => setAgentGoal(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing && agentGoal.trim()) {
-                onRunBrowserAgent(agentGoal, activeTab.url, activeErrors);
-                setAgentGoal('');
-              }
-            }}
-            placeholder={
-              playwrightConnected === false
-                ? 'Playwright MCP disabled — enable in Plugins...'
-                : 'AI Browser Agent task (Playwright MCP)...'
-            }
-            title={
-              playwrightConnected === false
-                ? 'Playwright MCP is currently disabled. Enable it in Plugins before running browser agent tasks.'
-                : 'Sends this URL & console errors to the AI Browser Agent in Chat'
-            }
-          />
-          <button
-            className="m3-btn m3-btn-tonal"
-            style={{ height: 29, padding: '0 9px', fontSize: 11 }}
-            disabled={!agentGoal.trim()}
-            title="Runs task via Playwright MCP Browser Agent in Chat"
-            onClick={() => {
-              onRunBrowserAgent(agentGoal, activeTab.url, activeErrors);
-              setAgentGoal('');
-            }}
-          >
-            <Bot size={12} />
-            Run
-          </button>
-        </div>
-
         {statusNote && (
-          <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-primary)', display: 'flex', alignItems: 'center', gap: 5 }}>
-            <Sparkles size={12} />
+          <div style={{ fontSize: 11, color: 'var(--md-sys-color-primary)', display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Sparkles size={11} />
             <span>{statusNote}</span>
           </div>
         )}

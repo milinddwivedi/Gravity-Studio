@@ -24,6 +24,7 @@ function isSensitivePath(targetPath) {
   if (/(?:^|\/)\.git(?:\/|$)/.test(norm)) return true;
   if (/(?:^|\/)\.env(?:\.(?!example$|template$)[^/]+)?$/.test(norm)) return true;
   if (/\.vault\.json$|gemini-keys\.vault\.json$/.test(norm)) return true;
+  if (/(?:^|\/)(?:id_rsa|id_ed25519|\.npmrc|\.netrc|credentials\.json|service-account[^/]*\.json)$/.test(norm)) return true;
   if (/\.(?:pem|key|pfx|p12|jks)$/.test(norm)) return true;
   return false;
 }
@@ -92,16 +93,49 @@ function loadWorkspacePermissionRules(projectDir) {
   }
 }
 
+function mapExpressionAction(rawAction) {
+  const a = String(rawAction || '').trim().toLowerCase();
+  if (a === 'command' || a === 'bash' || a === 'shell' || a === 'exec' || a === 'run_command') return 'terminal';
+  if (a === 'file' || a === 'write' || a === 'patch' || a === 'edit_file') return 'edit';
+  if (a === 'view' || a === 'read_file') return 'read';
+  return a;
+}
+
+function globTest(pattern, value) {
+  const rx = new RegExp(
+    String(pattern || '').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*'),
+    'i'
+  );
+  return rx.test(String(value || ''));
+}
+
 function ruleMatches(pattern, category, target, command) {
-  const p = String(pattern || '').trim().toLowerCase();
+  const p = String(pattern || '').trim();
   if (!p) return false;
-  if (p === '*' || p === category) return true;
-  const hay = `${category}:${target} ${command}`.toLowerCase();
-  if (p.includes('*')) {
-    const rx = new RegExp(p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*'), 'i');
-    return rx.test(hay) || rx.test(target) || rx.test(command);
+  const pLower = p.toLowerCase();
+  if (pLower === '*' || pLower === category) return true;
+
+  // Support Antigravity action(target) syntax, e.g. "command(git push)", "edit(src/*)", "read(*.key)"
+  const exprMatch = p.match(/^([a-z_]+)\((.+)\)$/i);
+  if (exprMatch) {
+    const mappedCat = mapExpressionAction(exprMatch[1]);
+    const exprTarget = exprMatch[2].trim();
+    const catOk =
+      mappedCat === '*' ||
+      mappedCat === category ||
+      (mappedCat === 'edit' && category === 'create');
+    if (!catOk) return false;
+    if (exprTarget === '*') return true;
+    const normTarget = String(target || '').replace(/\\/g, '/');
+    const normCmd = String(command || '');
+    return globTest(exprTarget, normTarget) || globTest(exprTarget, normCmd) || normTarget.toLowerCase().includes(exprTarget.toLowerCase()) || normCmd.toLowerCase().includes(exprTarget.toLowerCase());
   }
-  return hay.includes(p);
+
+  const hay = `${category}:${target} ${command}`.toLowerCase();
+  if (pLower.includes('*')) {
+    return globTest(pLower, hay) || globTest(pLower, target) || globTest(pLower, command);
+  }
+  return hay.includes(pLower);
 }
 
 /**

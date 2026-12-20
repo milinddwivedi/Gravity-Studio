@@ -1209,39 +1209,21 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 },
                 {
                   id: 'files',
-                  label: 'Open File Explorer',
+                  label: 'Project Files',
                   Icon: FolderTree,
                   onClick: () => props.onOpenTab({ id: 'tab-files', kind: 'files', title: 'Files', closable: true })
                 },
                 {
-                  id: 'terminal',
-                  label: 'Terminal',
-                  Icon: TerminalIcon,
-                  onClick: () => props.onOpenTab({ id: 'tab-terminal', kind: 'terminal', title: 'Terminal', closable: true })
-                },
-                {
                   id: 'browser',
-                  label: 'Browser',
+                  label: 'Web Browser',
                   Icon: Globe,
                   onClick: () => props.onOpenTab({ id: 'tab-browser', kind: 'browser', title: 'Browser', closable: true })
                 },
                 {
                   id: 'side-question',
-                  label: 'New Side Question',
+                  label: 'Quick Side Question',
                   Icon: MessageSquarePlus,
                   onClick: () => onOpenSideQuestionTab()
-                },
-                {
-                  id: 'team',
-                  label: 'Agents & Side Agents',
-                  Icon: Users,
-                  onClick: () => props.onOpenTab({ id: 'tab-team', kind: 'team', title: 'Agents', closable: true })
-                },
-                {
-                  id: 'plan',
-                  label: 'Artifacts & Plans',
-                  Icon: FileText,
-                  onClick: () => props.onOpenTab({ id: 'tab-plan', kind: 'plan', title: 'Artifacts', closable: true })
                 },
                 {
                   id: 'notepad',
@@ -1250,8 +1232,20 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   onClick: () => props.onOpenTab({ id: 'tab-notepad', kind: 'notepad', title: 'Notes', closable: true })
                 },
                 {
+                  id: 'plan',
+                  label: 'Plans & Checks',
+                  Icon: FileText,
+                  onClick: () => props.onOpenTab({ id: 'tab-plan', kind: 'plan', title: 'Artifacts', closable: true })
+                },
+                {
+                  id: 'team',
+                  label: 'Background Helpers',
+                  Icon: Users,
+                  onClick: () => props.onOpenTab({ id: 'tab-team', kind: 'team', title: 'Agents', closable: true })
+                },
+                {
                   id: 'customize',
-                  label: 'Style & Customize',
+                  label: 'Appearance & Theme',
                   Icon: Palette,
                   onClick: () => props.onOpenTab({ id: 'tab-customize', kind: 'customize', title: 'Style', closable: true })
                 },
@@ -1260,6 +1254,12 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   label: 'Plugins & Accounts',
                   Icon: Plug,
                   onClick: onOpenPluginsView
+                },
+                {
+                  id: 'terminal',
+                  label: 'Terminal',
+                  Icon: TerminalIcon,
+                  onClick: () => props.onOpenTab({ id: 'tab-terminal', kind: 'terminal', title: 'Terminal', closable: true })
                 }
               ].map(({ id, label, badge, Icon, onClick }) => (
                 <button
@@ -1375,12 +1375,12 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
           >
             <div
               style={{
-                padding: '8px 12px',
+                padding: '6px 10px',
                 borderBottom: '1px solid var(--md-sys-color-outline-variant)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: 8,
+                gap: 6,
                 flexWrap: 'wrap'
               }}
             >
@@ -1447,6 +1447,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   className="m3-chip"
                   style={{ height: 24, fontSize: 11, padding: '0 8px' }}
                   disabled={!projectPath || checkpointBusy}
+                  title="Save a safe snapshot of your project changes"
                   onClick={async () => {
                     if (!projectPath || checkpointBusy) return;
                     setCheckpointBusy(true);
@@ -1471,24 +1472,26 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
               </div>
             </div>
 
-            <div style={{ padding: '6px 12px', borderBottom: '1px solid var(--md-sys-color-outline-variant)' }}>
-              <input
-                className="m3-input"
-                style={{ height: 28, fontSize: 11.5, borderRadius: 8 }}
-                placeholder="Filter changed files..."
-                value={reviewFilter}
-                onChange={(e) => setReviewFilter(e.target.value)}
-              />
-            </div>
+            {reviewDiffFiles.length > 4 && (
+              <div style={{ padding: '6px 10px', borderBottom: '1px solid var(--md-sys-color-outline-variant)' }}>
+                <input
+                  className="m3-input"
+                  style={{ height: 26, fontSize: 11.5, borderRadius: 8 }}
+                  placeholder="Filter changed files..."
+                  value={reviewFilter}
+                  onChange={(e) => setReviewFilter(e.target.value)}
+                />
+              </div>
+            )}
 
             <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
               {reviewLoading ? (
                 <div style={{ padding: 20, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                  <Loader2 size={14} className="pulse-dot" /> Loading Git diff...
+                  <Loader2 size={14} className="pulse-dot" /> Loading changes...
                 </div>
               ) : reviewDiffFiles.length === 0 ? (
                 <div style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                  Working tree is clean — no uncommitted changes yet.
+                  All clean — no uncommitted changes yet.
                 </div>
               ) : (() => {
                 const visibleDiffs = reviewDiffFiles.filter(
@@ -2475,7 +2478,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
           return (
           <div
             data-testid="workbench-side-question-tab"
-            style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 12, gap: 10 }}
+            style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 10, gap: 8 }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>
@@ -2652,7 +2655,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
               <input
                 className="m3-input"
                 style={{ flex: 1, height: 34, fontSize: 12.5, borderRadius: 10 }}
-                placeholder={activeSideAgent?.status === 'running' ? 'Waiting for reply...' : 'Ask a side question...'}
+                placeholder={activeSideAgent?.status === 'running' ? 'Waiting for reply...' : 'Ask a quick side question without leaving your main chat...'}
                 value={sqInput}
                 disabled={sqSending || activeSideAgent?.status === 'running'}
                 onChange={(e) =>

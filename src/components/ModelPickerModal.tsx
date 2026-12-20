@@ -86,6 +86,16 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   } | null>(null);
   const [startingOllama, setStartingOllama] = useState(false);
   const [ollamaStartError, setOllamaStartError] = useState('');
+  const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   const connectOllama = async () => {
     setStartingOllama(true);
@@ -708,16 +718,26 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                               <Check size={12} /> Use Now
                             </button>
                             <button
-                              className="m3-icon-btn"
-                              style={{ width: 26, height: 26 }}
-                              title={`Remove ${item.tag} from disk`}
+                              className={confirmDeleteTag === item.tag ? 'm3-btn m3-btn-tonal' : 'm3-icon-btn'}
+                              style={
+                                confirmDeleteTag === item.tag
+                                  ? { height: 26, fontSize: 10.5, padding: '0 8px', color: 'var(--md-sys-color-error)' }
+                                  : { width: 26, height: 26 }
+                              }
+                              title={confirmDeleteTag === item.tag ? `Click again to remove ${item.tag}` : `Remove ${item.tag} from disk`}
                               onClick={async () => {
+                                if (confirmDeleteTag !== item.tag) {
+                                  setConfirmDeleteTag(item.tag);
+                                  setTimeout(() => setConfirmDeleteTag((c) => (c === item.tag ? null : c)), 3500);
+                                  return;
+                                }
+                                setConfirmDeleteTag(null);
                                 await window.gravityAPI.deleteLocalModel(item.tag).catch(() => {});
                                 loadCatalog();
                                 onModelsUpdated?.();
                               }}
                             >
-                              <Trash2 size={13} />
+                              {confirmDeleteTag === item.tag ? 'Remove?' : <Trash2 size={13} />}
                             </button>
                           </>
                         ) : (
@@ -758,8 +778,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
           >
             <ShieldCheck size={16} />
             <span>
-              Tip: <strong>DeepSeek V4.1 Flash Free</strong> has zero data retention and works great as
-              your everyday default.
+              Tip: Use <strong>Auto</strong> to route across verified models, Free-first Gemini keys to protect Paid credits, or Ollama for 100% offline coding.
             </span>
           </div>
         </div>

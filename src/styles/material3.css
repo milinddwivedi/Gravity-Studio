@@ -211,8 +211,8 @@ body,
 
 /* Custom sleek M3 scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -427,36 +427,36 @@ button.m3-card:hover {
 }
 
 .nav-rail {
-  width: 76px;
+  width: 66px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 12px 6px;
+  padding: 10px 4px;
   background: var(--md-sys-color-surface-container-low);
   border-right: 1px solid var(--md-sys-color-outline-variant);
-  gap: 6px;
+  gap: 4px;
   user-select: none;
 }
 
 .nav-rail-item {
-  width: 64px;
+  width: 58px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 4px 0;
+  gap: 3px;
+  padding: 3px 0;
   border: none;
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
   cursor: pointer;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
 }
 
 .nav-rail-pill {
-  width: 54px;
-  height: 32px;
+  width: 46px;
+  height: 28px;
   border-radius: var(--md-radius-full);
   display: flex;
   align-items: center;
@@ -490,7 +490,7 @@ button.m3-card:hover {
 
 .center-stage {
   flex: 1;
-  min-width: 420px;
+  min-width: 320px;
   display: flex;
   flex-direction: column;
   background: var(--md-sys-color-surface);
@@ -507,14 +507,36 @@ button.m3-card:hover {
 }
 
 .resizer-handle {
-  width: 5px;
+  width: 6px;
+  margin: 0 -3px;
+  position: relative;
+  z-index: 12;
   cursor: col-resize;
   background: transparent;
-  transition: background-color 150ms ease;
   flex-shrink: 0;
 }
-.resizer-handle:hover {
-  background: color-mix(in srgb, var(--md-sys-color-primary) 35%, transparent);
+.resizer-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 130ms ease;
+}
+.resizer-handle:hover::after {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent);
+}
+.studio-shell.is-resizing webview,
+.studio-shell.is-resizing iframe {
+  pointer-events: none !important;
+}
+.ag-omnibox:focus-within {
+  border-color: var(--md-sys-color-primary) !important;
+  background: var(--md-sys-color-surface-container-lowest) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent);
 }
 
 .modal-backdrop {
@@ -806,14 +828,14 @@ button.m3-card:hover {
 }
 
 .ag-workbench-tabbar {
-  height: 40px;
+  height: 36px;
   flex-shrink: 0;
-  padding: 0 8px;
+  padding: 0 6px;
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-surface-container-lowest);
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -822,7 +844,7 @@ button.m3-card:hover {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -833,11 +855,11 @@ button.m3-card:hover {
 .ag-workbench-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  max-width: 185px;
-  padding: 0 8px 0 9px;
-  border-radius: 8px;
+  gap: 5px;
+  height: 26px;
+  max-width: 148px;
+  padding: 0 7px 0 8px;
+  border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
@@ -858,7 +880,7 @@ button.m3-card:hover {
   font-weight: 600;
 }
 .ag-workbench-tab-close {
-  opacity: 0.45;
+  opacity: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -870,10 +892,11 @@ button.m3-card:hover {
   color: inherit;
   cursor: pointer;
   padding: 0;
+  transition: opacity 110ms ease, background-color 110ms ease;
 }
 .ag-workbench-tab:hover .ag-workbench-tab-close,
 .ag-workbench-tab.active .ag-workbench-tab-close {
-  opacity: 0.85;
+  opacity: 0.78;
 }
 .ag-workbench-tab-close:hover {
   background: var(--md-sys-color-surface-container-high);
@@ -906,8 +929,8 @@ button.m3-card:hover {
 .ag-row-swap-target:focus-within .ag-row-swap-meta {
   opacity: 0;
 }
-.ag-resizer-active {
-  background: color-mix(in srgb, var(--md-sys-color-primary) 55%, transparent) !important;
+.ag-resizer-active::after {
+  background: var(--md-sys-color-primary) !important;
 }
 
 @keyframes agSpin {
@@ -948,4 +971,26 @@ button.m3-card:hover {
 
 .plugin-quick-prompt-row:hover {
   background: var(--md-sys-color-surface-container) !important;
+}
+
+/* Accessible keyboard focus indicators */
+.m3-btn:focus-visible,
+.m3-chip:focus-visible,
+.m3-icon-btn:focus-visible,
+.nav-rail-item:focus-visible,
+.ag-workbench-tab:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+/* Respect user OS motion preference */
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot,
+  .spin,
+  .ag-dot-matrix span,
+  .ag-collapse-panel,
+  .ag-inline-cmd-box {
+    animation: none !important;
+    transition: none !important;
+  }
 }

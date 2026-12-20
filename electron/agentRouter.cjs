@@ -1,0 +1,877 @@
+'use strict';
+
+/**
+ * Universal Multi-Signal Auto Agent Router (Antigravity-inspired).
+ *
+ * Design principles (aligned with Antigravity docs):
+ * 1. Every registered agent in the live roster (built-in, future AG-added, or
+ *    user-created custom agent) is indexed and scored on every turn.
+ * 2. Semantic description/metadata matching (`name`, `tagline`, `description`,
+ *    `whenToUse`, `triggers`, `keywords`, `systemPrompt`) uses smoothed IDF
+ *    weighting so domain-specific terms outweigh generic boilerplate.
+ * 3. Explicit negative triggers (`notFor`, `negativeTriggers`, and built-in
+ *    boundary rules) prevent keyword hijacking (e.g. "tab order" in CSS vs
+ *    browser tabs, or "fix spacing" vs runtime bugs).
+ * 4. Confidence threshold avoids over-eager misroutes and cleanly falls back
+ *    to `everyday-coder` with `confidence: 'fallback'` when nothing stands out.
+ * 5. Zero external dependencies, cached roster index, sub-millisecond routing.
+ */
+
+const MIN_SPECIALIST_SCORE = 8;
+const HIGH_CONFIDENCE_SCORE = 16;
+const MAX_INDEX_CACHE = 8;
+
+const STOP_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'but', 'if', 'then', 'else', 'when', 'where',
+  'how', 'what', 'why', 'who', 'which', 'this', 'that', 'these', 'those', 'it',
+  'its', 'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has',
+  'had', 'do', 'does', 'did', 'will', 'would', 'shall', 'should', 'can', 'could',
+  'may', 'might', 'must', 'to', 'of', 'in', 'on', 'at', 'by', 'for', 'with',
+  'about', 'into', 'from', 'as', 'up', 'out', 'off', 'over', 'under', 'again',
+  'further', 'once', 'here', 'there', 'all', 'any', 'both', 'each', 'few',
+  'more', 'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own',
+  'same', 'so', 'than', 'too', 'very', 'just', 'also', 'now', 'me', 'my', 'you',
+  'your', 'we', 'our', 'us', 'they', 'their', 'them', 'he', 'she', 'him', 'her',
+  'want', 'need', 'like', 'make', 'get', 'let', 'please', 'pls', 'use', 'using',
+  'used', 'add', 'new', 'show', 'tell', 'give', 'take', 'keep', 'turn', 'puts',
+  'thing', 'things', 'way', 'ways', 'work', 'works', 'working', 'run', 'runs',
+  'check', 'find', 'look', 'see', 'try', 'one', 'two', 'first', 'last', 'best',
+  'good', 'better', 'right', 'left', 'still', 'always', 'never', 'really', 'well'
+]);
+
+// Generic words commonly repeated in every agent's tagline or system prompt.
+// Filtering these from dynamic metadata indexing keeps domain terms sharp.
+const AGENT_BOILERPLATE_WORDS = new Set([
+  'agent', 'assistant', 'specialist', 'helper', 'partner', 'guide', 'coach',
+  'friendly', 'reliable', 'calm', 'supportive', 'thoughtful', 'senior', 'clear',
+  'clearly', 'plain', 'english', 'non', 'technical', 'creator', 'user', 'users',
+  'file', 'files', 'code', 'coding', 'change', 'changes', 'edit', 'edits',
+  'editing', 'write', 'writes', 'writing', 'safe', 'safely', 'clean', 'cleanly',
+  'minimal', 'small', 'smallest', 'verify', 'verifies', 'verified', 'verifying',
+  'explain', 'explains', 'explanation', 'explanations', 'step', 'steps',
+  'before', 'after', 'directly', 'automatically', 'project', 'workspace',
+  'issue', 'issues', 'task', 'tasks', 'app', 'apps', 'application', 'feature',
+  'features', 'question', 'questions', 'answer', 'answers', 'help', 'helps',
+  'focus', 'focuses', 'concise', 'simple', 'simply', 'practical', 'real',
+  'ask', 'asks', 'asking', 'keep', 'keeps', 'inspect', 'inspects', 'report',
+  'reports', 'build', 'builds', 'building', 'finish', 'finishing', 'done',
+  'carefully', 'methodical', 'proper', 'properly', 'consistent', 'message',
+  'messages', 'output', 'outputs', 'result', 'results', 'tool', 'tools'
+]);
+
+const DOMAIN_SYNONYMS = {
+  css: ['style', 'styling', 'stylesheet', 'tailwind', 'scss'],
+  style: ['css', 'styling', 'theme'],
+  ui: ['interface', 'layout', 'design', 'component'],
+  ux: ['usability', 'interface', 'layout', 'design'],
+  theme: ['dark', 'light', 'color', 'palette', 'style'],
+  layout: ['spacing', 'alignment', 'grid', 'flex', 'border', 'margin', 'padding'],
+  bug: ['error', 'crash', 'exception', 'broken', 'defect', 'failure'],
+  error: ['bug', 'crash', 'exception', 'traceback', 'stacktrace', 'failure'],
+  crash: ['bug', 'error', 'exception', 'freeze'],
+  deploy: ['deployment', 'hosting', 'release', 'publish', 'vercel'],
+  deployment: ['deploy', 'hosting', 'build', 'vercel'],
+  db: ['database', 'sql', 'table', 'schema', 'supabase', 'postgres'],
+  database: ['db', 'sql', 'table', 'schema', 'migration', 'supabase'],
+  docs: ['documentation', 'readme', 'guide', 'changelog'],
+  documentation: ['docs', 'readme', 'guide', 'manual'],
+  copy: ['copywriting', 'wording', 'headline', 'microcopy', 'text'],
+  perf: ['performance', 'speed', 'slow', 'latency', 'optimize'],
+  performance: ['perf', 'speed', 'slow', 'lag', 'memory', 'bundle'],
+  audio: ['voice', 'microphone', 'mic', 'speech', 'whisper', 'vad'],
+  voice: ['audio', 'microphone', 'mic', 'speech', 'whisper', 'vad'],
+  mic: ['microphone', 'audio', 'voice'],
+  review: ['audit', 'critique', 'diff', 'inspect', 'security'],
+  security: ['vulnerability', 'auth', 'secret', 'token', 'xss', 'csrf']
+};
+
+const BUILTIN_ROUTING_PROFILES = {
+  'everyday-coder': {
+    label: 'General coding & implementation',
+    strongPhrases: [],
+    keywords: ['implement', 'function', 'endpoint', 'component', 'refactor', 'feature'],
+    negativePhrases: [],
+    negativeKeywords: [],
+    intentBoosts: { edit: 1.5, build: 1.5 }
+  },
+  'bug-detective': {
+    label: 'Bug fixing & troubleshooting',
+    strongPhrases: [
+      'not working', 'does not work', "doesn't work", 'won\'t start', 'wont start',
+      'blank screen', 'white screen', 'stack trace', 'root cause', 'error message',
+      '500 error', '404 error', 'syntax error', 'type error', 'null pointer',
+      'throws an error', 'throws a', 'keeps crashing', 'failed to'
+    ],
+    keywords: [
+      'bug', 'bugs', 'error', 'errors', 'crash', 'crashes', 'crashing', 'broken',
+      'fail', 'fails', 'failing', 'failure', 'exception', 'traceback', 'stacktrace',
+      '500', '404', 'troubleshoot', 'debug', 'debugging', 'regression', 'stuck',
+      'hang', 'freeze', 'undefined', 'throws', 'throwing'
+    ],
+    negativePhrases: [
+      'tab order', 'button spacing', 'font size', 'dark mode', 'light mode',
+      'color palette', 'border radius', 'vercel deploy', 'vercel deployment',
+      'build log', 'supabase table', 'github pr', 'pull request'
+    ],
+    negativeKeywords: ['spacing', 'margin', 'padding', 'typography', 'palette', 'curved'],
+    intentBoosts: { investigate: 2, fix: 3.5 }
+  },
+  'deploy-cloud-helper': {
+    label: 'GitHub, Vercel & Supabase cloud task',
+    strongPhrases: [
+      'vercel deploy', 'vercel deployment', 'build log', 'build logs', 'pull request',
+      'github action', 'github actions', 'github repo', 'env var', 'env vars',
+      'environment variable', 'environment variables', 'supabase table', 'supabase tables',
+      'supabase auth', 'rls policy', 'row level security', 'live site', 'custom domain',
+      'database migration', 'postgres migration', 'preview url', 'deploy failed',
+      'deployment failed', 'ci cd'
+    ],
+    keywords: [
+      'deploy', 'deployment', 'deployments', 'vercel', 'github', 'supabase',
+      'database', 'migration', 'migrations', 'hosting', 'domain', 'dns', 'ssl',
+      'postgres', 'sql', 'rls', 'pr', 'repository', 'webhook', 'oauth', 'mcp',
+      'cloud', 'netlify', 'cloudflare', 'production', 'staging'
+    ],
+    negativePhrases: ['css layout', 'tab order', 'border radius', 'font size'],
+    negativeKeywords: [],
+    intentBoosts: { explain: 0.5, investigate: 1, deploy: 5 }
+  },
+  'content-docs-writer': {
+    label: 'Copywriting & documentation task',
+    strongPhrases: [
+      'user guide', 'release notes', 'landing page copy', 'onboarding text',
+      'help doc', 'help docs', 'empty state copy', 'ui copy', 'button text',
+      'clearer readme', 'update readme', 'write a readme'
+    ],
+    keywords: [
+      'readme', 'documentation', 'docs', 'changelog', 'copywriting', 'headline',
+      'headlines', 'wording', 'microcopy', 'faq', 'tutorial', 'manual', 'copy',
+      'tone', 'proofread', 'rewrite', 'tagline', 'announcement', 'blog'
+    ],
+    negativePhrases: ['console error', 'build log', 'pull request', '500 error', 'css layout'],
+    negativeKeywords: ['css', 'scss', 'supabase', 'vercel', 'traceback', 'crash'],
+    intentBoosts: { docs: 4, write: 1 }
+  },
+  'system-architect': {
+    label: 'Multi-file planning & architecture',
+    strongPhrases: [
+      'step by step plan', 'implementation plan', 'system design', 'multi-file',
+      'architecture plan', 'high level design', 'break this down', 'design the architecture'
+    ],
+    keywords: [
+      'architect', 'architecture', 'blueprint', 'roadmap', 'pipeline', 'modular',
+      'schema', 'structure', 'monorepo', 'scalable', 'scalability', 'plan', 'planning',
+      'designing', 'integration'
+    ],
+    negativePhrases: ['css layout', 'border radius', 'button spacing', 'console error', '500 error'],
+    negativeKeywords: ['typo', 'spacing', 'color'],
+    intentBoosts: { plan: 5 }
+  },
+  'independent-critic': {
+    label: 'Code review & safety audit',
+    strongPhrases: [
+      'code review', 'security audit', 'security bugs', 'security risks',
+      'edge cases', 'edge case', 'review this diff', 'check for bugs',
+      'double check', 'audit for security', 'review my changes', 'review the changes'
+    ],
+    keywords: [
+      'review', 'audit', 'diff', 'critic', 'critique', 'vulnerability',
+      'vulnerabilities', 'security', 'xss', 'csrf', 'injection', 'leak',
+      'secrets', 'risk', 'risks', 'regression'
+    ],
+    negativePhrases: ['write a readme', 'landing page copy', 'css layout'],
+    negativeKeywords: ['readme', 'headline'],
+    intentBoosts: { review: 7 }
+  },
+  'browser-ui-agent': {
+    label: 'Live browser & visual QA task',
+    strongPhrases: [
+      'in browser', 'in the browser', 'open localhost', 'console error', 'console errors',
+      'live page', 'web page', 'visual qa', 'playwright', 'check screenshot',
+      'broken image', 'broken images', 'click the button', 'browser tab', 'close tab',
+      'switch tab', 'new tab', 'headless browser', 'end to end', 'e2e test'
+    ],
+    keywords: [
+      'browser', 'playwright', 'webpage', 'website', 'localhost', 'http', 'https',
+      'screenshot', 'screenshots', 'dom', 'viewport', 'playwright-mcp', 'e2e',
+      'navigate', 'url'
+    ],
+    negativePhrases: [
+      'tab order', 'tabindex', 'css form', 'button spacing', 'border radius',
+      'font size', 'color palette', 'focus ring', 'tab key', 'tab bar css',
+      'readme', 'supabase table'
+    ],
+    negativeKeywords: ['tabindex', 'css', 'scss', 'margin', 'padding', 'typography'],
+    intentBoosts: { test: 2 },
+    requiresScreenshotBoost: 14
+  },
+  'codebase-researcher': {
+    label: 'Codebase exploration & explanation',
+    strongPhrases: [
+      'how does', 'where is', 'walk me through', 'help me understand',
+      'explain how', 'find where', 'trace how', 'map out', 'what does'
+    ],
+    keywords: [
+      'research', 'explore', 'understand', 'summarize', 'summary', 'locate',
+      'architecture', 'overview', 'trace', 'walkthrough'
+    ],
+    negativePhrases: [
+      'vercel deploy', 'vercel deployment', 'build log', 'supabase table',
+      'css layout', 'console error', '500 error', 'write a readme'
+    ],
+    negativeKeywords: ['fix', 'edit', 'rewrite', 'implement'],
+    intentBoosts: { explain: 2.5, investigate: 2 }
+  },
+  'material3-designer': {
+    label: 'UI/UX & visual design polish',
+    strongPhrases: [
+      'css layout', 'curved border', 'curved borders', 'border radius', 'dark mode',
+      'light mode', 'tab order', 'button spacing', 'font size', 'color palette',
+      'visual design', 'design system', 'material 3', 'material design',
+      'look and feel', 'make it prettier', 'align the', 'responsive layout',
+      'hover state', 'focus state', 'empty state design'
+    ],
+    keywords: [
+      'ui', 'ux', 'layout', 'curve', 'curved', 'border', 'borders', 'font', 'fonts',
+      'typography', 'css', 'scss', 'tailwind', 'style', 'styles', 'styling', 'theme',
+      'themes', 'material', 'button', 'buttons', 'sidebar', 'spacing', 'padding',
+      'margin', 'alignment', 'contrast', 'color', 'colors', 'palette', 'icon', 'icons',
+      'animation', 'motion', 'radius', 'composer', 'card', 'cards', 'modal', 'tooltip'
+    ],
+    negativePhrases: ['console error', '500 error', 'vercel deployment', 'supabase table', 'pull request'],
+    negativeKeywords: ['traceback', 'stacktrace', 'migration', 'supabase'],
+    intentBoosts: {}
+  },
+  'requirements-coach': {
+    label: 'Requirements clarification (/grill)',
+    strongPhrases: [
+      'interview me', 'clarify requirements', 'ask me questions', 'multiple-choice',
+      'multiple choice', 'grill me', 'before building', 'refine my idea',
+      'help me clarify', 'requirements first'
+    ],
+    keywords: ['grill', 'clarify', 'requirements', 'interview', 'ambiguous', 'spec', 'scope'],
+    negativePhrases: ['500 error', 'console error', 'css layout'],
+    negativeKeywords: [],
+    intentBoosts: {}
+  },
+  'perf-optimizer': {
+    label: 'Speed & performance optimization',
+    strongPhrases: [
+      'too slow', 'really slow', 'memory leak', 'bundle size', 'load time',
+      're-render', 're-renders', 'takes forever', 'speed up', 'make it faster',
+      'high cpu', 'high memory', 'frame drop'
+    ],
+    keywords: [
+      'slow', 'performance', 'perf', 'optimize', 'optimization', 'memory',
+      'lag', 'laggy', 'speed', 'faster', 'bundle', 'benchmark', 'cache',
+      'caching', 'throttle', 'debounce', 'render', 'rerender', 'bottleneck'
+    ],
+    negativePhrases: ['whisper microphone', 'vad latency', 'css layout', 'write a readme'],
+    negativeKeywords: ['readme', 'headline'],
+    intentBoosts: {}
+  },
+  'brainstorm-coach': {
+    label: 'Brainstorming & idea exploration',
+    strongPhrases: [
+      'brainstorm ideas', 'give me ideas', 'what should i build', 'rough idea',
+      'next steps', 'explore options', 'creative ideas', 'think through'
+    ],
+    keywords: [
+      'brainstorm', 'brainstorming', 'idea', 'ideas', 'notepad', 'suggest',
+      'suggestions', 'possibilities', 'concept', 'concepts', 'pitch'
+    ],
+    negativePhrases: ['500 error', 'css layout', 'vercel deploy', 'review this diff'],
+    negativeKeywords: ['bug', 'crash', 'traceback', 'css', 'diff'],
+    intentBoosts: {}
+  },
+  'self-enhancer': {
+    label: 'Gravity Studio self-enhancement',
+    strongPhrases: [
+      'gravity studio', 'enhance this app', 'self-enhance', 'self enhance',
+      'improve gravity', 'update gravity studio'
+    ],
+    keywords: ['self-enhancer', 'self-enhance'],
+    negativePhrases: [],
+    negativeKeywords: [],
+    intentBoosts: {}
+  }
+};
+
+const FILE_EXT_BOOSTS = [
+  { rx: /\.(?:css|scss|sass|less)$/i, agentId: 'material3-designer', score: 4 },
+  { rx: /\.(?:md|mdx|txt)$/i, agentId: 'content-docs-writer', score: 3 },
+  { rx: /\.(?:sql|prisma)$/i, agentId: 'deploy-cloud-helper', score: 4 },
+  { rx: /(?:^|\/)(?:vercel\.json|supabase\/|\.github\/)/i, agentId: 'deploy-cloud-helper', score: 5 },
+  { rx: /(?:^|\/)(?:playwright\.config|\.spec\.|\.e2e\.)/i, agentId: 'browser-ui-agent', score: 4 },
+  { rx: /(?:^|\/)readme(?:\.md)?$/i, agentId: 'content-docs-writer', score: 5 }
+];
+
+const _indexCache = new Map();
+
+function normalizeToken(token) {
+  let t = String(token || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '');
+  if (!t || t.length < 2) return '';
+  if (t.length <= 3) return t;
+  if (t.endsWith('ies') && t.length > 4) return t.slice(0, -3) + 'y';
+  if (t.endsWith('ing') && t.length > 5) return t.slice(0, -3);
+  if (t.endsWith('ers') && t.length > 5) return t.slice(0, -3);
+  if (t.endsWith('ed') && t.length > 4) return t.slice(0, -2);
+  if (t.endsWith('es') && t.length > 4 && !/(?:ss|us|is)$/.test(t)) return t.slice(0, -2);
+  if (t.endsWith('s') && t.length > 3 && !/(?:ss|us|is)$/.test(t)) return t.slice(0, -1);
+  return t;
+}
+
+function tokenizeText(text, { dropBoilerplate = false } = {}) {
+  const raw = String(text || '').toLowerCase();
+  const parts = raw.split(/[^a-z0-9_-]+/).filter(Boolean);
+  const out = [];
+  for (const part of parts) {
+    if (part.length < 2) continue;
+    // Keep pure numbers only if they look like HTTP status codes (e.g. 404, 500)
+    if (/^\d+$/.test(part) && part !== '404' && part !== '500' && part !== '401' && part !== '403' && part !== '502' && part !== '503') {
+      continue;
+    }
+    if (STOP_WORDS.has(part)) continue;
+    if (dropBoilerplate && AGENT_BOILERPLATE_WORDS.has(part)) continue;
+    const norm = normalizeToken(part);
+    if (!norm || STOP_WORDS.has(norm)) continue;
+    if (dropBoilerplate && AGENT_BOILERPLATE_WORDS.has(norm)) continue;
+    out.push(norm);
+    // Also split hyphen/underscore compounds (e.g. "speech-to-text" -> "speech", "text")
+    if (part.includes('-') || part.includes('_')) {
+      for (const sub of part.split(/[-_]+/)) {
+        if (sub.length < 2 || STOP_WORDS.has(sub)) continue;
+        if (dropBoilerplate && AGENT_BOILERPLATE_WORDS.has(sub)) continue;
+        const subNorm = normalizeToken(sub);
+        if (subNorm && subNorm !== norm && !STOP_WORDS.has(subNorm)) {
+          if (!dropBoilerplate || !AGENT_BOILERPLATE_WORDS.has(subNorm)) {
+            out.push(subNorm);
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function splitListField(val) {
+  if (!val) return [];
+  if (Array.isArray(val)) {
+    return val.map((x) => String(x || '').trim()).filter(Boolean);
+  }
+  return String(val)
+    .split(/[,;\n]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function rosterSignature(agents) {
+  return agents
+    .map((a) => {
+      const id = String(a?.id || '');
+      const name = String(a?.name || '');
+      const tagline = String(a?.tagline || a?.description || '');
+      const when = Array.isArray(a?.whenToUse) ? a.whenToUse.join(',') : String(a?.whenToUse || '');
+      const trig = Array.isArray(a?.triggers) ? a.triggers.join(',') : String(a?.triggers || '');
+      const kw = Array.isArray(a?.keywords) ? a.keywords.join(',') : String(a?.keywords || '');
+      const notFor = Array.isArray(a?.notFor) ? a.notFor.join(',') : String(a?.notFor || '');
+      const neg = Array.isArray(a?.negativeTriggers) ? a.negativeTriggers.join(',') : String(a?.negativeTriggers || '');
+      const prompt = String(a?.systemPrompt || '').slice(0, 600);
+      return `${id}|${name}|${tagline}|${when}|${trig}|${kw}|${notFor}|${neg}|${prompt.length}:${prompt.slice(0, 80)}`;
+    })
+    .join('\u0001');
+}
+
+function extractInlineNegativeClauses(rawText) {
+  const text = String(rawText || '');
+  const negPhrases = [];
+  let positive = text;
+  const rx = /(?:do\s+not|don't|never)\s+use\s+(?:for|if|when)\s+([^.;\n]+)/gi;
+  let m;
+  while ((m = rx.exec(text)) !== null) {
+    const clause = String(m[1] || '').trim();
+    if (clause) {
+      for (const piece of clause.split(/[,/]|(?:\s+or\s+)/i)) {
+        const clean = piece.trim().toLowerCase().replace(/^["']|["']$/g, '');
+        if (clean.length >= 3) negPhrases.push(clean);
+      }
+    }
+    positive = positive.replace(m[0], ' ');
+  }
+  return { positiveText: positive, extractedNegatives: negPhrases };
+}
+
+function buildAgentRoutingIndex(customAgents = []) {
+  const agents = Array.isArray(customAgents) ? customAgents.filter((a) => a && a.id) : [];
+  const sig = rosterSignature(agents);
+  if (_indexCache.has(sig)) {
+    return _indexCache.get(sig);
+  }
+
+  const N = Math.max(agents.length, 1);
+  const docFreq = new Map();
+  const entries = agents.map((agent) => {
+    const id = String(agent.id);
+    const name = String(agent.name || id);
+    const rawTagline = String(agent.tagline || agent.description || '');
+    const { positiveText: tagline, extractedNegatives } = extractInlineNegativeClauses(rawTagline);
+    const promptHead = String(agent.systemPrompt || '').slice(0, 600);
+
+    const explicitWhenPhrases = [
+      ...splitListField(agent.whenToUse),
+      ...splitListField(agent.triggers),
+      ...splitListField(agent.keywords)
+    ].map((s) => s.toLowerCase());
+
+    const explicitNotPhrases = [
+      ...splitListField(agent.notFor),
+      ...splitListField(agent.negativeTriggers),
+      ...extractedNegatives
+    ].map((s) => s.toLowerCase());
+
+    const nameTokens = new Set(tokenizeText(name, { dropBoilerplate: true }));
+    const taglineTokens = new Set(tokenizeText(tagline, { dropBoilerplate: true }));
+    const whenTokens = new Set(tokenizeText(explicitWhenPhrases.join(' '), { dropBoilerplate: true }));
+    const promptTokens = new Set(tokenizeText(promptHead, { dropBoilerplate: true }));
+    const allTokens = new Set([...nameTokens, ...taglineTokens, ...whenTokens, ...promptTokens]);
+
+    for (const tok of allTokens) {
+      docFreq.set(tok, (docFreq.get(tok) || 0) + 1);
+    }
+
+    // Build clean full-name phrase & simplified phrase (drop parentheticals like "(/grill)")
+    const nameLower = name.toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    const idPhrase = id.toLowerCase().replace(/[-_]+/g, ' ').trim();
+
+    return {
+      agent,
+      id,
+      name,
+      nameLower,
+      idPhrase,
+      hasCustomBoundary: explicitWhenPhrases.length > 0 || explicitNotPhrases.length > 0,
+      isBuiltin: Object.prototype.hasOwnProperty.call(BUILTIN_ROUTING_PROFILES, id),
+      nameTokens,
+      taglineTokens,
+      whenTokens,
+      promptTokens,
+      allTokens,
+      explicitWhenPhrases,
+      explicitNotPhrases
+    };
+  });
+
+  const idf = new Map();
+  for (const [tok, df] of docFreq.entries()) {
+    // Smoothed IDF: rare domain words get higher weight than words shared across many agents
+    idf.set(tok, Math.log(1 + (N - df + 0.5) / (df + 0.5)) + 0.4);
+  }
+
+  const index = { entries, idf, count: agents.length };
+  if (_indexCache.size >= MAX_INDEX_CACHE) {
+    const oldestKey = _indexCache.keys().next().value;
+    _indexCache.delete(oldestKey);
+  }
+  _indexCache.set(sig, index);
+  return index;
+}
+
+function escapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsPhrase(haystack, phrase) {
+  if (!haystack || !phrase) return false;
+  const clean = String(phrase).trim().toLowerCase();
+  if (!clean) return false;
+  if (clean.length <= 2) {
+    return new RegExp(`\\b${escapeRegExp(clean)}\\b`, 'i').test(haystack);
+  }
+  // Word-boundary-friendly match for short phrases; substring fallback for paths/slashes
+  if (/^[a-z0-9\s'-]+$/i.test(clean)) {
+    return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(clean)}(?:$|[^a-z0-9])`, 'i').test(haystack);
+  }
+  return haystack.includes(clean);
+}
+
+function expandPromptTokens(baseTokens) {
+  const expanded = new Map(); // token -> weight (1.0 direct, 0.55 synonym)
+  for (const tok of baseTokens) {
+    expanded.set(tok, 1.0);
+    const syns = DOMAIN_SYNONYMS[tok];
+    if (syns) {
+      for (const s of syns) {
+        const sn = normalizeToken(s);
+        if (sn && !expanded.has(sn)) {
+          expanded.set(sn, 0.55);
+        }
+      }
+    }
+  }
+  return expanded;
+}
+
+function fallbackAgentObject() {
+  return {
+    id: 'everyday-coder',
+    name: 'Everyday Coder',
+    systemPrompt: 'Write clean code, verify changes, and explain clearly.'
+  };
+}
+
+function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
+  const list = Array.isArray(customAgents) ? customAgents.filter((a) => a && a.id) : [];
+  const findById = (id) => list.find((a) => a.id === id) || null;
+  const rawPrompt = String(userPrompt || '').trim();
+  const text = rawPrompt.toLowerCase();
+
+  if (list.length === 0) {
+    return {
+      agent: fallbackAgentObject(),
+      reason: 'General coding & implementation',
+      confidence: 'fallback',
+      score: 0,
+      consideredCount: 0,
+      runnerUp: null,
+      candidates: []
+    };
+  }
+
+  const index = buildAgentRoutingIndex(list);
+  // Strip fenced code blocks/stack dumps for non-bug domain matching so logs
+  // mentioning "readme" or "browser" don't hijack routing away from bug-detective.
+  const proseWithoutFences = rawPrompt.replace(/```[\s\S]*?```/g, ' ').trim();
+  const hasCodeFence = proseWithoutFences.length < rawPrompt.length;
+  const nonBugText = (hasCodeFence && proseWithoutFences.length >= 6 ? proseWithoutFences : rawPrompt).toLowerCase();
+  const rawTokens = tokenizeText(rawPrompt, { dropBoilerplate: false });
+  const rawTokenSet = new Set(rawTokens);
+  const nonBugTokens = hasCodeFence && proseWithoutFences.length >= 6
+    ? tokenizeText(proseWithoutFences, { dropBoilerplate: false })
+    : rawTokens;
+  const nonBugTokenSet = new Set(nonBugTokens);
+  const expandedTokens = expandPromptTokens(rawTokens);
+  const nonBugExpandedTokens = hasCodeFence && proseWithoutFences.length >= 6
+    ? expandPromptTokens(nonBugTokens)
+    : expandedTokens;
+  const intent = String(opts.intent || '').toLowerCase();
+  const mentionedFiles = Array.isArray(opts.mentionedFiles) ? opts.mentionedFiles : [];
+  const previousAgentId = opts.previousAgentId ? String(opts.previousAgentId) : '';
+  const connectedMcps = new Set(
+    (Array.isArray(opts.connectedMcps) ? opts.connectedMcps : []).map((n) => String(n || '').toLowerCase())
+  );
+  const isFollowUpPrompt =
+    rawPrompt.length > 0 &&
+    (rawPrompt.length < 90 ||
+      /^\s*(?:now|next|also|and\s+now|try\s+again|looks\s+good|keep\s+going|same\s+for|do\s+the\s+(?:same|next))\b/i.test(
+        rawPrompt
+      ));
+
+  const isGrillCommand = Boolean(opts.grillOnly) || /(?:^|\s)\/grill\b/i.test(rawPrompt);
+  const isSelfEnhance = Boolean(opts.isSelfEnhance) || /(?:^|\s)\/enhance\b/i.test(rawPrompt);
+  const hasScreenshot = Boolean(opts.hasScreenshot);
+
+  const scored = index.entries.map((entry) => {
+    let score = 0;
+    const signals = [];
+    const profile = BUILTIN_ROUTING_PROFILES[entry.id] || null;
+    let explicitMatch = false;
+    const matchText = entry.id === 'bug-detective' ? text : nonBugText;
+    const matchTokenSet = entry.id === 'bug-detective' ? rawTokenSet : nonBugTokenSet;
+    const matchExpanded = entry.id === 'bug-detective' ? expandedTokens : nonBugExpandedTokens;
+
+    // ── Signal 1: Explicit mention / command override ──
+    const atIdRx = new RegExp(`(?:^|\\s)[@/]${escapeRegExp(entry.id)}\\b`, 'i');
+    if (atIdRx.test(rawPrompt)) {
+      score += 100;
+      explicitMatch = true;
+      signals.push(`explicit @${entry.id}`);
+    } else if (
+      entry.nameLower.length >= 6 &&
+      containsPhrase(text, entry.nameLower) &&
+      (text.includes('use ') || text.includes('ask ') || text.includes('with ') || text.includes('via ') || text.includes('specialist'))
+    ) {
+      score += 90;
+      explicitMatch = true;
+      signals.push(`explicit mention "${entry.name}"`);
+    } else if (entry.nameLower.length >= 10 && containsPhrase(text, entry.nameLower)) {
+      score += 50;
+      explicitMatch = true;
+      signals.push(`agent name "${entry.name}"`);
+    }
+
+    if (isSelfEnhance && entry.id === 'self-enhancer') {
+      score += 95;
+      explicitMatch = true;
+      signals.push('/enhance command');
+    }
+    if (isGrillCommand && entry.id === 'requirements-coach') {
+      score += 95;
+      explicitMatch = true;
+      signals.push('/grill command');
+    }
+
+    // ── Signal 2: Dynamic universal metadata & text match (applies to ALL agents) ──
+    let metaMatchedCount = 0;
+    let metaScore = 0;
+    for (const [tok, mult] of matchExpanded.entries()) {
+      const idfVal = index.idf.get(tok) || 0.7;
+      let tokHit = 0;
+      if (entry.whenTokens.has(tok)) {
+        // Explicit `whenToUse` / `triggers` / `keywords` authored by user or AG
+        tokHit = Math.max(tokHit, 6.0 * idfVal * mult);
+      }
+      if (entry.nameTokens.has(tok)) {
+        tokHit = Math.max(tokHit, 3.2 * idfVal * mult);
+      }
+      if (entry.taglineTokens.has(tok)) {
+        tokHit = Math.max(tokHit, 2.8 * idfVal * mult);
+      }
+      if (entry.promptTokens.has(tok)) {
+        tokHit = Math.max(tokHit, 1.4 * idfVal * mult);
+      }
+      if (tokHit > 0) {
+        metaScore += tokHit;
+        if (mult >= 1.0) metaMatchedCount += 1;
+      }
+    }
+
+    // Exact phrase matches from user/AG-authored `whenToUse` / `triggers`
+    let whenPhraseHits = 0;
+    for (const phrase of entry.explicitWhenPhrases) {
+      if (phrase.length >= 3 && containsPhrase(matchText, phrase)) {
+        whenPhraseHits += 1;
+        metaScore += phrase.includes(' ') ? 9 : 4.5;
+      }
+    }
+
+    // Coherence bonus when multiple distinct prompt terms align with the agent
+    if (metaMatchedCount >= 2) {
+      metaScore += Math.min(8, (metaMatchedCount - 1) * 2.5);
+    }
+
+    // Keep dynamic metadata strong for custom/AG-added agents, balanced for built-ins
+    const metaCap = entry.isBuiltin ? 16 : 40;
+    const cappedMeta = Math.min(metaCap, metaScore);
+    if (cappedMeta > 0.5) {
+      score += cappedMeta;
+      if (whenPhraseHits > 0) {
+        signals.push(`custom trigger (${whenPhraseHits})`);
+      } else if (metaMatchedCount > 0) {
+        signals.push(`description match (${metaMatchedCount})`);
+      }
+    }
+
+    // User/AG-authored negative triggers (`notFor` / `negativeTriggers`)
+    let negHits = 0;
+    for (const negPhrase of entry.explicitNotPhrases) {
+      if (negPhrase.length >= 3 && containsPhrase(matchText, negPhrase)) {
+        negHits += 1;
+        score -= negPhrase.includes(' ') ? 14 : 7;
+      }
+    }
+    if (negHits > 0) {
+      signals.push(`negative boundary (${negHits})`);
+    }
+
+    // ── Signal 3: Built-in routing profiles (strong phrases, keywords, boundaries) ──
+    let domainKwHits = 0;
+    if (profile) {
+      let phraseHits = 0;
+      for (const phrase of profile.strongPhrases) {
+        if (containsPhrase(matchText, phrase)) {
+          phraseHits += 1;
+          score += 10;
+        }
+      }
+      if (phraseHits > 0) signals.push(`strong phrase (${phraseHits})`);
+
+      let kwHits = 0;
+      for (const kw of profile.keywords) {
+        const kwNorm = normalizeToken(kw);
+        if (
+          matchTokenSet.has(kw) ||
+          (kwNorm && matchTokenSet.has(kwNorm)) ||
+          (kw.includes('-') && containsPhrase(matchText, kw))
+        ) {
+          kwHits += 1;
+          score += entry.id === 'everyday-coder' ? 1.5 : 4.2;
+        }
+      }
+      domainKwHits = kwHits;
+      if (kwHits >= 2 && entry.id !== 'everyday-coder') {
+        // Multi-keyword coherence bonus
+        score += Math.min(6, (kwHits - 1) * 2.0);
+      }
+      if (kwHits > 0) signals.push(`domain terms (${kwHits})`);
+
+      for (const np of profile.negativePhrases) {
+        if (containsPhrase(matchText, np)) {
+          score -= 10;
+          negHits += 1;
+        }
+      }
+      for (const nk of profile.negativeKeywords) {
+        const nkNorm = normalizeToken(nk);
+        if (matchTokenSet.has(nk) || (nkNorm && matchTokenSet.has(nkNorm))) {
+          score -= 4.5;
+          negHits += 1;
+        }
+      }
+
+      if (hasScreenshot && profile.requiresScreenshotBoost) {
+        score += profile.requiresScreenshotBoost;
+        signals.push('screenshot attached');
+      }
+
+      // ── Signal 4: Intent alignment ──
+      if (intent && profile.intentBoosts && profile.intentBoosts[intent]) {
+        score += profile.intentBoosts[intent];
+        signals.push(`intent:${intent}`);
+      }
+    }
+
+    // ── Signal 5: Live MCP connection awareness ──
+    if (connectedMcps.size > 0 && domainKwHits > 0) {
+      if (
+        entry.id === 'deploy-cloud-helper' &&
+        (connectedMcps.has('github') || connectedMcps.has('vercel') || connectedMcps.has('supabase'))
+      ) {
+        score += 2.0;
+        signals.push('live MCP connected');
+      } else if (entry.id === 'browser-ui-agent' && connectedMcps.has('playwright')) {
+        score += 2.0;
+        signals.push('live MCP connected');
+      }
+    }
+
+    // ── Signal 6: Multi-turn follow-up continuity ──
+    if (
+      isFollowUpPrompt &&
+      previousAgentId &&
+      previousAgentId !== 'everyday-coder' &&
+      entry.id === previousAgentId &&
+      negHits === 0
+    ) {
+      score += 4.5;
+      signals.push('follow-up continuity');
+    }
+
+    // File extension alignment
+    if (mentionedFiles.length > 0) {
+      let fileBonus = 0;
+      for (const fp of mentionedFiles) {
+        const normPath = String(fp || '').replace(/\\/g, '/');
+        for (const rule of FILE_EXT_BOOSTS) {
+          if (rule.agentId === entry.id && rule.rx.test(normPath)) {
+            fileBonus = Math.max(fileBonus, rule.score);
+          }
+        }
+      }
+      if (fileBonus > 0) {
+        score += fileBonus;
+        signals.push('file type match');
+      }
+    }
+
+    // Subtle bonus for custom/newly added specialists when tied closely on a real match
+    if (!entry.isBuiltin && score >= MIN_SPECIALIST_SCORE) {
+      score += 1.0;
+    }
+
+    const roundedScore = Math.round(score * 10) / 10;
+    return {
+      entry,
+      score: roundedScore,
+      explicitMatch,
+      signals
+    };
+  });
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    // Prefer non-everyday specialists on an exact non-zero tie
+    if (a.entry.id === 'everyday-coder' && b.entry.id !== 'everyday-coder') return 1;
+    if (b.entry.id === 'everyday-coder' && a.entry.id !== 'everyday-coder') return -1;
+    // Prefer custom agents over built-ins if tied at high score
+    if (a.entry.isBuiltin !== b.entry.isBuiltin) return a.entry.isBuiltin ? 1 : -1;
+    return 0;
+  });
+
+  const best = scored[0];
+  const fallbackEntry = scored.find((s) => s.entry.id === 'everyday-coder') || best;
+  const topCandidates = scored.slice(0, 3).map((s) => ({
+    id: s.entry.id,
+    name: s.entry.name,
+    score: s.score,
+    signals: s.signals
+  }));
+
+  // Clean confidence threshold: if no specialist earned enough signal, use Everyday Coder
+  const useFallback =
+    !best ||
+    (!best.explicitMatch &&
+      (best.score < MIN_SPECIALIST_SCORE || best.entry.id === 'everyday-coder'));
+
+  if (useFallback) {
+    const picked = findById('everyday-coder') || fallbackEntry?.entry?.agent || list[0] || fallbackAgentObject();
+    const runnerUpCandidate = scored.find((s) => s.entry.id !== picked.id && s.score > 0);
+    return {
+      agent: picked,
+      reason: 'General coding & implementation (default fallback)',
+      confidence: 'fallback',
+      score: best ? best.score : 0,
+      consideredCount: list.length,
+      runnerUp: runnerUpCandidate
+        ? { id: runnerUpCandidate.entry.id, name: runnerUpCandidate.entry.name, score: runnerUpCandidate.score }
+        : null,
+      candidates: topCandidates
+    };
+  }
+
+  const runnerUpItem = scored.find((s) => s.entry.id !== best.entry.id);
+  const margin = runnerUpItem ? best.score - Math.max(0, runnerUpItem.score) : best.score;
+  const confidence =
+    best.explicitMatch || (best.score >= HIGH_CONFIDENCE_SCORE && margin >= 3)
+      ? 'high'
+      : 'medium';
+
+  const profile = BUILTIN_ROUTING_PROFILES[best.entry.id];
+  const whyTag = best.signals.length > 0 ? best.signals.slice(0, 2).join(', ') : 'best domain match';
+  const reason = best.explicitMatch
+    ? `Selected directly (${whyTag})`
+    : profile
+      ? `${profile.label} (${whyTag})`
+      : `Matched ${best.entry.name} (${whyTag})`;
+
+  return {
+    agent: best.entry.agent,
+    reason,
+    confidence,
+    score: best.score,
+    consideredCount: list.length,
+    runnerUp: runnerUpItem
+      ? { id: runnerUpItem.entry.id, name: runnerUpItem.entry.name, score: runnerUpItem.score }
+      : null,
+    candidates: topCandidates
+  };
+}
+
+function explainRoutingDecision(result) {
+  if (!result || !result.agent) return 'Using Everyday Coder (default fallback)';
+  const total = Number(result.consideredCount || 0);
+  const countText = total > 0 ? ` across ${total} specialists` : '';
+  if (result.confidence === 'fallback') {
+    return `Using ${result.agent.name} (general fallback${countText})`;
+  }
+  return `Picked ${result.agent.name} (${result.confidence || 'medium'} confidence${countText})`;
+}
+
+module.exports = {
+  selectAutoAgent,
+  buildAgentRoutingIndex,
+  explainRoutingDecision,
+  extractInlineNegativeClauses,
+  BUILTIN_ROUTING_PROFILES,
+  normalizeToken,
+  MIN_SPECIALIST_SCORE
+};

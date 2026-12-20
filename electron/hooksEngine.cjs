@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { evaluatePermission } = require('./permissionPolicy.cjs');
@@ -13,6 +14,57 @@ function getSafeEnv() {
   );
 }
 
+function parseHooksConfig(parsed, result, baseDir) {
+  if (!parsed || typeof parsed !== 'object') return;
+  const pushHandler = (arr, h, matcher = '*', name = '') => {
+    if (!h || typeof h.command !== 'string' || !h.command.trim()) return;
+    const timeoutMs = Number.isFinite(Number(h.timeoutMs))
+      ? Number(h.timeoutMs)
+      : Number.isFinite(Number(h.timeout))
+        ? Number(h.timeout) * 1000
+        : undefined;
+    arr.push({
+      name: name || h.name || h.command,
+      matcher: h.matcher || matcher || '*',
+      command: h.command.trim(),
+      cwd: baseDir,
+      ...(timeoutMs ? { timeoutMs } : {})
+    });
+  };
+
+  // Legacy flat format: { preToolUse: [...], postToolUse: [...] }
+  if (Array.isArray(parsed.preToolUse)) {
+    for (const h of parsed.preToolUse) pushHandler(result.preToolUse, h, h?.matcher, h?.name);
+  }
+  if (Array.isArray(parsed.postToolUse)) {
+    for (const h of parsed.postToolUse) pushHandler(result.postToolUse, h, h?.matcher, h?.name);
+  }
+
+  // Official Antigravity named format: { "hook-name": { enabled, PreToolUse: [{ matcher, hooks: [...] }], PostToolUse: [...] } }
+  for (const [hookName, spec] of Object.entries(parsed)) {
+    if (hookName === 'preToolUse' || hookName === 'postToolUse') continue;
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) continue;
+    if (spec.enabled === false) continue;
+    for (const group of Array.isArray(spec.PreToolUse) ? spec.PreToolUse : []) {
+      if (Array.isArray(group?.hooks)) {
+        for (const h of group.hooks) pushHandler(result.preToolUse, h, group.matcher, hookName);
+      } else {
+        pushHandler(result.preToolUse, group, group?.matcher, hookName);
+      }
+    }
+    for (const group of Array.isArray(spec.PostToolUse) ? spec.PostToolUse : []) {
+      if (Array.isArray(group?.hooks)) {
+        for (const h of group.hooks) pushHandler(result.postToolUse, h, group.matcher, hookName);
+      } else {
+        pushHandler(result.postToolUse, group, group?.matcher, hookName);
+      }
+    }
+    for (const h of Array.isArray(spec.Stop) ? spec.Stop : []) {
+      pushHandler(result.stopHooks, h, '*', hookName);
+    }
+  }
+}
+
 function discoverHooks(projectDir) {
   const result = {
     builtIn: [
@@ -20,30 +72,46 @@ function discoverHooks(projectDir) {
       { id: 'builtin-output-failure-check', phase: 'postToolUse', description: 'Detects silent error signatures in completed tool outputs' }
     ],
     preToolUse: [],
-    postToolUse: []
+    postToolUse: [],
+    stopHooks: []
   };
-  if (!projectDir) return result;
-  const hooksFile = path.join(projectDir, '.agents', 'hooks.json');
-  try {
-    if (!fs.existsSync(hooksFile)) return result;
-    const parsed = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
-    if (Array.isArray(parsed?.preToolUse)) {
-      result.preToolUse = parsed.preToolUse.filter((h) => h && typeof h.command === 'string' && h.command.trim());
+  const candidates = [
+    path.join(os.homedir(), '.gemini', 'config', 'hooks.json'),
+    ...(projectDir
+      ? [
+          path.join(projectDir, '.agent', 'hooks.json'),
+          path.join(projectDir, '.agents', 'hooks.json')
+        ]
+      : [])
+  ];
+  for (const hooksFile of candidates) {
+    try {
+      if (!hooksFile || !fs.existsSync(hooksFile)) continue;
+      const parsed = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
+      parseHooksConfig(parsed, result, path.dirname(hooksFile));
+    } catch {
+      // malformed hooks.json fails safely during discovery, never crashes host
     }
-    if (Array.isArray(parsed?.postToolUse)) {
-      result.postToolUse = parsed.postToolUse.filter((h) => h && typeof h.command === 'string' && h.command.trim());
-    }
-  } catch {
-    // malformed hooks.json fails closed silently for discovery, never crashes host
   }
   return result;
 }
 
 function hookMatches(hook, action, target) {
-  const matcher = String(hook?.matcher || '*').trim().toLowerCase();
+  const matcher = String(hook?.matcher || '*').trim();
   if (!matcher || matcher === '*') return true;
-  const hay = `${action || ''} ${target || ''}`.toLowerCase();
-  return matcher.split('|').some((part) => part.trim() && hay.includes(part.trim()));
+  const actionStr = String(action || '');
+  const hay = `${actionStr} ${target || ''}`;
+  // Safe regex match first (official Antigravity matcher format), substring fallback
+  if (/[.*+?^${}()|[\]\\]/.test(matcher)) {
+    try {
+      const rx = new RegExp(`^(?:${matcher})$`, 'i');
+      if (rx.test(actionStr) || new RegExp(matcher, 'i').test(hay)) return true;
+    } catch {
+      // fall through to substring match
+    }
+  }
+  const hayLower = hay.toLowerCase();
+  return matcher.toLowerCase().split('|').some((part) => part.trim() && hayLower.includes(part.trim()));
 }
 
 function runHookProcess(command, cwd, payload, timeoutMs = 8000) {
@@ -125,8 +193,9 @@ async function runPreActionHooks({ action, target = '', command = '', permission
     let parsedDecision = null;
     try {
       const json = JSON.parse(res.stdout);
-      if (['allow', 'ask', 'deny'].includes(json?.decision)) {
-        parsedDecision = { decision: json.decision, reason: json.reason || '' };
+      if (['allow', 'ask', 'force_ask', 'deny'].includes(json?.decision)) {
+        const normalized = json.decision === 'force_ask' ? 'ask' : json.decision;
+        parsedDecision = { decision: normalized, reason: json.reason || '', rawDecision: json.decision };
       }
     } catch {}
     if (!res.ok || parsedDecision?.decision === 'deny') {
@@ -134,7 +203,7 @@ async function runPreActionHooks({ action, target = '', command = '', permission
       hookLogs.push({ hook: hook.name || hook.command, phase: 'preToolUse', decision: 'deny', reason });
       return { ok: false, decision: 'deny', category: policy.category, reason, hookLogs };
     }
-    if (parsedDecision?.decision === 'ask' && finalDecision === 'allow') {
+    if (parsedDecision?.decision === 'ask' && (finalDecision === 'allow' || parsedDecision.rawDecision === 'force_ask')) {
       finalDecision = 'ask';
       finalReason = parsedDecision.reason || `Approval requested by hook: ${hook.name || hook.command}`;
     }

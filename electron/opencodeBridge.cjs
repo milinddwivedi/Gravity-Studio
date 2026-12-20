@@ -448,17 +448,44 @@ class OpencodeBridge {
 
   async listModels() {
     const cliPath = resolveOpencodeCli();
-    const cliArgs = this.baseUrl ? ['--server', this.baseUrl, 'models'] : ['--standalone', 'models'];
     const cliEnv = {
       ...process.env,
       ...(this.password ? { OPENCODE_PASSWORD: this.password } : {})
     };
-    const cliOutput = await new Promise((resolve) => {
-      execFile(cliPath, cliArgs, { windowsHide: true, timeout: 10000, env: cliEnv }, (err, stdout) => {
-        if (err || !stdout) resolve('');
-        else resolve(stdout);
+    let cliOutput = '';
+    // Tier 1: Fast HTTP /api/model when engine is already started
+    if (this.started && this.baseUrl) {
+      try {
+        const res = await this.request('GET', '/api/model', null, 5000);
+        const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        if (list.length > 0) {
+          cliOutput = list
+            .filter((item) => item && item.providerID && (item.id || item.modelID))
+            .map((item) => `${item.providerID}/${item.id || item.modelID}`)
+            .join('\n');
+        }
+      } catch {
+        // fall through to CLI
+      }
+    }
+    // Tier 2: CLI against running server
+    if (!cliOutput.trim() && this.started && this.baseUrl) {
+      cliOutput = await new Promise((resolve) => {
+        execFile(cliPath, ['--server', this.baseUrl, 'models'], { windowsHide: true, timeout: 10000, env: cliEnv }, (err, stdout) => {
+          if (err || !stdout) resolve('');
+          else resolve(stdout);
+        });
       });
-    });
+    }
+    // Tier 3: Standalone CLI so models always load even during the brief cold-boot window
+    if (!cliOutput.trim()) {
+      cliOutput = await new Promise((resolve) => {
+        execFile(cliPath, ['--standalone', 'models'], { windowsHide: true, timeout: 10000, env: cliEnv }, (err, stdout) => {
+          if (err || !stdout) resolve('');
+          else resolve(stdout);
+        });
+      });
+    }
 
     const friendlyCatalog = {
       'google/gemini-4-neon': {
@@ -1091,6 +1118,7 @@ class OpencodeBridge {
   }
 
   async listMcpServers(directory) {
+    if (!this.started || !this.baseUrl) return [];
     const q = directory
       ? `?location[directory]=${encodeURIComponent(directory)}`
       : '';

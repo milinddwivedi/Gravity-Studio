@@ -161,6 +161,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
       if (e.key === 'Escape') {
         setVersionMenuOpen(false);
         setContextMenu(null);
+        setSelectedSessionIds([]);
       }
     };
     window.addEventListener('mousedown', onDown);
@@ -301,16 +302,16 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           display: 'flex',
           alignItems: 'center',
           gap: 4,
-          height: 30,
-          borderRadius: 8,
+          height: 28,
+          borderRadius: 7,
           border: isMultiSel ? '1px solid var(--md-sys-color-primary)' : '1px solid transparent',
           background: isMultiSel
             ? 'var(--md-sys-color-primary-container)'
             : isChatSel
               ? 'var(--md-sys-color-surface-container-highest)'
               : 'transparent',
-          paddingLeft: 26,
-          paddingRight: 6,
+          paddingLeft: 24,
+          paddingRight: 5,
           opacity: isArchivedRow ? 0.72 : 1,
           transition: 'background-color 110ms ease'
         }}
@@ -348,7 +349,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           ) : null}
           <span
             style={{
-              fontSize: 12.5,
+              fontSize: 12,
               fontWeight: isChatSel ? 600 : 400,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -447,17 +448,19 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
       className="left-drawer"
       style={{ width: width ? `${width}px` : undefined }}
     >
-      {/* Antigravity Top-Left Header with Hover & Click Version/Update Menu */}
+      {/* Top-Left Header with Clickable Version/Update Menu */}
       <div
         ref={popoverRef}
         style={{
           position: 'relative',
-          padding: '10px 10px 8px',
+          height: 42,
+          padding: '0 8px',
           borderBottom: '1px solid var(--md-sys-color-outline-variant)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 6
+          gap: 6,
+          flexShrink: 0
         }}
       >
         <button
@@ -475,9 +478,9 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             minWidth: 0,
             display: 'flex',
             alignItems: 'center',
-            gap: 8,
-            padding: '5px 8px',
-            borderRadius: 10,
+            gap: 6,
+            padding: '4px 6px',
+            borderRadius: 8,
             border: versionMenuOpen
               ? '1px solid var(--md-sys-color-primary)'
               : '1px solid transparent',
@@ -490,48 +493,44 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             transition: 'background-color 140ms ease, border-color 140ms ease'
           }}
         >
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div
+          <div
+            style={{
+              fontFamily: 'var(--md-font-display)',
+              fontWeight: 600,
+              fontSize: 13,
+              letterSpacing: '-0.01em',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+              minWidth: 0
+            }}
+          >
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Gravity Studio
+            </span>
+            <span
               style={{
-                fontFamily: 'var(--md-font-display)',
+                fontSize: 9.5,
                 fontWeight: 600,
-                fontSize: 13.5,
-                letterSpacing: '-0.01em',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5
+                padding: '1px 5px',
+                borderRadius: 9999,
+                background: 'var(--md-sys-color-surface-container-high)',
+                color: 'var(--md-sys-color-on-surface-variant)'
               }}
             >
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                Gravity Studio
-              </span>
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 600,
-                  padding: '1px 6px',
-                  borderRadius: 9999,
-                  background: 'var(--md-sys-color-surface-container-high)',
-                  color: 'var(--md-sys-color-on-surface-variant)'
-                }}
-              >
-                v{appVersion}
-              </span>
-              <ChevronDown size={12} style={{ opacity: 0.65, flexShrink: 0 }} />
-            </div>
-            <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-              {versionHovered ? 'Click for updates & info' : 'Antigravity Edition'}
-            </div>
+              v{appVersion}
+            </span>
+            <ChevronDown size={11} style={{ opacity: 0.6, flexShrink: 0 }} />
           </div>
         </button>
 
         <button
           className="m3-btn m3-btn-filled"
-          style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+          style={{ height: 28, padding: '0 9px', fontSize: 11.5, gap: 5 }}
           onClick={() => onNewChat()}
           title="Start a fresh chat (Ctrl+N)"
         >
-          <MessageSquarePlus size={14} />
+          <MessageSquarePlus size={13} />
           New
         </button>
 
@@ -641,13 +640,13 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
       </div>
 
       {/* Unified Filter Bar */}
-      <div style={{ padding: '8px 10px 4px' }}>
+      <div style={{ padding: '6px 8px 3px' }}>
         <div style={{ position: 'relative' }}>
           <Search
-            size={13}
+            size={12}
             style={{
               position: 'absolute',
-              left: 10,
+              left: 9,
               top: '50%',
               transform: 'translateY(-50%)',
               color: 'var(--md-sys-color-on-surface-variant)'
@@ -656,11 +655,11 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           <input
             className="m3-input"
             style={{
-              paddingLeft: 30,
-              paddingRight: search ? 26 : 10,
-              height: 30,
+              paddingLeft: 28,
+              paddingRight: search ? 24 : 9,
+              height: 28,
               fontSize: 12,
-              borderRadius: 10,
+              borderRadius: 8,
               background: 'var(--md-sys-color-surface-container-lowest)'
             }}
             placeholder="Filter projects & chats..."
@@ -848,9 +847,9 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                         display: 'flex',
                         alignItems: 'center',
                         gap: 4,
-                        height: 32,
-                        padding: '0 6px 0 8px',
-                        borderRadius: 9,
+                        height: 30,
+                        padding: '0 5px 0 7px',
+                        borderRadius: 8,
                         background: isSel ? 'var(--md-sys-color-secondary-container)' : 'transparent',
                         color: isSel
                           ? 'var(--md-sys-color-on-secondary-container)'
@@ -951,13 +950,13 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                     </div>
 
                     {/* Subtle Git Branch indicator only when expanded & dirty */}
-                    {showChatsHere && gitInfo?.isGit && (
+                    {showChatsHere && gitInfo?.isGit && gitInfo.dirtyCount > 0 && (
                       <div
                         style={{
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
-                          padding: '2px 8px 2px 26px',
+                          padding: '1px 8px 2px 24px',
                           fontSize: 10.5,
                           color: 'var(--md-sys-color-on-surface-variant)',
                           opacity: 0.78
@@ -966,7 +965,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                           <GitBranch size={10} color="var(--md-sys-color-primary)" />
                           <span>{gitInfo.branch}</span>
-                          {gitInfo.dirtyCount > 0 && <span>· {gitInfo.dirtyCount} edited</span>}
+                          <span>· {gitInfo.dirtyCount} edited</span>
                         </span>
                       </div>
                     )}
@@ -1156,10 +1155,10 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
         </div>
       )}
 
-      {/* Compact Antigravity Footer */}
+      {/* Compact Footer */}
       <div
         style={{
-          padding: '8px 10px',
+          padding: '6px 8px',
           borderTop: '1px solid var(--md-sys-color-outline-variant)',
           display: 'flex',
           alignItems: 'center',
@@ -1171,17 +1170,18 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           className="m3-chip"
           style={{
             flex: 1,
-            height: 30,
-            borderRadius: 10,
+            height: 28,
+            borderRadius: 8,
             justifyContent: 'center',
             background: 'var(--md-sys-color-primary-container)',
             color: 'var(--md-sys-color-on-primary-container)',
             borderColor: 'transparent',
-            fontWeight: 600
+            fontWeight: 600,
+            fontSize: 11.5
           }}
           title="Upgrade Gravity Studio itself"
         >
-          <Sparkles size={13} />
+          <Sparkles size={12} />
           Enhance App
         </button>
       </div>

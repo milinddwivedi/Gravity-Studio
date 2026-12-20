@@ -80,6 +80,8 @@ export interface CustomAgent {
   icon: string;
   recommendedModel: string;
   systemPrompt: string;
+  whenToUse?: string;
+  notFor?: string;
 }
 
 export interface QuickPrompt {
@@ -404,6 +406,7 @@ export interface OrchestrationStatus {
     modelCallCount?: number;
     toolCallCount?: number;
     retryCount?: number;
+    replanCount?: number;
     filesInspected?: string[];
     filesModified?: string[];
   };
@@ -411,7 +414,13 @@ export interface OrchestrationStatus {
   focusText: string;
   steps: OrchestrationStep[];
   activeSkills: Array<{ slug: string; name: string; autoMatched?: boolean }>;
-  autoRoutedAgent?: { id: string; name: string; reason: string };
+  autoRoutedAgent?: {
+    id: string;
+    name: string;
+    reason: string;
+    confidence?: 'high' | 'medium' | 'fallback';
+    consideredCount?: number;
+  };
   autoModelReason?: string;
   modelsUsed?: string[];
   agentsUsed?: string[];
@@ -424,6 +433,7 @@ export interface OrchestrationStatus {
     summary: string;
     checks: OrchestrationCheckSummary[];
     changedFiles: string[];
+    hookWarnings?: string[];
     timestamp: number;
   };
   startedAt?: number;

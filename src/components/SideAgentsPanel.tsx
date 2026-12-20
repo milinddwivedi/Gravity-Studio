@@ -53,9 +53,19 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
   const [followups, setFollowups] = useState<Record<string, string>>({});
   const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
   const [showWorktrees, setShowWorktrees] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [worktreeDiff, setWorktreeDiff] = useState<{ name: string; text: string } | null>(null);
   const [applyingWtPath, setApplyingWtPath] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [copiedSaId, setCopiedSaId] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const hasRunningSa = sideAgents.some((sa) => sa.status === 'running');
+  useEffect(() => {
+    if (!hasRunningSa) return;
+    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [hasRunningSa]);
 
   useEffect(() => {
     if (agents.length > 0 && !agents.some((a) => a.id === selectedAgentId)) {
@@ -94,36 +104,33 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
   const gravityWorktrees = worktrees.filter((w) => w.isGravity);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 14, gap: 10 }}>
-      {/* Spawn Parallel Side Agent Box */}
-      <div className="m3-card" style={{ padding: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13.5, marginBottom: 6 }}>
-          <Sparkles size={15} color="var(--md-sys-color-primary)" />
-          Launch a Parallel Side Agent
-        </div>
-        <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 8 }}>
-          Runs independently without blocking main chat — optionally inside an isolated Git worktree.
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 10, gap: 8 }}>
+      {/* Spawn Background Helper Box */}
+      <div className="m3-card" style={{ padding: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13, marginBottom: 8 }}>
+          <Sparkles size={14} color="var(--md-sys-color-primary)" />
+          Background Helpers
         </div>
 
         <select
           className="m3-input"
-          style={{ height: 34, padding: '4px 10px', fontSize: 12.5, marginBottom: 8 }}
+          style={{ height: 30, padding: '2px 9px', fontSize: 12, marginBottom: 6 }}
           value={selectedAgentId}
           onChange={(e) => setSelectedAgentId(e.target.value)}
         >
           {agents.map((ag) => (
             <option key={ag.id} value={ag.id}>
-              {ag.name} ({ag.recommendedModel.split('/').pop()})
+              {ag.name}{ag.recommendedModel && ag.recommendedModel !== 'auto' ? ` (${ag.recommendedModel.split('/').pop()})` : ''}
             </option>
           ))}
         </select>
 
-        <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+        <div style={{ display: 'flex', gap: 5, marginBottom: 6 }}>
           <input
             className="m3-input"
-            style={{ height: 34, fontSize: 12.5, padding: '4px 12px' }}
+            style={{ height: 30, fontSize: 12, padding: '2px 10px' }}
             disabled={!projectDir}
-            placeholder={projectDir ? 'Ask side agent to research, edit in worktree, or audit...' : 'Open a project folder first...'}
+            placeholder={projectDir ? 'Give a helper a task to run in the background...' : 'Open a project folder first...'}
             value={taskText}
             onChange={(e) => setTaskText(e.target.value)}
             onKeyDown={(e) => {
@@ -132,33 +139,67 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
           />
           <button
             className="m3-btn m3-btn-filled"
-            style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
+            style={{ height: 30, padding: '0 11px', fontSize: 12 }}
             disabled={!projectDir || !taskText.trim()}
             onClick={handleLaunch}
           >
-            <Plus size={14} /> Run
+            <Plus size={13} /> Run
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={useWorktree}
-              onChange={(e) => setUseWorktree(e.target.checked)}
-            />
-            <GitBranch size={12} color="var(--md-sys-color-primary)" />
-            <span>Isolate in Git Worktree</span>
-          </label>
-
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
           <button
-            className="m3-chip"
-            style={{ height: 24, fontSize: 11, borderRadius: 9999 }}
-            onClick={() => setShowWorktrees((v) => !v)}
+            onClick={() => setShowAdvanced((v) => !v)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              border: 'none',
+              background: 'transparent',
+              padding: 0,
+              fontSize: 11,
+              color: 'var(--md-sys-color-on-surface-variant)',
+              cursor: 'pointer'
+            }}
           >
-            Worktrees ({gravityWorktrees.length})
+            {showAdvanced ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            Advanced (Git isolation){useWorktree ? ' · ON' : ''}
           </button>
+          {gravityWorktrees.length > 0 && (
+            <button
+              className="m3-chip"
+              style={{ height: 22, fontSize: 10.5, borderRadius: 9999, padding: '0 8px' }}
+              onClick={() => {
+                setShowAdvanced(true);
+                setShowWorktrees((v) => !v);
+              }}
+            >
+              Worktrees ({gravityWorktrees.length})
+            </button>
+          )}
         </div>
+
+        {showAdvanced && (
+          <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--md-sys-color-outline-variant)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={useWorktree}
+                onChange={(e) => setUseWorktree(e.target.checked)}
+              />
+              <GitBranch size={12} color="var(--md-sys-color-primary)" />
+              <span>Isolate in Git Worktree</span>
+            </label>
+
+            <button
+              className="m3-chip"
+              style={{ height: 22, fontSize: 10.5, borderRadius: 9999 }}
+              onClick={() => setShowWorktrees((v) => !v)}
+            >
+              Worktrees ({gravityWorktrees.length})
+            </button>
+          </div>
+        )}
 
         {showWorktrees && (
           <div
@@ -290,19 +331,25 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
         )}
       </div>
 
-      {/* Filter & Clear Controls */}
+      {/* Filter & Clear Controls (only shown once helpers exist) */}
+      {sideAgents.length > 0 && (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', gap: 4 }}>
-          {(['all', 'running', 'done', 'error', 'cancelled', 'interrupted'] as const).map((st) => (
-            <button
-              key={st}
-              className={`m3-chip ${statusFilter === st ? 'active' : ''}`}
-              style={{ height: 24, fontSize: 11, borderRadius: 9999, padding: '0 9px', textTransform: 'capitalize' }}
-              onClick={() => setStatusFilter(st)}
-            >
-              {st}
-            </button>
-          ))}
+        <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
+          {(['all', 'running', 'done', 'error', 'cancelled', 'interrupted'] as const)
+            .filter((st) => st === 'all' || sideAgents.some((sa) => sa.status === st))
+            .map((st) => {
+              const count = st === 'all' ? sideAgents.length : sideAgents.filter((sa) => sa.status === st).length;
+              return (
+                <button
+                  key={st}
+                  className={`m3-chip ${statusFilter === st ? 'active' : ''}`}
+                  style={{ height: 22, fontSize: 10.5, borderRadius: 9999, padding: '0 8px', textTransform: 'capitalize' }}
+                  onClick={() => setStatusFilter(st)}
+                >
+                  {st} ({count})
+                </button>
+              );
+            })}
         </div>
         {sideAgents.length > 0 && (
           confirmClearAll ? (
@@ -342,6 +389,7 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
           )
         )}
       </div>
+      )}
 
       <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
         {filtered.length === 0 ? (
@@ -430,12 +478,17 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                 >
                   {sa.prompt}
                 </div>
-                {sa.status === 'running' && (
-                  <div style={{ fontSize: 11, color: 'var(--md-sys-color-primary)', marginBottom: 8 }}>
-                    {sa.activities?.[sa.activities.length - 1]?.title || sa.summary || 'Starting the task'}
-                    {sa.progress?.elapsedMs ? ` · working for ${Math.floor(sa.progress.elapsedMs / 60000)}m ${Math.floor((sa.progress.elapsedMs % 60000) / 1000)}s` : ''}
-                  </div>
-                )}
+                {sa.status === 'running' && (() => {
+                  const elapsedMs = Math.max(0, sa.progress?.elapsedMs || (nowTick - (sa.startedAt || sa.createdAt)));
+                  const mins = Math.floor(elapsedMs / 60000);
+                  const secsLive = Math.floor((elapsedMs % 60000) / 1000);
+                  return (
+                    <div style={{ fontSize: 11, color: 'var(--md-sys-color-primary)', marginBottom: 8 }}>
+                      {sa.activities?.[sa.activities.length - 1]?.title || sa.summary || 'Starting the task'}
+                      {elapsedMs >= 1000 ? ` · ${mins > 0 ? `${mins}m ` : ''}${secsLive}s` : ''}
+                    </div>
+                  );
+                })()}
                 {sa.error && (
                   <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-error)', marginBottom: 8 }}>
                     Could not finish: {sa.error}
@@ -490,10 +543,12 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
                         style={{ height: 25, fontSize: 11, borderRadius: 9999 }}
                         onClick={() => {
                           navigator.clipboard.writeText(sa.fullOutput || sa.summary).catch(() => {});
+                          setCopiedSaId(sa.id);
+                          setTimeout(() => setCopiedSaId((c) => (c === sa.id ? null : c)), 1400);
                           onNotify?.(`Copied ${sa.agentName} report`, 'success');
                         }}
                       >
-                        <Copy size={11} /> Copy
+                        <Copy size={11} /> {copiedSaId === sa.id ? 'Copied' : 'Copy'}
                       </button>
                       <button
                         className="m3-btn m3-btn-tonal"
