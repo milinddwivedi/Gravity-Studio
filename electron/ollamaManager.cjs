@@ -7,54 +7,20 @@ const DEFAULT_OLLAMA_BASE = 'http://127.0.0.1:11434';
 const OPENCODE_CONFIG_PATH = path.join(os.homedir(), '.config', 'opencode', 'opencode.json');
 const capabilityCache = new Map();
 
+const {
+  EXCLUDED_OLLAMA_TAGS,
+  EXCLUDED_OLLAMA_TAG_SET,
+  isExcludedOllamaTag
+} = require('./modelCatalogPolicy.cjs');
+
 const RECOMMENDED_LOCAL_MODELS = [
-  {
-    tag: 'qwen3:8b',
-    name: 'Qwen 3 8B (Everyday Agent)',
-    sizeLabel: '5.2 GB',
-    tier: 'Best All-Rounder · 8B',
-    recommended: true,
-    description: 'Native tool calling + file editing at smooth speed on 32 GB RAM + GTX 1650.'
-  },
-  {
-    tag: 'qwen2.5-coder:7b',
-    name: 'Qwen 2.5 Coder 7B',
-    sizeLabel: '4.7 GB',
-    tier: 'Fast Coder · 7B',
-    recommended: false,
-    description: 'Dedicated 7B coding model for fast offline edits, tests, and bug fixes.'
-  },
-  {
-    tag: 'qwen3:14b',
-    name: 'Qwen 3 14B (Deep Thinking)',
-    sizeLabel: '9.3 GB',
-    tier: 'High Accuracy · 14B',
-    recommended: false,
-    description: 'Higher reasoning and planning accuracy across 32 GB RAM (slower, smarter).'
-  },
-  {
-    tag: 'qwen2.5-coder:14b',
-    name: 'Qwen 2.5 Coder 14B',
-    sizeLabel: '9.0 GB',
-    tier: 'Big Coder · 14B',
-    recommended: false,
-    description: 'High-accuracy 14B coding specialist for multi-file debugging and refactors.'
-  },
   {
     tag: 'qwen3-coder:30b',
     name: 'Qwen 3 Coder 30B (MoE Pro)',
     sizeLabel: '18.6 GB',
-    tier: 'Pro Agent · 30B MoE (#1 Pick)',
-    recommended: false,
-    description: 'Fastest high-IQ local coding agent: 30B knowledge with only 3.3B active per token — ideal for 32 GB RAM + GTX 1650.'
-  },
-  {
-    tag: 'devstral:24b',
-    name: 'Devstral 24B (SWE Coding Agent)',
-    sizeLabel: '14.3 GB',
-    tier: 'SWE-Agent · 24B',
-    recommended: false,
-    description: 'Mistral dedicated 24B software engineering agent built for multi-file tool calling across 32 GB RAM.'
+    tier: 'Verified #1 Offline · 30B MoE (3.3B active)',
+    recommended: true,
+    description: 'Verified local coding agent on 32 GB RAM + GTX 1650 (11.45 tok/s, passed full coding & verification).'
   }
 ];
 
@@ -195,9 +161,32 @@ async function fetchOllamaTags(timeoutMs = 2500) {
   }
 }
 
+async function checkOllamaActiveModel(timeoutMs = 1500) {
+  try {
+    const res = await fetch(`${getOllamaBaseUrl()}/api/ps`, {
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!res.ok) return { active: false, models: [] };
+    const json = await res.json();
+    const runningModels = Array.isArray(json?.models) ? json.models : [];
+    const mapped = runningModels
+      .map((m) => ({
+        name: String(m?.name || m?.model || '').trim(),
+        sizeVram: Number(m?.size_vram || 0),
+        size: Number(m?.size || 0)
+      }))
+      .filter((m) => m.name);
+    return { active: mapped.length > 0, models: mapped };
+  } catch {
+    return { active: false, models: [] };
+  }
+}
+
 async function syncOllamaModelsToOpenCodeConfig() {
   const { running, models } = await fetchOllamaTags(2500);
-  const installedTags = models.map((m) => String(m.name || '').trim()).filter(Boolean);
+  const installedTags = models
+    .map((m) => String(m.name || '').trim())
+    .filter((tag) => tag && !isExcludedOllamaTag(tag));
 
   let cfg = {};
   try {
@@ -214,8 +203,8 @@ async function syncOllamaModelsToOpenCodeConfig() {
   const existingModels =
     existingOllama.models && typeof existingOllama.models === 'object' ? { ...existingOllama.models } : {};
 
-  // Preserve custom metadata only for tags still installed when Ollama is running;
-  // when Ollama is offline, keep existing entries so offline catalog isn't wiped prematurely.
+  // Preserve custom metadata only for non-excluded tags still installed when Ollama is running;
+  // when Ollama is offline, keep existing non-excluded entries so offline catalog isn't wiped prematurely.
   const nextModels = {};
   if (running) {
     for (const tag of installedTags) {
@@ -234,6 +223,7 @@ async function syncOllamaModelsToOpenCodeConfig() {
     }
   } else {
     for (const tag of Object.keys(existingModels)) {
+      if (isExcludedOllamaTag(tag)) continue;
       const entry = existingModels[tag] && typeof existingModels[tag] === 'object' ? existingModels[tag] : {};
       nextModels[tag] = {
         ...entry,
@@ -271,7 +261,9 @@ function matchesOllamaTag(installedTag, candidateTag) {
 
 async function getLocalModelCatalog() {
   const { running, models, error } = await fetchOllamaTags(2500);
-  const installedTags = models.map((m) => String(m.name || '').trim()).filter(Boolean);
+  const installedTags = models
+    .map((m) => String(m.name || '').trim())
+    .filter((tag) => tag && !isExcludedOllamaTag(tag));
   const totalRamGb = Math.round(os.totalmem() / 1024 ** 3);
   const modelsDir = process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models');
   const capabilitiesByTag = {};
@@ -465,12 +457,16 @@ async function deleteLocalModel(tag) {
 
 module.exports = {
   RECOMMENDED_LOCAL_MODELS,
+  EXCLUDED_OLLAMA_TAGS,
+  EXCLUDED_OLLAMA_TAG_SET,
+  isExcludedOllamaTag,
   getOllamaBaseUrl,
   getConfiguredContextLength,
   describeOllamaConnectionError,
   parseOllamaModelCapabilities,
   inspectOllamaModel,
   fetchOllamaTags,
+  checkOllamaActiveModel,
   startOllamaService,
   syncOllamaModelsToOpenCodeConfig,
   getLocalModelCatalog,

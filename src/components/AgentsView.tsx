@@ -28,6 +28,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
   onSaveAgents
 }) => {
   const [editing, setEditing] = useState<CustomAgent | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const startCreate = () => {
     setEditing({
@@ -52,6 +53,12 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
 
   const handleDelete = (id: string) => {
     if (agents.length <= 1) return;
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      setTimeout(() => setConfirmDeleteId((cur) => (cur === id ? null : cur)), 3500);
+      return;
+    }
+    setConfirmDeleteId(null);
     onSaveAgents(agents.filter((a) => a.id !== id));
   };
 
@@ -99,6 +106,12 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                 value={editing.recommendedModel}
                 onChange={(e) => setEditing({ ...editing, recommendedModel: e.target.value })}
               >
+                {editing.recommendedModel &&
+                  !models.some((m) => m.key === editing.recommendedModel) && (
+                    <option value={editing.recommendedModel}>
+                      {editing.recommendedModel} (unavailable)
+                    </option>
+                  )}
                 {models.map((m) => (
                   <option key={m.key} value={m.key}>
                     {m.name}
@@ -268,11 +281,16 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                     </button>
                     {agents.length > 1 && (
                       <button
-                        className="m3-icon-btn"
-                        style={{ width: 28, height: 28 }}
+                        className={confirmDeleteId === ag.id ? 'm3-btn m3-btn-tonal' : 'm3-icon-btn'}
+                        style={
+                          confirmDeleteId === ag.id
+                            ? { height: 28, padding: '0 8px', fontSize: 11, color: 'var(--md-sys-color-error)' }
+                            : { width: 28, height: 28 }
+                        }
+                        title={confirmDeleteId === ag.id ? 'Click again to delete agent' : 'Delete agent'}
                         onClick={() => handleDelete(ag.id)}
                       >
-                        <Trash2 size={14} />
+                        {confirmDeleteId === ag.id ? 'Confirm?' : <Trash2 size={14} />}
                       </button>
                     )}
                   </div>

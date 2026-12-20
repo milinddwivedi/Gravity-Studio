@@ -1,13 +1,13 @@
 import React from 'react';
 import {
   Bot,
+  FileCode2,
   FolderGit2,
   Keyboard,
   MessageSquare,
   Plug,
   Settings,
   ShieldCheck,
-  Sparkles,
   Terminal,
   Wrench,
   Sun,
@@ -34,9 +34,9 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; Icon: React.FC<{ size?: 
   { id: 'agents', label: 'Agents', Icon: Bot },
   { id: 'skills', label: 'Skills', Icon: Wrench },
   { id: 'plugins', label: 'Plugins', Icon: Plug },
-  { id: 'files', label: 'Files', Icon: Sparkles },
+  { id: 'files', label: 'Files', Icon: FileCode2 },
   { id: 'parity', label: 'Parity', Icon: ShieldCheck },
-  { id: 'settings', label: 'Accounts', Icon: Settings }
+  { id: 'settings', label: 'Settings', Icon: Settings }
 ];
 
 export const NavRail: React.FC<NavRailProps> = ({

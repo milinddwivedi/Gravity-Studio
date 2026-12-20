@@ -564,6 +564,19 @@ class StudioStore {
             .replace(/[^a-z0-9-_]+/g, '-') || 'skill';
         if (seenSlugs.has(slug)) return;
         seenSlugs.add(slug);
+        const supportingFiles = [];
+        try {
+          const skillDir = path.dirname(filePath);
+          for (const sub of ['references', 'scripts', 'templates', 'examples']) {
+            const subDir = path.join(skillDir, sub);
+            if (!fs.existsSync(subDir)) continue;
+            for (const ent of fs.readdirSync(subDir, { withFileTypes: true })) {
+              if (ent.isFile() && supportingFiles.length < 12) {
+                supportingFiles.push(`${sub}/${ent.name}`);
+              }
+            }
+          }
+        } catch {}
         results.push({
           id: `${scope}:${slug}`,
           slug,
@@ -579,6 +592,7 @@ class StudioStore {
                   ? 'Antigravity'
                   : extra.pluginName || 'Plugin',
           filePath,
+          supportingFiles,
           ...parsed
         });
       } catch {
@@ -646,6 +660,22 @@ class StudioStore {
     );
     if (tokens.length === 0) return [];
 
+    const DOMAIN_SYNONYMS = {
+      dashboard: ['ui', 'layout', 'design', 'interface', 'redesign'],
+      redesign: ['ui', 'layout', 'experience', 'design', 'polish'],
+      debug: ['debugging', 'bug', 'failing', 'trace', 'race'],
+      endpoint: ['api', 'fetch', 'http', 'rest', 'route'],
+      schema: ['database', 'sql', 'migration', 'postgres'],
+      verify: ['test', 'testing', 'audit', 'quality'],
+      security: ['auth', 'xss', 'injection', 'sanitize'],
+      latency: ['performance', 'slow', 'optimize', 'speed']
+    };
+    const expandedTokens = new Set(tokens);
+    for (const tok of tokens) {
+      const syns = DOMAIN_SYNONYMS[tok];
+      if (syns) for (const s of syns) expandedTokens.add(s);
+    }
+
     const allSkills = this.listSkills(projectDir);
     const scored = [];
 
@@ -661,12 +691,15 @@ class StudioStore {
       }
 
       let matchedTokenCount = 0;
-      for (const tok of tokens) {
+      const matchSet = sk.scope === 'plugin' ? tokens : Array.from(expandedTokens);
+      for (const tok of matchSet) {
+        const isOriginal = tokens.includes(tok);
+        const weight = isOriginal ? 1 : 0.6;
         let hit = false;
-        if (slugHay.includes(tok)) { score += 5; hit = true; }
-        if (nameHay.includes(tok)) { score += 4; hit = true; }
-        if (descHay.includes(tok)) { score += 2; hit = true; }
-        if (hit) matchedTokenCount++;
+        if (slugHay.includes(tok)) { score += 5 * weight; hit = true; }
+        if (nameHay.includes(tok)) { score += 4 * weight; hit = true; }
+        if (descHay.includes(tok)) { score += 2 * weight; hit = true; }
+        if (hit && isOriginal) matchedTokenCount++;
       }
 
       const slugParts = slugHay.split(/[-_]+/).filter((p) => p.length >= 4 && !STOP_WORDS.has(p));

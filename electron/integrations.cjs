@@ -9,42 +9,89 @@ const OPENCODE_CONFIG_PATH = path.join(
   'opencode.json'
 );
 
+const GITHUB_MCP_URL = 'https://api.githubcopilot.com/mcp/';
+const VERCEL_MCP_URL = 'https://mcp.vercel.com';
+const SUPABASE_MCP_URL = 'https://mcp.supabase.com/mcp';
+const CONTEXT7_MCP_URL = 'https://mcp.context7.com/mcp';
+const VERCEL_REST_MCP_SCRIPT = path.resolve(__dirname, 'vercelRestMcp.cjs');
+
 const BUILTIN_PLUGINS = [
   {
     id: 'github',
     name: 'GitHub',
     category: 'git',
     description:
-      'Connect repositories, pull requests, issues, and code context via GitHub CLI & MCP.',
+      'Connect repositories, pull requests, issues, branches, and file commits via GitHub official remote MCP & GitHub CLI.',
     mcpServerName: 'github',
+    mcpUrl: GITHUB_MCP_URL,
+    transportLabel: 'Remote MCP',
     authType: 'gh-cli',
-    docsUrl: 'https://github.com/modelcontextprotocol/servers/tree/main/src/github',
+    domains: ['api.githubcopilot.com', 'github.com'],
+    quickPrompts: [
+      'List my recent GitHub repositories and open pull requests',
+      'Check the latest commits on this repository and summarize changes',
+      'Review open issues and suggest which one to tackle first'
+    ],
+    skillPluginNames: ['github', 'git'],
+    permissionsSummary: {
+      read: 'Read repositories, branches, commits, issues, PRs, and files authorized by your GitHub token.',
+      write: 'Create branches, commits, issues, PRs, and comments (destructive actions require approval).'
+    },
+    docsUrl: 'https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-with-copilot/use-github-mcp-server',
     tokenUrl: 'https://github.com/settings/tokens/new',
-    tokenPlaceholder: 'ghp_... (optional if signed in via gh)'
+    tokenPlaceholder: 'ghp_... (optional if signed in via gh CLI)'
   },
   {
     id: 'vercel',
     name: 'Vercel',
     category: 'cloud',
     description:
-      'Deploy previews, inspect build logs, manage environment variables & projects via Vercel MCP.',
+      'Inspect projects, deployments, build logs, domains, and redacted env vars via Gravity Studio\'s local Vercel REST MCP bridge.',
     mcpServerName: 'vercel',
+    mcpUrl: 'https://api.vercel.com',
+    transportLabel: 'Local REST MCP Bridge',
     authType: 'token-and-mcp',
-    docsUrl: 'https://vercel.com/docs/mcp/vercel-mcp',
+    authNote:
+      'Uses your local VERCEL_TOKEN with Gravity Studio\'s zero-dependency Vercel REST MCP bridge (11 real tools, zero secrets written to opencode.json). Note: Vercel\'s hosted mcp.vercel.com requires OAuth 2.1 on an allowlisted client.',
+    domains: ['api.vercel.com'],
+    quickPrompts: [
+      'List my Vercel projects and latest deployment statuses',
+      'Investigate my latest failed Vercel deployment logs',
+      'List domains and environment variable names on my Vercel project'
+    ],
+    skillPluginNames: ['vercel-plugin'],
+    permissionsSummary: {
+      read: 'List projects, deployments, build logs, domains, and env var names (secret values are always redacted).',
+      write: 'Redeploy or cancel deployments via Vercel REST API (subject to Gravity Studio permission rules).'
+    },
+    docsUrl: 'https://vercel.com/docs/rest-api',
     tokenUrl: 'https://vercel.com/account/tokens',
-    tokenPlaceholder: 'Vercel Access Token...'
+    tokenPlaceholder: 'Vercel Access Token (VERCEL_TOKEN)...'
   },
   {
     id: 'supabase',
     name: 'Supabase',
     category: 'database',
     description:
-      'Manage Postgres tables, migrations, Edge Functions, logs & auth via Supabase MCP.',
+      'Manage Postgres tables, migrations, Edge Functions, logs & auth directly in chat via Supabase MCP.',
     mcpServerName: 'supabase',
+    mcpUrl: SUPABASE_MCP_URL,
+    transportLabel: 'Remote MCP',
     authType: 'token-and-mcp',
+    domains: ['mcp.supabase.com', 'api.supabase.com'],
+    quickPrompts: [
+      'List my Supabase projects and database tables',
+      'Check my Supabase project advisors for security or performance issues',
+      'Inspect recent Edge Functions and logs on my Supabase project'
+    ],
+    skillPluginNames: ['supabase'],
+    permissionsSummary: {
+      read: 'List projects, schemas, tables, advisors, migrations, Edge Functions, and logs.',
+      write: 'Run SQL, apply migrations, and deploy Edge Functions (destructive SQL requires approval).'
+    },
     docsUrl: 'https://supabase.com/docs/guides/getting-started/mcp',
     tokenUrl: 'https://supabase.com/dashboard/account/tokens',
-    tokenPlaceholder: 'sbp_... (optional browser OAuth when MCP runs)'
+    tokenPlaceholder: 'sbp_... (Personal Access Token)'
   },
   {
     id: 'context7',
@@ -53,7 +100,20 @@ const BUILTIN_PLUGINS = [
     description:
       'Fetches up-to-date framework and library documentation right inside coding sessions.',
     mcpServerName: 'context7',
+    mcpUrl: CONTEXT7_MCP_URL,
+    transportLabel: 'Remote MCP',
     authType: 'mcp-only',
+    domains: ['mcp.context7.com'],
+    quickPrompts: [
+      'Look up the latest Next.js App Router docs with Context7',
+      'Check current React 19 hook API documentation via Context7',
+      'Fetch Supabase JS client query examples using Context7'
+    ],
+    skillPluginNames: ['context7'],
+    permissionsSummary: {
+      read: 'Resolve library IDs and read public framework documentation.',
+      write: 'Read-only (no account writes).'
+    },
     docsUrl: 'https://context7.com'
   },
   {
@@ -63,7 +123,19 @@ const BUILTIN_PLUGINS = [
     description:
       'Lets agents launch Chrome, click UI controls, inspect DOM, and capture real screenshots.',
     mcpServerName: 'playwright',
+    transportLabel: 'Local MCP (npx)',
     authType: 'mcp-only',
+    domains: ['localhost (Chrome / Playwright)'],
+    quickPrompts: [
+      'Open http://localhost:5173 with Playwright and check console errors',
+      'Inspect the responsive layout of the active page at mobile width',
+      'Click through the primary navigation and report any broken links'
+    ],
+    skillPluginNames: ['playwright', 'browser'],
+    permissionsSummary: {
+      read: 'Navigate pages, read DOM snapshots, console logs, and capture screenshots.',
+      write: 'Click buttons, fill forms, and interact with browser tabs.'
+    },
     docsUrl: 'https://playwright.dev'
   },
   {
@@ -73,7 +145,18 @@ const BUILTIN_PLUGINS = [
     description:
       'Grants safe MCP directory/file tools scoped to your Free & More Usage workspace.',
     mcpServerName: 'filesystem',
+    transportLabel: 'Local MCP (npx)',
     authType: 'mcp-only',
+    domains: ['Local Workspace'],
+    quickPrompts: [
+      'List files in the active workspace directory',
+      'Search for configuration files across the workspace'
+    ],
+    skillPluginNames: [],
+    permissionsSummary: {
+      read: 'List and read files strictly inside the workspace root.',
+      write: 'Create/edit files strictly inside the workspace root.'
+    },
     docsUrl: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem'
   },
   {
@@ -83,8 +166,19 @@ const BUILTIN_PLUGINS = [
     description:
       'Inspect schemas and run read/query tools against PostgreSQL via MCP.',
     mcpServerName: 'postgres',
+    transportLabel: 'Local MCP (npx)',
     authType: 'token-and-mcp',
-    docsUrl: 'https://github.com/modelcontextprotocol/servers/tree/main/src/postgres',
+    domains: ['Configured Postgres Host'],
+    quickPrompts: [
+      'List all tables and columns in my PostgreSQL database',
+      'Run a read-only row count check on the main tables'
+    ],
+    skillPluginNames: ['postgres'],
+    permissionsSummary: {
+      read: 'Inspect database schemas and run SELECT queries.',
+      write: 'Depends on the role configured in POSTGRES_URL (read-only recommended).'
+    },
+    docsUrl: 'https://github.com/modelcontextprotocol/servers-archived/tree/main/src/postgres',
     tokenUrl: 'https://supabase.com/dashboard',
     tokenPlaceholder: 'postgresql://user:pass@host:5432/db'
   }
@@ -126,6 +220,15 @@ function readWindowsUserEnv(name) {
     regEnvCache.set(name, '');
     return '';
   }
+}
+
+function sanitizeErrorText(raw) {
+  if (!raw) return '';
+  return String(raw)
+    .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, 'Bearer ***')
+    .replace(/(gho_|ghp_|sbp_|vcp_|sk-or-|AIza)[A-Za-z0-9_\-]+/gi, '$1***')
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://***')
+    .trim();
 }
 
 function tokenizeCommand(rawCmd) {
@@ -222,93 +325,494 @@ function launchGitHubBrowserLogin() {
   });
 }
 
-async function listPlugins() {
+function isLocalVercelBridgeCfg(serverCfg) {
+  if (!serverCfg || serverCfg.type !== 'local' || !Array.isArray(serverCfg.command)) return false;
+  return serverCfg.command.some((arg) => String(arg || '').toLowerCase().includes('vercelrestmcp.cjs'));
+}
+
+function getLocalVercelTools() {
+  try {
+    const mod = require('./vercelRestMcp.cjs');
+    return (mod.getVercelRestMcpTools() || []).map((t) => t.name);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeMcpInitialize(url, token) {
+  try {
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream'
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'gravity-studio-probe', version: '1.0' }
+          }
+        })
+      },
+      7000
+    );
+    if (res.ok) {
+      const sessionId = res.headers.get('mcp-session-id') || '';
+      let toolCount = undefined;
+      let tools = undefined;
+      try {
+        const tlHeaders = { ...headers };
+        if (sessionId) tlHeaders['Mcp-Session-Id'] = sessionId;
+        const tlRes = await fetchWithTimeout(
+          url,
+          {
+            method: 'POST',
+            headers: tlHeaders,
+            body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+          },
+          7000
+        );
+        if (tlRes.ok) {
+          const text = await tlRes.text();
+          const dataLine = text
+            .split(/\r?\n/)
+            .find((line) => line.startsWith('data:'))
+            ?.slice(5)
+            .trim();
+          const parsed = JSON.parse(dataLine || text);
+          if (Array.isArray(parsed?.result?.tools)) {
+            tools = parsed.result.tools.map((t) => t.name).filter(Boolean);
+            toolCount = tools.length;
+          }
+        }
+      } catch {
+        // Optional tool count enrichment
+      }
+      return { ok: true, status: 'connected', httpStatus: res.status, toolCount, tools };
+    }
+    if (res.status === 401 || res.status === 403) {
+      const wwwAuth = res.headers.get('www-authenticate') || '';
+      const descMatch = wwwAuth.match(/error_description="([^"]+)"/i);
+      const error = descMatch
+        ? sanitizeErrorText(descMatch[1])
+        : `HTTP ${res.status} Unauthorized`;
+      return { ok: false, status: 'needs_auth', httpStatus: res.status, error };
+    }
+    return {
+      ok: false,
+      status: 'error',
+      httpStatus: res.status,
+      error: `HTTP ${res.status} ${res.statusText || ''}`.trim()
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'error',
+      error: sanitizeErrorText(
+        err?.name === 'AbortError' ? 'Timed out connecting to MCP endpoint' : err?.message || 'Network error'
+      )
+    };
+  }
+}
+
+async function probeRestEndpoint(pluginId, token) {
+  if (!token) return { status: 'missing', detail: '' };
+  try {
+    if (pluginId === 'supabase') {
+      const res = await fetchWithTimeout(
+        'https://api.supabase.com/v1/projects',
+        { headers: { Authorization: `Bearer ${token}` } },
+        6000
+      );
+      if (res.ok) {
+        const list = await res.json().catch(() => []);
+        const count = Array.isArray(list) ? list.length : 0;
+        return {
+          status: 'ok',
+          detail: `REST API OK (${count} project${count === 1 ? '' : 's'})`
+        };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return { status: 'unauthorized', detail: `REST API HTTP ${res.status} (token rejected)` };
+      }
+      return { status: 'error', detail: `REST API HTTP ${res.status}` };
+    }
+    if (pluginId === 'vercel') {
+      const res = await fetchWithTimeout(
+        'https://api.vercel.com/v9/projects',
+        { headers: { Authorization: `Bearer ${token}` } },
+        6000
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const count = Array.isArray(data?.projects) ? data.projects.length : 0;
+        return {
+          status: 'ok',
+          detail: `REST API OK (${count} project${count === 1 ? '' : 's'} accessible)`
+        };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return { status: 'unauthorized', detail: `REST API HTTP ${res.status} (token rejected or missing scope)` };
+      }
+      return { status: 'error', detail: `REST API HTTP ${res.status}` };
+    }
+    return { status: 'unchecked', detail: '' };
+  } catch (err) {
+    return {
+      status: 'error',
+      detail: sanitizeErrorText(err?.name === 'AbortError' ? 'REST check timed out' : err?.message || 'Network error')
+    };
+  }
+}
+
+function normalizeLiveMcpItems(raw) {
+  const map = new Map();
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
+  for (const item of list) {
+    if (!item || !item.name) continue;
+    const st = item.status && typeof item.status === 'object' ? item.status : { status: item.status };
+    const statusStr = String(st.status || 'unknown').toLowerCase();
+    map.set(item.name, {
+      name: item.name,
+      status: statusStr,
+      error: st.error ? sanitizeErrorText(st.error) : '',
+      title: item.title || '',
+      integrationID: item.integrationID || ''
+    });
+  }
+  return map;
+}
+
+async function getLiveMcpMap(bridge, directory) {
+  if (!bridge || typeof bridge.listMcpServers !== 'function') {
+    return { available: false, map: new Map() };
+  }
+  try {
+    const raw = await bridge.listMcpServers(directory);
+    const map = normalizeLiveMcpItems(raw);
+    return { available: true, map };
+  } catch {
+    return { available: false, map: new Map() };
+  }
+}
+
+function extractBearerFromServerCfg(serverCfg) {
+  const auth = serverCfg?.headers?.Authorization || serverCfg?.headers?.authorization || '';
+  const m = String(auth).match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : '';
+}
+
+async function listPlugins(options = {}) {
+  const { bridge = null, directory = undefined, liveProbe = false } = options || {};
   const cfg = readOpenCodeConfig();
   const servers = (cfg.mcp && cfg.mcp.servers) || {};
-  const gh = await getGitHubCliStatus();
+  const [gh, liveMcp] = await Promise.all([
+    getGitHubCliStatus(),
+    getLiveMcpMap(bridge, directory)
+  ]);
+  const checkedAt = liveProbe || liveMcp.available ? Date.now() : undefined;
 
-  const items = BUILTIN_PLUGINS.map((meta) => {
-    const serverCfg = servers[meta.mcpServerName];
-    const mcpEnabled = Boolean(serverCfg && serverCfg.enabled !== false);
-    let connected = mcpEnabled;
-    let accountLabel = '';
-
-    if (meta.id === 'github') {
-      const hasEnvPat = Boolean(readWindowsUserEnv('GITHUB_PERSONAL_ACCESS_TOKEN'));
-      connected = Boolean(gh.loggedIn || hasEnvPat || mcpEnabled);
-      accountLabel = gh.loggedIn ? `@${gh.username}` : hasEnvPat ? 'Token configured' : '';
-    } else if (meta.id === 'vercel') {
-      const hasToken = Boolean(readWindowsUserEnv('VERCEL_TOKEN'));
-      connected = Boolean(hasToken || mcpEnabled);
-      accountLabel = hasToken ? 'Token configured' : mcpEnabled ? 'Remote MCP active' : '';
-    } else if (meta.id === 'supabase') {
-      const hasToken = Boolean(readWindowsUserEnv('SUPABASE_ACCESS_TOKEN'));
-      connected = Boolean(hasToken || mcpEnabled);
-      accountLabel = hasToken ? 'Token configured' : mcpEnabled ? 'Remote MCP active' : '';
-    } else {
-      accountLabel = mcpEnabled ? 'MCP Ready' : '';
+  // Optional direct probes when user clicks "Test Live Connections"
+  const probeResults = {};
+  if (liveProbe) {
+    const tasks = [];
+    // GitHub
+    const ghCfg = servers.github;
+    const ghToken =
+      readWindowsUserEnv('GITHUB_PERSONAL_ACCESS_TOKEN') ||
+      extractBearerFromServerCfg(ghCfg) ||
+      (gh.loggedIn ? await getGitHubCliToken() : '');
+    if (ghCfg && ghCfg.disabled !== true && ghCfg.enabled !== false && ghToken) {
+      tasks.push(
+        probeMcpInitialize(ghCfg.url || GITHUB_MCP_URL, ghToken).then((r) => {
+          probeResults.github = { mcp: r };
+        })
+      );
     }
+    // Vercel (supports both local REST MCP bridge and legacy remote mcp.vercel.com)
+    const vercelCfg = servers.vercel;
+    const vercelToken = readWindowsUserEnv('VERCEL_TOKEN') || extractBearerFromServerCfg(vercelCfg);
+    const vercelIsLocal = isLocalVercelBridgeCfg(vercelCfg);
+    if (vercelToken || vercelCfg) {
+      tasks.push(
+        Promise.all([
+          vercelToken ? probeRestEndpoint('vercel', vercelToken) : Promise.resolve({ status: 'missing', detail: '' }),
+          vercelCfg && vercelCfg.disabled !== true && vercelCfg.enabled !== false && !vercelIsLocal
+            ? probeMcpInitialize(vercelCfg.url || VERCEL_MCP_URL, vercelToken)
+            : Promise.resolve(null)
+        ]).then(([rest, mcp]) => {
+          if (vercelIsLocal) {
+            const localTools = getLocalVercelTools();
+            const scriptExists = fs.existsSync(VERCEL_REST_MCP_SCRIPT);
+            const syntheticMcp = !scriptExists
+              ? { ok: false, status: 'error', error: 'Local vercelRestMcp.cjs script missing.' }
+              : rest.status === 'ok'
+                ? { ok: true, status: 'connected', toolCount: localTools.length, tools: localTools }
+                : rest.status === 'unauthorized' || rest.status === 'missing'
+                  ? {
+                      ok: false,
+                      status: 'needs_auth',
+                      error: rest.detail || 'VERCEL_TOKEN is missing or rejected by Vercel API.'
+                    }
+                  : { ok: false, status: 'error', error: rest.detail || 'Vercel REST API check failed.' };
+            probeResults.vercel = { rest, mcp: syntheticMcp };
+          } else {
+            probeResults.vercel = { rest, mcp };
+          }
+        })
+      );
+    }
+    // Supabase
+    const sbCfg = servers.supabase;
+    const sbToken = readWindowsUserEnv('SUPABASE_ACCESS_TOKEN') || extractBearerFromServerCfg(sbCfg);
+    if (sbToken || sbCfg) {
+      tasks.push(
+        Promise.all([
+          sbToken ? probeRestEndpoint('supabase', sbToken) : Promise.resolve({ status: 'missing', detail: '' }),
+          sbCfg && sbCfg.disabled !== true && sbCfg.enabled !== false
+            ? probeMcpInitialize(sbCfg.url || SUPABASE_MCP_URL, sbToken)
+            : Promise.resolve(null)
+        ]).then(([rest, mcp]) => {
+          probeResults.supabase = { rest, mcp };
+        })
+      );
+    }
+    // Context7
+    const c7Cfg = servers.context7;
+    if (c7Cfg && c7Cfg.disabled !== true && c7Cfg.enabled !== false) {
+      tasks.push(
+        probeMcpInitialize(c7Cfg.url || CONTEXT7_MCP_URL, '').then((mcp) => {
+          probeResults.context7 = { mcp };
+        })
+      );
+    }
+    await Promise.all(tasks);
+  }
+
+  const buildItem = (meta, serverCfg) => {
+    const mcpEnabled = Boolean(serverCfg && serverCfg.enabled !== false && serverCfg.disabled !== true);
+    const liveEntry = liveMcp.map.get(meta.mcpServerName);
+    const probe = probeResults[meta.id] || null;
+    const vercelIsLocal = meta.id === 'vercel' && isLocalVercelBridgeCfg(serverCfg);
+
+    let hasToken = false;
+    let accountLabel = '';
+    if (meta.id === 'github') {
+      hasToken = Boolean(readWindowsUserEnv('GITHUB_PERSONAL_ACCESS_TOKEN'));
+      accountLabel = gh.loggedIn ? `@${gh.username}` : hasToken ? 'Token saved' : '';
+    } else if (meta.id === 'vercel') {
+      hasToken = Boolean(readWindowsUserEnv('VERCEL_TOKEN'));
+      accountLabel = hasToken ? 'Token saved' : '';
+    } else if (meta.id === 'supabase') {
+      hasToken = Boolean(readWindowsUserEnv('SUPABASE_ACCESS_TOKEN'));
+      accountLabel = hasToken ? 'Token saved' : '';
+    } else if (meta.id === 'postgres') {
+      hasToken = Boolean(readWindowsUserEnv('POSTGRES_URL'));
+      accountLabel = hasToken ? 'URL saved' : '';
+    } else if (meta.category === 'custom') {
+      accountLabel = serverCfg?.type === 'remote' ? 'Remote MCP' : 'Local MCP';
+    }
+
+    // Determine truthful runtimeStatus
+    let runtimeStatus = 'not_configured';
+    let runtimeError = '';
+    let tools = probe?.mcp?.tools;
+    let toolCount = probe?.mcp?.toolCount;
+
+    if (vercelIsLocal && !tools) {
+      tools = getLocalVercelTools();
+      toolCount = tools.length;
+    }
+
+    if (!mcpEnabled) {
+      if (meta.id === 'github' && (gh.loggedIn || hasToken)) {
+        runtimeStatus = 'cli_only';
+      } else if (hasToken) {
+        runtimeStatus = 'disabled';
+      } else {
+        runtimeStatus = serverCfg ? 'disabled' : 'not_configured';
+      }
+    } else if (liveEntry) {
+      if (liveEntry.status === 'connected') {
+        runtimeStatus = 'connected';
+        if (vercelIsLocal && probe?.rest && probe.rest.status === 'unauthorized') {
+          runtimeStatus = 'needs_auth';
+          runtimeError = probe.rest.detail || 'VERCEL_TOKEN was rejected by Vercel REST API.';
+        }
+      } else if (liveEntry.status === 'needs_auth') {
+        runtimeStatus = 'needs_auth';
+        runtimeError = liveEntry.error || 'Authentication rejected by remote MCP server.';
+      } else if (liveEntry.status === 'disabled') {
+        runtimeStatus = 'disabled';
+      } else if (liveEntry.status === 'failed' || liveEntry.status === 'error') {
+        runtimeStatus = 'error';
+        runtimeError = liveEntry.error || 'MCP server failed to connect.';
+      } else {
+        runtimeStatus = 'saved_not_loaded';
+        runtimeError = liveEntry.error || '';
+      }
+    } else if (probe?.mcp) {
+      if (probe.mcp.status === 'connected') {
+        runtimeStatus = 'connected';
+      } else if (probe.mcp.status === 'needs_auth') {
+        runtimeStatus = 'needs_auth';
+        runtimeError = probe.mcp.error || 'Authentication rejected by MCP server.';
+      } else {
+        runtimeStatus = 'error';
+        runtimeError = probe.mcp.error || 'MCP probe failed.';
+      }
+    } else {
+      runtimeStatus = 'saved_not_loaded';
+    }
+
+    // Specific helpful note only if user is still pointing at remote mcp.vercel.com
+    if (meta.id === 'vercel' && !vercelIsLocal && runtimeStatus === 'needs_auth') {
+      runtimeError =
+        (runtimeError ? `${runtimeError} ` : '') +
+        'Hosted mcp.vercel.com requires OAuth 2.1. Click Enable MCP or save VERCEL_TOKEN to switch to the local Vercel REST MCP bridge (11 real tools).';
+    }
+
+    const restApiStatus = probe?.rest?.status;
+    const restApiDetail = probe?.rest?.detail || '';
+
+    // connected is strictly TRUE only when live MCP is actually connected!
+    const connected = runtimeStatus === 'connected';
+
+    const transportLabel =
+      meta.id === 'vercel'
+        ? vercelIsLocal
+          ? 'Local REST MCP Bridge'
+          : serverCfg
+            ? 'Remote MCP (OAuth required)'
+            : 'Local REST MCP Bridge'
+        : meta.transportLabel || (serverCfg?.type === 'remote' ? 'Remote MCP' : serverCfg?.type === 'local' ? 'Local MCP' : 'MCP');
 
     return {
       ...meta,
       connected,
+      configured: Boolean(serverCfg),
+      hasToken,
       accountLabel,
-      mcpEnabled
+      mcpEnabled,
+      runtimeStatus,
+      runtimeError,
+      restApiStatus,
+      restApiDetail,
+      toolCount,
+      tools,
+      transportLabel,
+      checkedAt
     };
-  });
+  };
+
+  const items = BUILTIN_PLUGINS.map((meta) => buildItem(meta, servers[meta.mcpServerName]));
 
   const builtinNames = new Set(BUILTIN_PLUGINS.map((b) => b.mcpServerName));
   for (const [key, srv] of Object.entries(servers)) {
     if (builtinNames.has(key)) continue;
-    const isEnabled = srv?.enabled !== false;
-    items.push({
-      id: `custom:${key}`,
-      name: key,
-      category: 'custom',
-      description:
-        srv?.type === 'remote'
-          ? `Remote MCP endpoint: ${srv.url}`
-          : `Local MCP command: ${(srv?.command || []).join(' ')}`,
-      connected: isEnabled,
-      accountLabel: srv?.type === 'remote' ? 'Remote MCP' : 'Local MCP',
-      mcpEnabled: isEnabled,
-      mcpServerName: key,
-      authType: 'mcp-only'
-    });
+    items.push(
+      buildItem(
+        {
+          id: `custom:${key}`,
+          name: key,
+          category: 'custom',
+          description:
+            srv?.type === 'remote'
+              ? `Remote MCP endpoint: ${srv.url}`
+              : `Local MCP command: ${(srv?.command || []).join(' ')}`,
+          mcpServerName: key,
+          mcpUrl: srv?.type === 'remote' ? srv.url : undefined,
+          transportLabel: srv?.type === 'remote' ? 'Remote MCP' : 'Local MCP',
+          authType: 'mcp-only',
+          domains: srv?.type === 'remote' ? [String(srv.url || '').replace(/^https?:\/\//i, '').split('/')[0]] : ['Local Process'],
+          quickPrompts: [],
+          skillPluginNames: []
+        },
+        srv
+      )
+    );
   }
 
-  return { plugins: items, githubCli: gh };
+  return {
+    plugins: items,
+    githubCli: gh,
+    engineMcpAvailable: liveMcp.available,
+    engineMcpCount: liveMcp.map.size,
+    checkedAt
+  };
+}
+
+async function getPluginChatContextSummary(bridge, directory) {
+  try {
+    const res = await listPlugins({ bridge, directory, liveProbe: false });
+    const plugins = res?.plugins || [];
+    const live = plugins.filter((p) => p.runtimeStatus === 'connected').map((p) => p.name);
+    const inactive = plugins
+      .filter((p) => ['github', 'vercel', 'supabase'].includes(p.id) && p.runtimeStatus !== 'connected')
+      .map((p) => `${p.name} (${p.runtimeStatus})`);
+    if (live.length === 0 && inactive.length === 0) return '';
+    const lines = ['[Live Connected MCP Integrations]:'];
+    if (live.length > 0) {
+      lines.push(`- Connected right now in chat: ${live.join(', ')}. Use these real MCP tools directly when relevant.`);
+    }
+    if (inactive.length > 0) {
+      lines.push(`- NOT currently connected in chat: ${inactive.join(', ')}. Do NOT claim to have called these; tell the user to connect them in Plugins.`);
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
 }
 
 async function buildMcpEntry(pluginId) {
   if (pluginId === 'vercel') {
-    const headers = process.env.VERCEL_TOKEN
-      ? { Authorization: `Bearer ${process.env.VERCEL_TOKEN}` }
-      : undefined;
+    const token = readWindowsUserEnv('VERCEL_TOKEN');
+    if (!token) {
+      return {
+        ok: false,
+        error: 'Save your Vercel Access Token below first to enable the local Vercel REST MCP bridge.'
+      };
+    }
     return {
       ok: true,
       entry: {
-        type: 'remote',
-        url: 'https://mcp.vercel.com',
-        ...(headers ? { headers } : {})
+        type: 'local',
+        command: ['node', VERCEL_REST_MCP_SCRIPT]
       }
     };
   }
   if (pluginId === 'supabase') {
-    const headers = process.env.SUPABASE_ACCESS_TOKEN
-      ? { Authorization: `Bearer ${process.env.SUPABASE_ACCESS_TOKEN}` }
-      : undefined;
+    const token = readWindowsUserEnv('SUPABASE_ACCESS_TOKEN');
+    const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
     return {
       ok: true,
       entry: {
         type: 'remote',
-        url: 'https://mcp.supabase.com/mcp',
+        url: SUPABASE_MCP_URL,
         ...(headers ? { headers } : {})
       }
     };
   }
   if (pluginId === 'context7') {
-    return { ok: true, entry: { type: 'remote', url: 'https://mcp.context7.com/mcp' } };
+    return { ok: true, entry: { type: 'remote', url: CONTEXT7_MCP_URL } };
   }
   if (pluginId === 'playwright') {
     return {
@@ -330,7 +834,7 @@ async function buildMcpEntry(pluginId) {
     };
   }
   if (pluginId === 'postgres') {
-    const pgUrl = process.env.POSTGRES_URL || '';
+    const pgUrl = readWindowsUserEnv('POSTGRES_URL') || '';
     if (!pgUrl) {
       return {
         ok: false,
@@ -346,20 +850,20 @@ async function buildMcpEntry(pluginId) {
     };
   }
   if (pluginId === 'github') {
-    const token = process.env.GITHUB_PERSONAL_ACCESS_TOKEN || (await getGitHubCliToken());
+    const token = readWindowsUserEnv('GITHUB_PERSONAL_ACCESS_TOKEN') || (await getGitHubCliToken());
     if (!token) {
       return {
         ok: false,
-        error: 'Sign in with GitHub first or save a GitHub Personal Access Token below.'
+        error: 'Sign in with GitHub CLI first or save a GitHub Personal Access Token below.'
       };
     }
     return {
       ok: true,
       entry: {
-        type: 'local',
-        command: ['npx', '-y', '@modelcontextprotocol/server-github'],
-        environment: {
-          GITHUB_PERSONAL_ACCESS_TOKEN: token
+        type: 'remote',
+        url: GITHUB_MCP_URL,
+        headers: {
+          Authorization: `Bearer ${token}`
         }
       }
     };
@@ -367,7 +871,7 @@ async function buildMcpEntry(pluginId) {
   return { ok: false, error: 'Unknown built-in plugin' };
 }
 
-async function togglePluginMcp(pluginId, enabled) {
+async function togglePluginMcp(pluginId, enabled, options = {}) {
   const cfg = readOpenCodeConfig();
   if (!cfg.mcp) cfg.mcp = {};
   if (!cfg.mcp.servers) cfg.mcp.servers = {};
@@ -382,28 +886,28 @@ async function togglePluginMcp(pluginId, enabled) {
       delete cfg.mcp.servers[targetKey];
     }
     writeOpenCodeConfig(cfg);
-    return { ok: true, ...(await listPlugins()) };
+    return { ok: true, needsRestart: true, ...(await listPlugins(options)) };
   }
 
   if (isCustom || (cfg.mcp.servers[targetKey] && !BUILTIN_PLUGINS.some((b) => b.id === targetKey))) {
     if (!cfg.mcp.servers[targetKey]) {
-      return { ok: false, error: `Custom MCP "${targetKey}" not found.`, ...(await listPlugins()) };
+      return { ok: false, error: `Custom MCP "${targetKey}" not found.`, ...(await listPlugins(options)) };
     }
     cfg.mcp.servers[targetKey] = { ...cfg.mcp.servers[targetKey], enabled: true };
     writeOpenCodeConfig(cfg);
-    return { ok: true, ...(await listPlugins()) };
+    return { ok: true, needsRestart: true, ...(await listPlugins(options)) };
   }
 
   const built = await buildMcpEntry(targetKey);
   if (!built.ok) {
-    return { ok: false, error: built.error, ...(await listPlugins()) };
+    return { ok: false, error: built.error, ...(await listPlugins(options)) };
   }
   cfg.mcp.servers[targetKey] = built.entry;
   writeOpenCodeConfig(cfg);
-  return { ok: true, ...(await listPlugins()) };
+  return { ok: true, needsRestart: true, ...(await listPlugins({ ...options, liveProbe: true })) };
 }
 
-async function connectPluginToken(pluginId, token, store) {
+async function connectPluginToken(pluginId, token, store, options = {}) {
   const clean = String(token || '').trim();
   if (!clean) throw new Error('Token cannot be empty');
 
@@ -417,10 +921,12 @@ async function connectPluginToken(pluginId, token, store) {
   if (!envName) throw new Error('This integration does not use a token');
 
   await store.saveWindowsEnvVar(envName, clean);
-  return togglePluginMcp(pluginId, true);
+  process.env[envName] = clean;
+  regEnvCache.set(envName, clean);
+  return togglePluginMcp(pluginId, true, options);
 }
 
-async function addCustomMcp({ name, type, url, command }) {
+async function addCustomMcp({ name, type, url, command }, options = {}) {
   const slug = String(name || '').trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-');
   if (!slug || !/^[a-z0-9-_]{2,40}$/.test(slug)) {
     throw new Error('Server name must be 2-40 letters, digits, dashes, or underscores.');
@@ -442,17 +948,17 @@ async function addCustomMcp({ name, type, url, command }) {
   }
 
   writeOpenCodeConfig(cfg);
-  return { ok: true, ...(await listPlugins()) };
+  return { ok: true, needsRestart: true, ...(await listPlugins(options)) };
 }
 
-async function removeCustomMcp(name) {
+async function removeCustomMcp(name, options = {}) {
   const slug = String(name || '').replace(/^custom:/, '').trim();
   const cfg = readOpenCodeConfig();
   if (cfg.mcp?.servers?.[slug]) {
     delete cfg.mcp.servers[slug];
     writeOpenCodeConfig(cfg);
   }
-  return { ok: true, ...(await listPlugins()) };
+  return { ok: true, needsRestart: true, ...(await listPlugins(options)) };
 }
 
 function getRedactedConfigPreview() {
@@ -480,7 +986,9 @@ function getRedactedConfigPreview() {
         srv.command = srv.command.map((arg) =>
           typeof arg === 'string' && /^(postgresql:\/\/|postgres:\/\/)/i.test(arg)
             ? '***REDACTED_POSTGRES_URL***'
-            : arg
+            : typeof arg === 'string'
+              ? sanitizeErrorText(arg)
+              : arg
         );
       }
     }
@@ -492,10 +1000,14 @@ module.exports = {
   getGitHubCliStatus,
   launchGitHubBrowserLogin,
   listPlugins,
+  getPluginChatContextSummary,
   togglePluginMcp,
   connectPluginToken,
   addCustomMcp,
   removeCustomMcp,
   getRedactedConfigPreview,
-  tokenizeCommand
+  tokenizeCommand,
+  sanitizeErrorText,
+  normalizeLiveMcpItems,
+  VERCEL_REST_MCP_SCRIPT
 };

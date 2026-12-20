@@ -229,7 +229,21 @@ async function main() {
       if (/FAKE123456/.test(previewCheck)) {
         throw new Error(`sanitizeErrorText leaked secret: ${previewCheck}`);
       }
-      return `autoRouter=ok, plugins=[${ids.join(',')}], honestStatus=ok, gh=${plugRes.githubCli?.summary || 'checked'}`;
+      const vercelMcp = require(path.join(appRoot, 'electron', 'vercelRestMcp.cjs'));
+      const vTools = vercelMcp.getVercelRestMcpTools();
+      if (!Array.isArray(vTools) || vTools.length < 10) {
+        throw new Error(`Expected >=10 local Vercel MCP tools, got ${vTools?.length || 0}`);
+      }
+      const redactedEnvs = vercelMcp.redactEnvList({
+        envs: [
+          { id: '1', key: 'SECRET_KEY', type: 'encrypted', value: 'super-secret-value' },
+          { id: '2', key: 'PUBLIC_FLAG', type: 'plain', value: 'true' }
+        ]
+      });
+      if (redactedEnvs[0].value !== '***REDACTED***' || redactedEnvs[1].value !== 'true') {
+        throw new Error(`Vercel env redaction failed: ${JSON.stringify(redactedEnvs)}`);
+      }
+      return `autoRouter=ok, plugins=[${ids.join(',')}], vercelTools=${vTools.length}, honestStatus=ok, gh=${plugRes.githubCli?.summary || 'checked'}`;
     })
   );
 
@@ -510,11 +524,16 @@ async function main() {
       }
 
       const cat = await ollamaManager.getLocalModelCatalog();
-      if (!cat || !Array.isArray(cat.catalog) || cat.catalog.length < 5) {
-        throw new Error('Expected 5 recommended local Ollama models in catalog');
+      if (!cat || !Array.isArray(cat.catalog) || cat.catalog.length < 1) {
+        throw new Error('Expected at least 1 PC-tuned local Ollama model in catalog');
       }
-      if (!cat.catalog.some((m) => m.tag === 'qwen3:8b') || !cat.catalog.some((m) => m.tag === 'qwen3-coder:30b')) {
-        throw new Error('Missing qwen3:8b or qwen3-coder:30b in local model catalog');
+      if (!cat.catalog.some((m) => m.tag === 'qwen3-coder:30b')) {
+        throw new Error('Missing qwen3-coder:30b in local model catalog');
+      }
+      for (const excluded of ['devstral:24b', 'qwen3:1.7b', 'qwen2.5-coder:3b', 'qwen3:8b', 'qwen3:14b']) {
+        if (cat.catalog.some((m) => m.tag === excluded)) {
+          throw new Error(`Excluded non-useful local model still present in catalog: ${excluded}`);
+        }
       }
 
       return `modelWaits=adaptive (local ${Math.round(localSmallWait.maxWaitMs / 60000)}m–${Math.round(localLargeWait.maxWaitMs / 60000)}m, cloud ${Math.round(cloudWait.maxWaitMs / 60000)}m), abortStop=1attempt, cd429=${Math.round(cd429 / 60000)}m, falseSkills=0, localCatalog=${cat.catalog.length}(ram=${cat.totalRamGb}GB)`;
@@ -1755,12 +1774,12 @@ async function main() {
       };
       try {
         global.fetch = async (url) => {
-          if (String(url).endsWith('/api/tags')) return { ok: true, json: async () => ({ models: [{ name: 'qwen3:8b' }, { name: 'qwen2.5-coder:3b' }] }) };
-          if (String(url).endsWith('/api/show')) return { ok: true, json: async () => ({ capabilities: ['completion', 'tools'], model_info: { 'qwen3.context_length': 40960 } }) };
+          if (String(url).endsWith('/api/tags')) return { ok: true, json: async () => ({ models: [{ name: 'qwen3-coder:30b' }, { name: 'qwen3-coder:latest' }] }) };
+          if (String(url).endsWith('/api/show')) return { ok: true, json: async () => ({ capabilities: ['completion', 'tools'], model_info: { 'qwen3moe.context_length': 262144 } }) };
           throw new Error(`Unexpected local model request: ${url}`);
         };
         const result = await bridge.sendPromptAndWait({
-          sessionID: 'local-only-failover-test', text: 'Read a file.', model: 'ollama/qwen3:8b', autoFailover: true
+          sessionID: 'local-only-failover-test', text: 'Read a file.', model: 'ollama/qwen3-coder:30b', autoFailover: true
         });
         if (!result.ok || attempts.length !== 2 || attempts.some((model) => !model.startsWith('ollama/')) || cloudFallbacks !== 0) {
           throw new Error(`Local selection crossed the offline boundary: ${JSON.stringify({ result, attempts, cloudFallbacks })}`);
@@ -1777,7 +1796,7 @@ async function main() {
           throw new Error(`Stopped Ollama models were not flagged runtimeReady=false: ${JSON.stringify(offlineEntries.slice(0, 2))}`);
         }
         const appSrc = fs.readFileSync(path.join(appRoot, 'src', 'App.tsx'), 'utf8');
-        if (!/const isOfflineSelected = selectedModelKey\.startsWith\('ollama\/'\)/.test(appSrc) || !/isOfflineSelected \? selectedModelKey : fallback/.test(appSrc)) {
+        if (!/const isOfflineSelected = selectedModelKey\.startsWith\('ollama\/'\)/.test(appSrc) || !/return isOfflineSelected \? selectedModelKey : safeFallback/.test(appSrc)) {
           throw new Error('App.tsx effectiveOrchestrationModels missing offline privacy guard');
         }
         return `recovered with ${attempts.join(' then ')}; cloudFallbacks=${cloudFallbacks}; stoppedBadge=ok; offlineRoles=guarded`;
@@ -2074,6 +2093,151 @@ async function main() {
         throw new Error(`Failed to switch back to Free key: ${JSON.stringify(freeCheck)}`);
       }
       return 'activate-existing, no-404-integration, masked-verify, mismatch-detect, create-and-activate, restore-free passed';
+    })
+  );
+
+  tests.push(
+    await runCase('T-22', 'Model Pruning, Single-Authority Orchestration, Loopback Guard & Progressive Skills', async () => {
+      const { EXCLUDED_MODEL_KEYS, isExcludedModelKey } = require(path.join(appRoot, 'electron', 'modelCatalogPolicy.cjs'));
+      const { DEFAULT_FAILOVER_CHAIN } = require(path.join(appRoot, 'electron', 'opencodeBridge.cjs'));
+      const { buildProgressiveSkillContext } = require(path.join(appRoot, 'electron', 'contextEngine.cjs'));
+
+      // 1. Check all 16 excluded models are absent from DEFAULT_FAILOVER_CHAIN, RECOMMENDED_LOCAL_MODELS, listModels, recommendModel
+      if (EXCLUDED_MODEL_KEYS.size !== 16) {
+        throw new Error(`Expected 16 excluded model keys, got ${EXCLUDED_MODEL_KEYS.size}`);
+      }
+      for (const item of DEFAULT_FAILOVER_CHAIN) {
+        const k = `${item.providerID}/${item.id}`;
+        if (isExcludedModelKey(k)) throw new Error(`Excluded model leaked into DEFAULT_FAILOVER_CHAIN: ${k}`);
+      }
+      for (const rec of ollamaManager.RECOMMENDED_LOCAL_MODELS) {
+        if (isExcludedModelKey(`ollama/${rec.tag}`)) throw new Error(`Excluded model leaked into RECOMMENDED_LOCAL_MODELS: ${rec.tag}`);
+      }
+      const mockBridge = new OpencodeBridge({ cwd: appRoot });
+      mockBridge.request = async () => ({ data: [] });
+      const realFetch = global.fetch;
+      let listRes;
+      try {
+        global.fetch = async (url) => {
+          if (String(url).endsWith('/api/tags')) {
+            return {
+              ok: true,
+              json: async () => ({
+                models: [
+                  { name: 'qwen3-coder:30b' },
+                  { name: 'qwen3:1.7b' },
+                  { name: 'qwen2.5-coder:3b' },
+                  { name: 'devstral:24b' },
+                  { name: 'qwen3:8b' }
+                ]
+              })
+            };
+          }
+          if (String(url).endsWith('/api/show')) {
+            return { ok: true, json: async () => ({ capabilities: ['completion', 'tools'], model_info: { 'qwen3moe.context_length': 262144 } }) };
+          }
+          return { ok: false, status: 404, json: async () => ({}) };
+        };
+        listRes = await mockBridge.listModels(appRoot);
+      } finally {
+        global.fetch = realFetch;
+      }
+      const leakedInList = (listRes.models || []).filter((m) => isExcludedModelKey(m.key));
+      if (leakedInList.length > 0) {
+        throw new Error(`Excluded models appeared in listModels(): ${leakedInList.map((m) => m.key).join(', ')}`);
+      }
+      const recCheck = modelCapabilityProfiles.recommendModel({
+        models: [
+          { key: 'ollama/qwen3:8b', name: 'Old 8B', isOffline: true, runtimeReady: true },
+          { key: 'google/gemini-2.5-flash-lite', name: 'Retired', isOffline: false }
+        ],
+        profiles: {
+          'ollama/qwen3:8b': { status: 'tested', capabilities: { conversation: { passed: true }, projectTask: { passed: true } }, scores: { coding: 100 } },
+          'google/gemini-2.5-flash-lite': { status: 'tested', capabilities: { conversation: { passed: true }, projectTask: { passed: true } }, scores: { coding: 100 } }
+        },
+        prompt: 'Fix bug',
+        preference: 'either'
+      });
+      if (recCheck.ok) {
+        throw new Error(`recommendModel selected an excluded model: ${JSON.stringify(recCheck)}`);
+      }
+
+      // 2. Verify OpenCode loopback binding (--hostname 127.0.0.1) & reasoning fingerprint
+      const bridgeSrc = fs.readFileSync(path.join(appRoot, 'electron', 'opencodeBridge.cjs'), 'utf8');
+      if (!bridgeSrc.includes("'--hostname', '127.0.0.1'")) {
+        throw new Error('OpencodeBridge.start does not enforce --hostname 127.0.0.1 loopback binding');
+      }
+      if (!bridgeSrc.includes('part.reasoning')) {
+        throw new Error('fingerprintMessages does not track reasoning parts');
+      }
+
+      // 3. Verify orchestrator fast-tracks execute_quick without approval to single_agent (1 call)
+      //    and forwards networkPreference / allowPaidModels into runChildAgent
+      let fastCalls = 0;
+      const tmpOrchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gravity-t22-'));
+      try {
+        const fastOrch = new GravityOrchestrator({
+          bridge: {
+            sendPromptAndWait: async () => {
+              fastCalls += 1;
+              return {
+                ok: true,
+                messages: [{ id: 'a1', type: 'assistant', content: [{ type: 'text', text: 'Done.' }] }],
+                assistant: { id: 'a1', type: 'assistant', content: [{ type: 'text', text: 'Done.' }] },
+                model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' },
+                metrics: { timeToFirstResponseMs: 500, modelCallCount: 1, toolCallCount: 1, retryCount: 0, filesInspected: ['a.js'], filesModified: ['a.js'] }
+              };
+            },
+            createSession: async () => ({ id: 'child-1' }),
+            interruptSession: async () => {}
+          },
+          store: {
+            getState: () => ({ customAgents: [] }),
+            loadSideAgents: () => [], saveSideAgents: () => {},
+            loadOrchestrationRuns: () => [], saveOrchestrationRuns: () => {}, upsertOrchestrationRun: () => {},
+            listSkills: () => [], matchAutoSkills: () => [], recordTelemetry: () => {}
+          },
+          onEvent: () => {}
+        });
+        const quickRes = await fastOrch.runTask({
+          sessionID: 's-t22',
+          projectDir: tmpOrchDir,
+          userPrompt: 'Swap the icon label from Submit to Send.',
+          mode: 'orchestrated',
+          effort: 'standard',
+          permissionPreset: 'turbo',
+          requirePlanApproval: false
+        });
+        if (quickRes.executionPattern !== 'single_agent' || fastCalls !== 1 || quickRes.metrics?.modelCallCount !== 1) {
+          throw new Error(`Expected single_agent fast-track with 1 call, got ${JSON.stringify({ pattern: quickRes.executionPattern, fastCalls, metrics: quickRes.metrics })}`);
+        }
+        const orchSrc = fs.readFileSync(path.join(appRoot, 'electron', 'orchestrator.cjs'), 'utf8');
+        if (!orchSrc.includes("Independent review (no diff — skipped)")) {
+          throw new Error('Orchestrator missing zero-diff review skip optimization');
+        }
+        if (!orchSrc.includes("allowPaidModels !== null ? Boolean(allowPaidModels)")) {
+          throw new Error('runChildAgent does not propagate explicit allowPaidModels policy');
+        }
+      } finally {
+        fs.rmSync(tmpOrchDir, { recursive: true, force: true });
+      }
+
+      // 4. Progressive skills compact index + synonym guard
+      const ctx = buildProgressiveSkillContext(
+        [{ slug: 'active-skill', name: 'Active', instructions: 'Follow X', supportingFiles: ['references/guide.md'] }],
+        [
+          { slug: 'active-skill', scope: 'project', name: 'Active', description: 'Already loaded' },
+          { slug: 'other-skill', scope: 'global', name: 'Other', description: 'Helpful skill description for index' }
+        ]
+      );
+      if (!ctx.includes('references/guide.md') || !ctx.includes('/other-skill:')) {
+        throw new Error(`Progressive skill context missing supportingFiles or compact index: ${ctx}`);
+      }
+      const noFalsePlugin = store.matchAutoSkills('Fix the chat dashboard UI redesign layout', appRoot, 2);
+      if (noFalsePlugin.some((s) => s.slug === 'chat-sdk' || s.slug === 'is-agentic')) {
+        throw new Error(`Synonym expansion triggered false plugin skill: ${noFalsePlugin.map((s) => s.slug).join(',')}`);
+      }
+      return '16 excluded pruned, loopback 127.0.0.1, reasoning fingerprint, single_agent fast-track, zero-diff review skip, progressive skills index ok';
     })
   );
 

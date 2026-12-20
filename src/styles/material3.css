@@ -909,3 +909,43 @@ button.m3-card:hover {
 .ag-resizer-active {
   background: color-mix(in srgb, var(--md-sys-color-primary) 55%, transparent) !important;
 }
+
+@keyframes agSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: agSpin 0.9s linear infinite;
+}
+
+:root {
+  --ag-status-ok-fg: #137333;
+  --ag-status-ok-bg: rgba(24, 128, 56, 0.12);
+  --ag-status-ok-border: rgba(24, 128, 56, 0.32);
+  --ag-status-warn-fg: #a15200;
+  --ag-status-warn-bg: rgba(227, 116, 0, 0.12);
+  --ag-status-warn-border: rgba(227, 116, 0, 0.35);
+  --ag-status-err-fg: #b3261e;
+  --ag-status-err-bg: rgba(179, 38, 30, 0.12);
+  --ag-status-err-border: rgba(179, 38, 30, 0.32);
+}
+
+[data-theme='dark'] {
+  --ag-status-ok-fg: #6dd58c;
+  --ag-status-ok-bg: rgba(109, 213, 140, 0.14);
+  --ag-status-ok-border: rgba(109, 213, 140, 0.35);
+  --ag-status-warn-fg: #ffb74d;
+  --ag-status-warn-bg: rgba(255, 183, 77, 0.14);
+  --ag-status-warn-border: rgba(255, 183, 77, 0.36);
+  --ag-status-err-fg: #f28b82;
+  --ag-status-err-bg: rgba(242, 139, 130, 0.14);
+  --ag-status-err-border: rgba(242, 139, 130, 0.35);
+}
+
+.plugin-quick-prompt-row:hover {
+  background: var(--md-sys-color-surface-container) !important;
+}

@@ -1,7 +1,7 @@
 {
-  "version": "1.4.1",
+  "version": "1.5.0",
   "referenceVersion": "Antigravity 44.9.1",
-  "updatedAt": "2026-12-20T05:13:00Z",
+  "updatedAt": "2026-12-20T06:40:00Z",
   "releaseDefects": {
     "P0": 0,
     "P1": 0,
@@ -14,23 +14,23 @@
       "category": "UI & Workspace",
       "name": "Antigravity Shell, Curves, Nested Project Tree, Drag & Drop & Version Menu",
       "reference": "Inter/clean surfaces, hairline 1px curved borders, nested project chats, drag-and-drop, project settings modal, version/update popover",
-      "current": "Editorial max-820px layout with compact 6px message gaps, 2px/4px assistant-turn vertical padding and 20px action rows, .ag-composer-box curves (Crisp/Antigravity/Expressive), typography scale, collapsible left/right panels, window bounds persistence, draggable Projects & aligned nested Conversations, context menus, Project Settings (AGENTS.md/overrides), top-left Version & Check for Updates popover; Files is the default workbench tab, with old Team/Plan labels migrated to Agents/Artifacts; chat run and child-agent recovery states remain visible with reviewer/activity details; local provider health refreshes every 15 seconds and when the app returns to focus.",
+      "current": "Editorial max-820px layout, contextual Right Workbench (only visible on activeNav==='chats', giving Plugins/Skills/Agents/Projects/Parity full width), clean NavRail (FileCode2 on Files, Settings label), removed duplicate LeftDrawer Plugins button, Chat header deduplicated (model picker in composer, Review Changes in changed-files bar, Permission 'review' labeled Ask First, no duplicate header Terminal icon), idle Live Orchestration Progress hidden in Artifacts, completed tool timeline normalized (never falsely shows Failed), grep regex blocked from fake file tabs, MCP tools tagged cleanly, duplicate empty Side Question tabs prevented, and Model Picker cards humanized with dark-mode --ag-status-* tokens.",
       "status": "Working",
       "severity": "P1",
-      "evidence": "Electron E2E T-06: consoleErrors=0; recovery and provider-health checks passed. Ollama status in UI matched the live backend response (five models during the audit); screenshots 16/17 and new model-recovery screenshots 18/19 were reviewed in light/dark. Failed-action cards fit and remain readable; narrow 362px chat composer controls did not overlap. A later direct Ollama check was unavailable, recorded in the validation report.",
+      "evidence": "npm.cmd run verify PASS (2.65s); regression --quick 20/20 PASS (0 failed, 2 skipped) incl. T-22; Electron visual audit 19/20 PASS (console.json: []) with before/after screenshots inspected (01, 04, 06, 11, 20, 21).",
       "missing": "",
-      "testId": "T-06, T-16"
+      "testId": "T-06, T-16, T-22"
     },
     {
       "id": "AG-PLUG-01",
       "category": "Plugins & MCP",
       "name": "Plugins & Connected Accounts Manager (GitHub, Vercel, Supabase, MCP)",
       "reference": "Manage GitHub, Vercel, Supabase, docs, browser & custom MCP integrations from clean UI without exposing tokens",
-      "current": "PluginsView + integrations.cjs + live OpenCode /api/mcp?location[directory]=... runtime status. GitHub uses official remote MCP (api.githubcopilot.com/mcp/, 47 tools, @milinddwivedi; replaced deprecated @modelcontextprotocol/server-github and fixed launchGitHubLogin IPC mismatch). Supabase (37 tools, REST 200 OK), Context7 (2 tools), and Playwright (25 tools) are connected live. UI shows honest Live in Chat / Needs Auth / CLI Only / Saved (Unverified) badges, Chat MCP readiness bar, Test Live Connections probe, restart-required banner, and redacted config preview.",
-      "status": "Partial",
+      "current": "PluginsView + AntiGravity-style tabbed PluginDetailModal (Overview/Accounts/Skills/MCP/Permissions) + integrations.cjs + zero-dependency local Vercel REST MCP bridge (electron/vercelRestMcp.cjs, 11 tools, env-redacted, no secrets in opencode.json) + auto-restart-when-idle + chat MCP pill/popover & unconnected-plugin suggestion + orchestrator live MCP context. GitHub (47 tools), Vercel (11 tools), Supabase (37 tools), Context7 (2 tools), and Playwright are all 5 connected live in OpenCode v2.5.1.",
+      "status": "Working",
       "severity": "P1",
-      "evidence": "Verified live against OpenCode v2.5.1 /api/mcp + integrations.listPlugins({ liveProbe: true }); T-07 (honest runtimeStatus + zero secret leaks) & T-08 (redactedConfig safe) + npm run verify",
-      "missing": "Vercel hosted mcp.vercel.com rejects static VERCEL_TOKEN with HTTP 401 (needs_auth: requires OAuth 2.1 on an allowlisted client), even though VERCEL_TOKEN works on Vercel REST API (/v9/projects 200 OK, 1 project).",
+      "evidence": "Verified live via stdio smoke test (vercel_list_projects returned real project), OpenCode v2.5.1 /api/mcp (5/5 connected), T-07 (honest runtimeStatus + vercelTools=11 + env redaction), T-08, npm run verify, and Electron visual audit (06, 06b, 06c).",
+      "missing": "",
       "testId": "T-06, T-07, T-08"
     },
     {
@@ -98,12 +98,12 @@
       "category": "Accuracy & Agents",
       "name": "Verification Gate + Full-Diff Independent Review",
       "reference": "Runs typecheck/build/tests, feeds real errors + full git diff to Reviewer",
-      "current": "Real backend-controlled lifecycle (intentClassifier.cjs, contextEngine.cjs, permissionPolicy.cjs, hooksEngine.cjs): 7 intents (read-only explain/investigate/review/plan, confirm_destructive, execute_quick/execute_complex), honors requirePlanApproval even in turbo, attaches git diff on review, runs typecheck/build/tests + independent full-diff review, tracks intent/modelsUsed/agentsUsed/rulesLoaded/hooksTriggered/autoModelReason.",
+      "current": "Single-authority backend lifecycle (intentClassifier.cjs, contextEngine.cjs, permissionPolicy.cjs, hooksEngine.cjs): 7 intents (incl. uncommitted/staged review), smart single_agent fast-track for quick edits, zero-diff review skip, compact child context, Ollama /api/ps active-model monitoring, loopback 127.0.0.1 OpenCode binding, and full metrics tracking.",
       "status": "Working",
       "severity": "P1",
-      "evidence": "T-20 (13/13 intents, destructive gate, routing), S01-S05 PASS, S07 PASS, S08 PASS (79s, awaiting_approval observed in turbo), S09 PASS (206s, 5 specialists), S10 PASS. See docs/reports/2026-12-20-end-to-end-execution-and-parity.md.",
-      "missing": "S14 PNG vision test failed on opencode/nemotron-3.5-super-vl-free",
-      "testId": "T-02, T-05, T-06, T-15, T-17, T-20"
+      "evidence": "RW-01 to RW-10: 10/10 PASS (incl. RW-02 auto-fix, RW-05 app from scratch, RW-07 approval gate, RW-08 5-specialist Max Team, RW-09 3/3 review bugs w/ failover, RW-10 cancel+continue). RW-11: 6/6 free cloud models PASS. See docs/reports/2026-12-20-real-world-validation-and-optimization.md.",
+      "missing": "ollama/qwen3-coder:30b offline RW-11 failed assertion after 19m53s; free-cloud S14 PNG vision failed",
+      "testId": "T-02, T-05, T-06, T-15, T-17, T-20, T-22"
     },
     {
       "id": "AG-ORCH-02",
@@ -206,12 +206,12 @@
       "category": "Quality",
       "name": "Live Antigravity Parity Dashboard & Regression Suite",
       "reference": "In-app live matrix, telemetry, test runner, visual audit",
-      "current": "Live ParityDashboardView, telemetry tracking, npm run verify, run_regression_suite.mjs (T-01..T-21), run_e2e_acceptance_suite.mjs (S01-S15), paidModelAudit.cjs (real /api/credential activation & verification, budget-capped), and Electron visual audit (21 checks incl. turnGroupingAndPromptCleanliness).",
+      "current": "Live ParityDashboardView, telemetry tracking, npm run verify, run_regression_suite.mjs (T-01..T-22), run_real_world_validation.mjs (RW-01..RW-11), modelCatalogPolicy.cjs (16 non-useful models pruned), and Electron visual audit (19/20 PASS, CONSOLE_ERRORS=0).",
       "status": "Working",
       "severity": "P2",
-      "evidence": "npm.cmd run verify PASS; --quick 19/19 PASS (2 skipped) incl. T-21; visual audit 18/20 PASS (CONSOLE_ERRORS=0, modelPickerAudit=true, turnGrouping=true) + screenshots 23/24; S01-S05, S07, S08, S09, S10 PASS; Paid Tier 1 audit (Dozy IO / AQ.A••••6geg) passed 8/8 coding & flagship models + Vision 502 (₹92.49 est. / ₹250 cap), Free key AQ.A••••F3aw restored & verified.",
-      "missing": "Deep Research agents return HTTP 400 (agent ID, not chat model); free-cloud S14 PNG vision failed; hoverAndFriendlyError synthetic hover opacity 0 (height unchanged 59.5); agentActivityRecovery needs seeded CLI run IDs",
-      "testId": "T-01..T-21"
+      "evidence": "npm.cmd run verify PASS; --quick 20/20 PASS (2 skipped) incl. T-21 & T-22; visual audit 19/20 PASS (CONSOLE_ERRORS=0, hasExcludedModels=false, hoverAndFriendlyError=true, turnGrouping=true) + screenshots 25/26; RW-01..RW-10 10/10 PASS; RW-11 6/6 free cloud PASS.",
+      "missing": "ollama/qwen3-coder:30b offline RW-11 failed assertion after 19m53s; free-cloud S14 PNG vision failed; agentActivityRecovery needs seeded CLI run IDs",
+      "testId": "T-01..T-22"
     },
     {
       "id": "AG-VOICE-01",

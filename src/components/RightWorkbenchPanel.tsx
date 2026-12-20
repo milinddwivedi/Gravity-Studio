@@ -216,6 +216,7 @@ interface RightWorkbenchPanelProps {
   onOpenSideQuestionTab: (quote?: string) => void;
   onOpenBrowserUrl: (url: string) => void;
   onOpenPluginsView: () => void;
+  playwrightConnected?: boolean;
   workspaceFiles: string[];
   changedFilesCount: number;
   backgroundTasks: BackgroundTaskEntry[];
@@ -294,6 +295,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     onOpenSideQuestionTab,
     onOpenBrowserUrl,
     onOpenPluginsView,
+    playwrightConnected,
     workspaceFiles,
     changedFilesCount,
     backgroundTasks,
@@ -2931,6 +2933,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
               onRemoveCustomBookmark={onRemoveCustomBookmark}
               isActive={activeTab.kind === 'browser'}
               onNotify={onNotify}
+              playwrightConnected={playwrightConnected}
             />
           </div>
         )}

@@ -229,9 +229,7 @@ async function runPaidModelAudit({ appRoot, geminiVault }) {
     { key: 'google/gemini-3.1-pro-preview', mode: 'flagship' },
     { key: 'google/gemini-3.1-pro-preview-customtools', mode: 'coding' },
     { key: 'google/gemini-pro-latest', mode: 'coding' },
-    { key: 'google/gemini-3.6-flash', mode: 'coding' },
-    { key: 'google/deep-research-preview-04-2026', mode: 'ping' },
-    { key: 'google/deep-research-max-preview-04-2026', mode: 'ping' }
+    { key: 'google/gemini-3.6-flash', mode: 'coding' }
   ];
 
   const runScenario = async (modelKey, scenario, dir, prompt, { files = undefined, readOnlyCheck = false, expectVerify = false, visionCheck = false, timeoutMs = 120_000 } = {}) => {

@@ -36,6 +36,7 @@ interface BrowserPanelProps {
   onRemoveCustomBookmark?: (url: string) => void;
   isActive?: boolean;
   onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
+  playwrightConnected?: boolean;
 }
 
 const DEFAULT_BOOKMARKS = [
@@ -79,7 +80,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   onAddCustomBookmark,
   onRemoveCustomBookmark,
   isActive = true,
-  onNotify
+  onNotify,
+  playwrightConnected
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const historyPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -997,8 +999,16 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                 setAgentGoal('');
               }
             }}
-            placeholder="AI Browser Agent task (Playwright MCP)..."
-            title="Sends this URL & console errors to the AI Browser Agent in Chat"
+            placeholder={
+              playwrightConnected === false
+                ? 'Playwright MCP disabled — enable in Plugins...'
+                : 'AI Browser Agent task (Playwright MCP)...'
+            }
+            title={
+              playwrightConnected === false
+                ? 'Playwright MCP is currently disabled. Enable it in Plugins before running browser agent tasks.'
+                : 'Sends this URL & console errors to the AI Browser Agent in Chat'
+            }
           />
           <button
             className="m3-btn m3-btn-tonal"

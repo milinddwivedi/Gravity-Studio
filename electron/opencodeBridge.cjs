@@ -14,6 +14,8 @@ const {
 const { parseStructuredToolCall, executeWorkspaceTool } = require('./localToolFallback.cjs');
 const { loadProfiles, AUTO_MODEL_KEY } = require('./modelCapabilityProfiles.cjs');
 const { runPreActionHooks, runPostActionHooks } = require('./hooksEngine.cjs');
+const { EXCLUDED_MODEL_KEYS, isExcludedModelKey } = require('./modelCatalogPolicy.cjs');
+const { checkOllamaActiveModel } = require('./ollamaManager.cjs');
 
 const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
@@ -26,8 +28,7 @@ const DEFAULT_FAILOVER_CHAIN = [
   { providerID: 'opencode', id: 'hy4-flash-free', label: 'HY4 Flash Free' },
   { providerID: 'opencode', id: 'iceman-free', label: 'Iceman Free' },
   { providerID: 'opencode', id: 'muse-ember-1.1-free', label: 'Muse Ember 1.1 Free' },
-  { providerID: 'opencode', id: 'tidepool-alpha-free', label: 'Tidepool Alpha Free' },
-  { providerID: 'ollama', id: 'qwen2.5-coder:3b', label: 'Offline Coding - Qwen 2.5 Coder 3B' }
+  { providerID: 'ollama', id: 'qwen3-coder:30b', label: 'Qwen 3 Coder 30B (MoE Pro)' }
 ];
 
 const LOCAL_STRUCTURED_TOOL_GUIDE = [
@@ -114,11 +115,21 @@ function fingerprintMessages(messages, existingIds) {
     .map((message) => {
       const parts = (message.content || []).map((part) => {
         const text = String(part.text || '');
+        const reasoning = String(part.reasoning || '');
         const output = typeof part.state?.output === 'string' ? part.state.output : '';
-        return [part.type, part.name, part.state?.status, text.length, text.slice(-48), output.length,
-          part.state?.error ? String(part.state.error).slice(0, 48) : ''].join(':');
+        return [
+          part.type,
+          part.name,
+          part.state?.status,
+          text.length,
+          text.slice(-48),
+          reasoning.length,
+          reasoning.slice(-32),
+          output.length,
+          part.state?.error ? String(part.state.error).slice(0, 48) : ''
+        ].join(':');
       }).join('|');
-      return `${message.id}:${message.time?.updated || ''}:${message.time?.completed || ''}:${parts}`;
+      return `${message.id}:${message.time?.updated || ''}:${message.time?.completed || ''}:${message.retry?.attempt || 0}:${parts}`;
     })
     .join('\n');
 }
@@ -238,7 +249,7 @@ class OpencodeBridge {
       OLLAMA_CONTEXT_LENGTH: process.env.OLLAMA_CONTEXT_LENGTH || String(getConfiguredContextLength())
     };
 
-    this.proc = spawn(cliPath, ['serve', '--port', String(this.port)], {
+    this.proc = spawn(cliPath, ['serve', '--hostname', '127.0.0.1', '--port', String(this.port)], {
       cwd: this.cwd,
       env,
       windowsHide: true,
@@ -510,12 +521,6 @@ class OpencodeBridge {
         bestFor: 'Gemini 3 Flash coding & agentic tool calling',
         rank: 10
       },
-      'google/gemini-flash-latest': {
-        name: 'Google Gemini Flash Latest (Legacy Alias)',
-        badge: 'Google AI Studio · Legacy Alias',
-        bestFor: 'Legacy Flash alias (prefer Gemini 4 Neon / Hydrogen)',
-        rank: 11
-      },
       'google/gemini-3.5-flash-lite': {
         name: 'Google Gemini 3.5 Flash-Lite',
         badge: 'Google Gemini · Fast',
@@ -534,48 +539,6 @@ class OpencodeBridge {
         bestFor: 'Rolling alias for lightweight Gemini Flash-Lite',
         rank: 14
       },
-      'google/gemini-2.5-flash-lite': {
-        name: 'Google Gemini 2.5 Flash-Lite',
-        badge: 'Google Gemini · Fast',
-        bestFor: 'Older lightweight Flash-Lite model',
-        rank: 15
-      },
-      'google/gemma-4-31b-it': {
-        name: 'Google Gemma 4 31B IT',
-        badge: 'Google Gemini · Open-Weight',
-        bestFor: 'Open-weight 31B model hosted on Google AI Studio',
-        rank: 16
-      },
-      'google/gemma-4-26b-a4b-it': {
-        name: 'Google Gemma 4 26B A4B IT',
-        badge: 'Google Gemini · Open-Weight',
-        bestFor: 'Open-weight 26B MoE model hosted on Google AI Studio',
-        rank: 17
-      },
-      'google/gemini-helium': {
-        name: 'Google Gemini Helium',
-        badge: 'Google Gemini · Experimental',
-        bestFor: 'Experimental Gemini model from Google AI Studio',
-        rank: 40
-      },
-      'google/deep-research-max-preview-04-2026': {
-        name: 'Google Deep Research Max (Preview)',
-        badge: 'Google Gemini · Research',
-        bestFor: 'Specialized long-form web research (not a coding agent)',
-        rank: 85
-      },
-      'google/deep-research-preview-04-2026': {
-        name: 'Google Deep Research (Preview)',
-        badge: 'Google Gemini · Research',
-        bestFor: 'Specialized long-form research (not a coding agent)',
-        rank: 86
-      },
-      'google/gemini-robotics-er-2-preview': {
-        name: 'Google Gemini Robotics ER 2 (Preview)',
-        badge: 'Google Gemini · Specialized',
-        bestFor: 'Specialized robotics/embodied reasoning (not for coding)',
-        rank: 90
-      },
       'opencode/deepseek-v4.1-flash-free': {
         name: 'DeepSeek V4.1 Flash Free',
         badge: 'Free Cloud · Private',
@@ -590,8 +553,8 @@ class OpencodeBridge {
       },
       'opencode/nemotron-3.5-super-vl-free': {
         name: 'Nemotron 3.5 Super VL Free',
-        badge: 'Free Cloud · Sees Images',
-        bestFor: 'UI design, websites, and analyzing browser screenshots',
+        badge: 'Free Cloud · Coding',
+        bestFor: 'Verified free cloud coding & UI edits',
         rank: 4
       },
       'opencode/nemotron-3.5-lightning-free': {
@@ -636,59 +599,11 @@ class OpencodeBridge {
         bestFor: 'Free cloud coding & planning backup',
         rank: 11
       },
-      'opencode/tidepool-alpha-free': {
-        name: 'Tidepool Alpha Free',
-        badge: 'Free Cloud · Backup',
-        bestFor: 'Free cloud experimental backup',
-        rank: 12
-      },
       'ollama/qwen3-coder:30b': {
         name: 'Qwen 3 Coder 30B (MoE)',
         badge: 'Offline · Coding #1',
-        bestFor: 'Best verified local coding & planning model (30.5B MoE, 3m58s check)',
+        bestFor: 'Best verified local coding & planning model (30.5B MoE, 3.3B active, 11.45 tok/s)',
         rank: 54
-      },
-      'ollama/devstral:24b': {
-        name: 'Devstral 24B',
-        badge: 'Offline · SWE',
-        bestFor: 'Software engineering & planning model (14.9 GB, slower on CPU/RAM)',
-        rank: 55
-      },
-      'ollama/qwen3:14b': {
-        name: 'Qwen 3 14B',
-        badge: 'Offline · Reasoning',
-        bestFor: 'Mid-size local reasoning & planning model',
-        rank: 56
-      },
-      'ollama/qwen2.5-coder:14b': {
-        name: 'Qwen 2.5 Coder 14B',
-        badge: 'Offline · Coding',
-        bestFor: 'Mid-size local coding model',
-        rank: 57
-      },
-      'ollama/qwen3:8b': {
-        name: 'Qwen 3 8B',
-        badge: 'Offline · Everyday Coding',
-        bestFor: 'Balanced local coding model (6.2 GB; verified earlier in 8m18s)',
-        rank: 58
-      },
-      'ollama/qwen2.5-coder:7b': {
-        name: 'Qwen 2.5 Coder 7B',
-        badge: 'Offline · Coding',
-        bestFor: 'Lightweight 7B local coding model',
-        rank: 59
-      },
-      'ollama/qwen2.5-coder:3b': {
-        name: 'Qwen 2.5 Coder 3B',
-        badge: 'Offline · Fast Tiny',
-        bestFor: 'Fast GPU-only helper (2.2 GB VRAM); not reliable for full coding tasks',
-        rank: 62
-      },
-      'ollama/qwen3:1.7b': {
-        name: 'Qwen 3 1.7B',
-        badge: 'Offline · Fast Tiny',
-        bestFor: 'Ultra-light GPU-only helper (2.0 GB VRAM, 93 tok/s); short prompts only',
-        rank: 63
       },
       'openrouter/openrouter/free': {
         name: 'OpenRouter Auto Free Router',
@@ -726,7 +641,7 @@ class OpencodeBridge {
       const isOffline = providerID === 'ollama';
       const isGoogle = providerID === 'google';
       const profile = profiles[key];
-      if (key === 'google/gemini-2.5-flash-lite' || profile?.retired) return;
+      if (isExcludedModelKey(key) || profile?.retired) return;
       const license = isOffline ? licenseInfo(key) : null;
       const isProviderFree = providerID === 'opencode' && /(?:^|[-/:])free(?:$|[-/:])/i.test(id);
       const { category, categoryLabel } = classifyModelCategory(key, providerID, id);
@@ -750,13 +665,31 @@ class OpencodeBridge {
             ? 'verified-chat'
             : freeTierZeroQuota
               ? 'paid-only-on-free'
-              : paidVerifiedCoding
-                ? 'verified-coding'
-                : paidVerifiedChat
-                  ? 'verified-chat'
-                  : profile?.status === 'tested'
-                    ? 'failed'
+              : profile?.status === 'tested'
+                ? 'failed'
+                : paidVerifiedCoding
+                  ? 'verified-coding'
+                  : paidVerifiedChat
+                    ? 'verified-chat'
                     : 'untested';
+      const cleanSummary = (() => {
+        const raw = String(profile?.summary || '').trim();
+        if (!raw) return '';
+        if (/503|high demand|overloaded|service unavailable/i.test(raw)) {
+          return paidVerifiedCoding
+            ? 'Temporarily busy on Free tier (503). Verified on your Paid key.'
+            : 'Temporarily busy on Free tier (Google 503). Try again later.';
+        }
+        if (/stopped making progress|timed out|timeout/i.test(raw)) {
+          return paidVerifiedCoding
+            ? 'Timed out on Free tier. Verified on your Paid key.'
+            : 'Timed out during Free-tier test — retry or pick another model.';
+        }
+        if (raw.includes('{') && raw.includes('}')) {
+          return 'Could not complete Free-tier test — see Model details or switch keys.';
+        }
+        return raw;
+      })();
       models.push({
         key,
         providerID,
@@ -772,7 +705,7 @@ class OpencodeBridge {
               ? 'Google Gemini · Account terms apply'
               : 'Cloud Model'),
         bestFor:
-          (profile?.status === 'tested' && profile.summary) || (isOffline ? 'Not tested by Gravity Studio yet.' : meta?.bestFor) ||
+          (profile?.status === 'tested' && cleanSummary) || (isOffline ? 'Not tested by Gravity Studio yet.' : meta?.bestFor) ||
           (isOffline
             ? 'Not tested by Gravity Studio yet.'
             : isGoogle
@@ -820,6 +753,7 @@ class OpencodeBridge {
         }
       }
       for (const m of localStatus.models || []) {
+        if (isExcludedModelKey(`ollama/${m.name}`)) continue;
         const capability = await inspectOllamaModel(m.name);
         addLine(`ollama/${m.name}`, capability.available ? {
           runtimeReady: true,
@@ -879,10 +813,11 @@ class OpencodeBridge {
       'google/gemini-3.8-flash',
       'google/gemini-3.1-pro-preview'
     ];
-    const sourceKeys =
+    const sourceKeys = (
       this.cachedGoogleCodingModels && this.cachedGoogleCodingModels.length > 0
         ? this.cachedGoogleCodingModels
-        : fallbackKeys;
+        : fallbackKeys
+    ).filter((k) => !isExcludedModelKey(k));
     return sourceKeys.slice(0, limit).map((key) => {
       const ref = parseModelRef(key);
       return {
@@ -1247,9 +1182,26 @@ class OpencodeBridge {
     let lastProgressAt = start;
     let lastFingerprint = '';
     let lastProgressEventAt = 0;
+    let lastOllamaPsPollAt = 0;
+    let ollamaActiveModel = null;
     let finalCompletedAt = null;
+    let firstResponseAt = null;
+    let maxRetryAttempt = 0;
+    const filesInspected = new Set();
+    const filesModified = new Set();
+    const completedToolIds = new Set();
     const idleWaitMs = Number(opts.idleWaitMs) > 0 ? Number(opts.idleWaitMs) : timeoutMs;
     const lastToolStates = new Map();
+    const isLocalModel = String(opts.modelKey || '').startsWith('ollama/');
+
+    const buildMetrics = () => ({
+      timeToFirstResponseMs: firstResponseAt !== null ? Math.max(0, firstResponseAt - start) : null,
+      elapsedMs: Date.now() - start,
+      toolCallCount: completedToolIds.size || lastToolStates.size,
+      retryCount: maxRetryAttempt,
+      filesInspected: Array.from(filesInspected),
+      filesModified: Array.from(filesModified)
+    });
 
     while (Date.now() - start < timeoutMs) {
       if (isCancelled && isCancelled()) {
@@ -1257,7 +1209,8 @@ class OpencodeBridge {
           messages: [],
           assistant: null,
           hasOutput: false,
-          error: { type: 'aborted', message: 'Stopped by user' }
+          error: { type: 'aborted', message: 'Stopped by user' },
+          metrics: buildMetrics()
         };
       }
       const [messages, permissions] = await Promise.all([
@@ -1282,6 +1235,39 @@ class OpencodeBridge {
       }
       const newAssistants = newMessages.filter((m) => m.type === 'assistant');
       const latest = newAssistants[newAssistants.length - 1];
+
+      // Track first response, tool files, retries & thinking state across all assistant messages
+      let hasTextOutput = false;
+      let hasReasoning = false;
+      for (const msg of newAssistants) {
+        const ra = Number(msg?.retry?.attempt || 0);
+        if (ra > maxRetryAttempt) maxRetryAttempt = ra;
+        for (let idx = 0; idx < (msg.content || []).length; idx++) {
+          const part = msg.content[idx];
+          if (part.type === 'text' && part.text && part.text.trim()) {
+            hasTextOutput = true;
+            if (firstResponseAt === null) firstResponseAt = Date.now();
+          } else if (part.type === 'reasoning' || (typeof part.reasoning === 'string' && part.reasoning.trim())) {
+            hasReasoning = true;
+            if (firstResponseAt === null) firstResponseAt = Date.now();
+          } else if (part.type === 'tool') {
+            if (firstResponseAt === null) firstResponseAt = Date.now();
+            const partId = `${msg.id || 'a'}:${part.id || idx}`;
+            const rawStatus = String(part.state?.status || '').toLowerCase();
+            if (!['running', 'streaming', 'pending'].includes(rawStatus)) {
+              completedToolIds.add(partId);
+            }
+            const tName = String(part.name || '').toLowerCase();
+            const tInput = part.state?.input && typeof part.state.input === 'object' ? part.state.input : {};
+            const tTarget = String(tInput.filePath || tInput.path || '').trim();
+            if (tTarget) {
+              if (/^(edit|write|patch|create|delete)/.test(tName)) filesModified.add(tTarget);
+              else if (/^(read|list|glob|find|grep|search)/.test(tName)) filesInspected.add(tTarget);
+            }
+          }
+        }
+      }
+
       const retryErr = latest?.retry?.error;
       if (retryErr) {
         const retryWaitMs = Math.max(
@@ -1293,10 +1279,15 @@ class OpencodeBridge {
           isZeroFreeTierQuotaError(retryErr) ||
           isRetiredModelError(retryErr) ||
           retryWaitMs > 25_000 ||
-          (attempt >= 2 && (Number(retryErr.status) === 429 || /rate-limit|free-limit|invalid-request/i.test(String(retryErr.type || ''))))
+          (attempt >= 2 && (
+            Number(retryErr.status) === 429 ||
+            Number(retryErr.status) === 503 ||
+            /rate-limit|free-limit|invalid-request/i.test(String(retryErr.type || '')) ||
+            /high demand|overloaded|service unavailable/i.test(String(retryErr.message || ''))
+          ))
         ) {
           await this.interruptSession(sessionID).catch(() => {});
-          return { messages, assistant: latest, hasOutput: false, error: retryErr };
+          return { messages, assistant: latest, hasOutput: false, error: retryErr, metrics: buildMetrics() };
         }
       }
       const hasIdleAfter = newMessages.some((m) => m.type === 'idle');
@@ -1323,8 +1314,32 @@ class OpencodeBridge {
         0
       );
 
-      if (Date.now() - lastProgressEventAt >= 15_000) {
+      // For local Ollama models, verify whether Ollama /api/ps is actively running the model
+      if (isLocalModel && Date.now() - lastProgressAt >= 15_000 && Date.now() - lastOllamaPsPollAt >= 15_000) {
+        lastOllamaPsPollAt = Date.now();
+        try {
+          const ps = await checkOllamaActiveModel(1500);
+          ollamaActiveModel = ps.active ? (ps.models[0]?.name || opts.modelKey) : null;
+        } catch {
+          ollamaActiveModel = null;
+        }
+      } else if (!isLocalModel || Date.now() - lastProgressAt < 15_000) {
+        ollamaActiveModel = null;
+      }
+
+      if (Date.now() - lastProgressEventAt >= 5_000) {
         lastProgressEventAt = Date.now();
+        const activeState = retryErr
+          ? 'retrying'
+          : activeToolCount > 0
+            ? 'running_tools'
+            : hasTextOutput
+              ? 'streaming'
+              : ollamaActiveModel
+                ? 'local_generating'
+                : hasReasoning
+                  ? 'thinking'
+                  : 'preparing';
         const progress = {
           type: 'model-progress',
           sessionID,
@@ -1332,8 +1347,12 @@ class OpencodeBridge {
           model: opts.modelKey || '',
           elapsedMs: Date.now() - start,
           sinceLastProgressMs: Date.now() - lastProgressAt,
-          hasOutput: newAssistants.some((msg) => (msg.content || []).some((part) => part.type === 'text' && part.text?.trim())),
+          timeToFirstTokenMs: firstResponseAt !== null ? Math.max(0, firstResponseAt - start) : null,
+          hasOutput: hasTextOutput,
           activeToolCount,
+          completedToolCount: completedToolIds.size,
+          activeState,
+          ollamaActiveModel,
           maxWaitMs: timeoutMs,
           idleWaitMs
         };
@@ -1385,7 +1404,8 @@ class OpencodeBridge {
           messages,
           assistant: fallbackAssistant,
           hasOutput: true,
-          error: null
+          error: null,
+          metrics: buildMetrics()
         };
       }
 
@@ -1427,19 +1447,22 @@ class OpencodeBridge {
             messages,
             assistant: null,
             hasOutput: false,
-            error: 'Model ended turn without a reply'
+            error: 'Model ended turn without a reply',
+            metrics: buildMetrics()
           };
         }
         return {
           messages,
           assistant: bestAssistant,
           hasOutput: hasTextOrTool,
-          error: errInfo
+          error: errInfo,
+          metrics: buildMetrics()
         };
       }
 
       const idleForMs = Date.now() - lastProgressAt;
-      if (activeToolCount === 0 && idleForMs >= idleWaitMs) {
+      // Only trigger idle stall timeout if Ollama does NOT confirm an active model running in memory
+      if (activeToolCount === 0 && idleForMs >= idleWaitMs && !ollamaActiveModel) {
         await this.interruptSession(sessionID).catch(() => {});
         throw new Error(`The model stopped making progress after ${Math.ceil(idleForMs / 60_000)} minutes. The request is still safe to retry.`);
       }
@@ -1484,10 +1507,8 @@ class OpencodeBridge {
           installedLocal = (status.models || []).map((m) => String(m.name || '').trim()).filter(Boolean);
         } catch {}
       }
-      const prefOrder = [
-        'qwen3-coder:30b', 'devstral:24b', 'qwen3:14b', 'qwen2.5-coder:14b',
-        'qwen3:8b', 'qwen2.5-coder:7b', 'qwen3:1.7b', 'qwen2.5-coder:3b'
-      ];
+      const prefOrder = ['qwen3-coder:30b'];
+      installedLocal = installedLocal.filter((tag) => !isExcludedModelKey(`ollama/${tag}`));
       installedLocal.sort((a, b) => {
         const ia = prefOrder.indexOf(a);
         const ib = prefOrder.indexOf(b);
@@ -1502,14 +1523,16 @@ class OpencodeBridge {
       const googleBackups =
         process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY
           ? this.getBestGoogleModels(5).filter((item) => {
+              const key = `${item.providerID}/${item.id}`;
+              if (isExcludedModelKey(key)) return false;
               if (allowPaidModels) return true;
-              const p = loadedProfiles[`${item.providerID}/${item.id}`];
+              const p = loadedProfiles[key];
               return !p?.freeTierZeroQuota && !p?.retired;
             })
           : [];
       const cloudBackups = [
         ...googleBackups,
-        ...DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID !== 'ollama')
+        ...DEFAULT_FAILOVER_CHAIN.filter((item) => item.providerID !== 'ollama' && !isExcludedModelKey(`${item.providerID}/${item.id}`))
       ].slice(0, 5);
       const backups = reqIsOffline
         ? dynamicLocalBackups
@@ -1542,18 +1565,49 @@ class OpencodeBridge {
     let lastAttemptedModelKey = null;
     let rotatedFreeKeys = 0;
     let triedPaidFallback = false;
+    const aggMetrics = {
+      timeToFirstResponseMs: null,
+      modelCallCount: 0,
+      toolCallCount: 0,
+      retryCount: 0,
+      filesInspected: new Set(),
+      filesModified: new Set()
+    };
+    const mergeTurnMetrics = (m) => {
+      if (!m) return;
+      if (aggMetrics.timeToFirstResponseMs === null && Number.isFinite(m.timeToFirstResponseMs)) {
+        aggMetrics.timeToFirstResponseMs = m.timeToFirstResponseMs;
+      }
+      aggMetrics.toolCallCount += Number(m.toolCallCount || 0);
+      aggMetrics.retryCount += Number(m.retryCount || 0);
+      for (const f of m.filesInspected || []) aggMetrics.filesInspected.add(f);
+      for (const f of m.filesModified || []) aggMetrics.filesModified.add(f);
+    };
+    const snapshotMetrics = () => ({
+      timeToFirstResponseMs: aggMetrics.timeToFirstResponseMs,
+      modelCallCount: aggMetrics.modelCallCount,
+      toolCallCount: aggMetrics.toolCallCount,
+      retryCount: aggMetrics.retryCount,
+      filesInspected: Array.from(aggMetrics.filesInspected),
+      filesModified: Array.from(aggMetrics.filesModified)
+    });
     this.activeRequestCount += 1;
     try {
       for (let i = 0; i < orderedCandidates.length; i++) {
         if (typeof isCancelled === 'function' && isCancelled()) {
-          return { ok: false, aborted: true, error: 'Stopped by user', messages: [] };
+          return { ok: false, aborted: true, error: 'Stopped by user', messages: [], metrics: snapshotMetrics() };
         }
         const candidate = orderedCandidates[i];
         const candidateKey = `${candidate.providerID}/${candidate.id}`;
         const waitPolicy = getModelWaitPolicy(candidate, requestedTimeoutMs);
         if (i > 0 && !requestedTimeoutMs) {
-          const fallbackMaxMs = candidate.providerID === 'ollama' ? 8 * 60_000 : 4 * 60_000;
-          const fallbackIdleMs = candidate.providerID === 'ollama' ? 4 * 60_000 : 2 * 60_000;
+          const size = Number(String(candidate.id || '').match(/(?:^|[:\-])(\d+(?:\.\d+)?)b/i)?.[1] || 0);
+          const fallbackMaxMs = candidate.providerID === 'ollama'
+            ? (size >= 24 ? 25 * 60_000 : 15 * 60_000)
+            : 6 * 60_000;
+          const fallbackIdleMs = candidate.providerID === 'ollama'
+            ? (size >= 24 ? 12 * 60_000 : 8 * 60_000)
+            : 3 * 60_000;
           waitPolicy.maxWaitMs = Math.min(waitPolicy.maxWaitMs, fallbackMaxMs);
           waitPolicy.idleWaitMs = Math.min(waitPolicy.idleWaitMs, fallbackIdleMs);
           waitPolicy.label = `${Math.ceil(waitPolicy.maxWaitMs / 60_000)} minute fallback window`;
@@ -1597,6 +1651,7 @@ class OpencodeBridge {
             model: candidateKey,
             label: candidate.label
           });
+          aggMetrics.modelCallCount += 1;
           await this.sendPrompt({
             sessionID,
             text: candidateText,
@@ -1620,6 +1675,7 @@ class OpencodeBridge {
             onActivity,
             onProgress
           });
+          mergeTurnMetrics(initialResult.metrics);
           let turnResult = initialResult;
           if (candidate.providerID === 'ollama' && !initialResult.error && initialResult.hasOutput) {
             const MAX_FALLBACK_TOOLS = 8;
@@ -1846,7 +1902,8 @@ class OpencodeBridge {
             messages: result.messages,
             assistant: result.assistant,
             model: candidate,
-            failedOverFrom: i > 0 ? `${currentModel.providerID}/${currentModel.id}` : null
+            failedOverFrom: i > 0 ? `${currentModel.providerID}/${currentModel.id}` : null,
+            metrics: snapshotMetrics()
           };
         } catch (err) {
           if (isAbortedError(err) || (typeof isCancelled === 'function' && isCancelled())) {
@@ -2178,5 +2235,7 @@ module.exports = {
   classifyModelCategory,
   scoreGoogleCodingModel,
   rankGoogleCodingModels,
+  EXCLUDED_MODEL_KEYS,
+  isExcludedModelKey,
   DEFAULT_FAILOVER_CHAIN
 };

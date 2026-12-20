@@ -520,7 +520,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
               <ChevronDown size={12} style={{ opacity: 0.65, flexShrink: 0 }} />
             </div>
             <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-              {versionHovered ? 'Click for updates & info' : 'Antigravity Edition · Free'}
+              {versionHovered ? 'Click for updates & info' : 'Antigravity Edition'}
             </div>
           </div>
         </button>
@@ -571,7 +571,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)', lineHeight: 1.45 }}>
               Engine: OpenCode {engineVersion ? `v${engineVersion}` : 'Ready'}
               <br />
-              Offline GPU: {ollamaReady ? 'Ollama Active (100% GPU)' : 'Offline'}
+              Local AI: {ollamaReady ? 'Ollama Ready' : 'Offline'}
               {updateInfo && (
                 <>
                   <br />
@@ -1183,18 +1183,6 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
         >
           <Sparkles size={13} />
           Enhance App
-        </button>
-        <button
-          onClick={() => onNavigate('plugins')}
-          className="m3-chip"
-          style={{
-            height: 30,
-            borderRadius: 10,
-            background: activeNav === 'plugins' ? 'var(--md-sys-color-secondary-container)' : undefined
-          }}
-          title="GitHub, Vercel & Supabase Plugins"
-        >
-          <Plug size={13} />
         </button>
       </div>
     </aside>

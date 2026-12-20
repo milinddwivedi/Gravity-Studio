@@ -92,7 +92,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
   checkUpdates: () => ipcRenderer.invoke('app:check-updates'),
   readProjectDoc: (payload) => ipcRenderer.invoke('project-doc:read', payload),
   writeProjectDoc: (payload) => ipcRenderer.invoke('project-doc:write', payload),
-  listPlugins: () => ipcRenderer.invoke('plugins:list'),
+  listPlugins: (options) => ipcRenderer.invoke('plugins:list', options),
   togglePluginMcp: (payload) => ipcRenderer.invoke('plugins:toggle-mcp', payload),
   connectPluginToken: (payload) => ipcRenderer.invoke('plugins:connect-token', payload),
   launchGitHubLogin: () => ipcRenderer.invoke('plugins:github-login'),
@@ -101,6 +101,7 @@ contextBridge.exposeInMainWorld('gravityAPI', {
 
   // Cloud API Keys & Local Ollama Downloader
   connectProviderKey: (payload) => ipcRenderer.invoke('provider:connect-key', payload),
+  getProviderKeyStatus: () => ipcRenderer.invoke('provider:key-status'),
   listGeminiKeys: () => ipcRenderer.invoke('gemini-keys:list'),
   addGeminiKey: (payload) => ipcRenderer.invoke('gemini-keys:add', payload),
   activateGeminiKey: (payload) => ipcRenderer.invoke('gemini-keys:activate', payload),

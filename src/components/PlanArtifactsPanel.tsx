@@ -93,7 +93,8 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 14, gap: 10 }}>
-      {/* Live Orchestration Checklist */}
+      {/* Live Orchestration Checklist (only shown when a run is active or has finished state) */}
+      {orchestration && (
       <div className="m3-card" style={{ padding: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13.5 }}>
@@ -222,6 +223,7 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Ground-Truth Auto-Check Card */}
       <div className="m3-card" style={{ padding: 12 }}>

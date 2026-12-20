@@ -6,6 +6,7 @@ const path = require('path');
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
 const PROFILES_FILE = path.join(DATA_DIR, 'local-model-capability-profiles.json');
 const AUTO_MODEL_KEY = 'gravity/auto';
+const { isExcludedModelKey } = require('./modelCatalogPolicy.cjs');
 
 function loadProfiles(filePath = PROFILES_FILE) {
   try {
@@ -125,7 +126,7 @@ function scoreCandidateForTask(model, profile, task, activeGeminiTier) {
 function buildRoleModels(models, profiles, preference, activeGeminiTier) {
   const pick = (task, fallbackKey) => {
     const allowed = models
-      .filter((m) => m?.key && m.key !== AUTO_MODEL_KEY)
+      .filter((m) => m?.key && m.key !== AUTO_MODEL_KEY && !isExcludedModelKey(m.key))
       .filter((m) => preference === 'either' || (preference === 'offline') === Boolean(m.isOffline))
       .filter((m) => (m.isOffline ? m.runtimeReady !== false : true))
       .filter((m) => !(m.providerID === 'google' && activeGeminiTier !== 'paid' && (m.freeTierZeroQuota || profiles[m.key]?.freeTierZeroQuota)))
@@ -154,7 +155,7 @@ function recommendModel({
   const task = classifyTask(prompt, { hasImage });
   const allowedPreference = ['offline', 'online'].includes(preference) ? preference : 'either';
   const eligible = models
-    .filter((model) => model?.key && model.key !== AUTO_MODEL_KEY)
+    .filter((model) => model?.key && model.key !== AUTO_MODEL_KEY && !isExcludedModelKey(model.key))
     .filter((model) => allowedPreference === 'either' || (allowedPreference === 'offline') === Boolean(model.isOffline))
     .filter((model) => (model.isOffline ? model.runtimeReady !== false : true))
     .filter((model) => !(model.providerID === 'google' && activeGeminiTier !== 'paid' && (model.freeTierZeroQuota || profiles[model.key]?.freeTierZeroQuota)))

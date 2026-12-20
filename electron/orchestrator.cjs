@@ -1,6 +1,7 @@
 const path = require('path');
 const { extractAssistantText } = require('./opencodeBridge.cjs');
 const verifier = require('./verifier.cjs');
+const integrations = require('./integrations.cjs');
 const { classifyIntent, isExplicitReadOnlyPrompt: _isExplicitReadOnly } = require('./intentClassifier.cjs');
 const { evaluatePermission } = require('./permissionPolicy.cjs');
 const { runPreActionHooks } = require('./hooksEngine.cjs');
@@ -452,6 +453,9 @@ class GravityOrchestrator {
     displayPrompt,
     autoFailover = true,
     timeoutMs = null,
+    networkPreference = null,
+    allowPaidModels = null,
+    onModelChange = null,
     runState = null
   }) {
     if (runState?.cancelled) {
@@ -533,8 +537,14 @@ class GravityOrchestrator {
         isChildSession: true,
         emitSessionUpdates: false,
         isCancelled: () => Boolean(runState?.cancelled || saCtrl.cancelled),
-        networkPreference: runState?.networkPreference || 'either',
-        allowPaidModels: Boolean(runState?.allowPaidModels),
+        networkPreference: networkPreference || runState?.networkPreference || 'either',
+        allowPaidModels: allowPaidModels !== null ? Boolean(allowPaidModels) : Boolean(runState?.allowPaidModels),
+        onModelChange: (info) => {
+          if (info?.model) runState?.modelsUsed?.add?.(info.model);
+          if (typeof onModelChange === 'function') {
+            try { onModelChange(info); } catch {}
+          }
+        },
         onActivity: (activity) => {
           const current = this.sideAgents.find((item) => item.id === id);
           const previous = Array.isArray(current?.activities) ? current.activities : [];
@@ -603,6 +613,7 @@ class GravityOrchestrator {
       const summary = fullOutput.replace(/\s+/g, ' ').slice(0, 220);
       const usedModel = res.model ? `${res.model.providerID}/${res.model.id}` : model;
 
+      if (res.metrics && runState?.recordMetrics) runState.recordMetrics(res.metrics);
       return this.upsertSideAgent({
         id,
         sessionID: childSession.id,
@@ -868,7 +879,8 @@ class GravityOrchestrator {
       name: s.name,
       autoMatched: Boolean(s.autoMatched)
     }));
-    const skillContext = buildProgressiveSkillContext(activeSkills);
+    const allProjectSkills = typeof this.store.listSkills === 'function' ? this.store.listSkills(projectDir) : [];
+    const skillContext = buildProgressiveSkillContext(activeSkills, allProjectSkills);
     const gathered = gatherRelevantContext({
       projectDir,
       userPrompt,
@@ -876,11 +888,50 @@ class GravityOrchestrator {
       files
     });
     const repoContext = gathered.contextText;
+    const compactGathered = gatherRelevantContext({
+      projectDir,
+      userPrompt,
+      modelKey: model || models.builder,
+      files,
+      compact: true
+    });
+    const compactRepoContext = compactGathered.contextText;
+    const mcpContextBlock = await Promise.race([
+      integrations.getPluginChatContextSummary(this.bridge, projectDir),
+      new Promise((r) => setTimeout(() => r(''), 1500))
+    ]).catch(() => '');
 
     const startedAt = Date.now();
     const modelsUsedSet = new Set();
     const agentsUsedSet = new Set();
     const hooksTriggered = [];
+    const aggMetrics = {
+      timeToFirstResponseMs: null,
+      modelCallCount: 0,
+      toolCallCount: 0,
+      retryCount: 0,
+      filesInspected: new Set(),
+      filesModified: new Set()
+    };
+    const recordMetrics = (m) => {
+      if (!m) return;
+      if (aggMetrics.timeToFirstResponseMs === null && Number.isFinite(m.timeToFirstResponseMs)) {
+        aggMetrics.timeToFirstResponseMs = m.timeToFirstResponseMs;
+      }
+      aggMetrics.modelCallCount += Number(m.modelCallCount || 0);
+      aggMetrics.toolCallCount += Number(m.toolCallCount || 0);
+      aggMetrics.retryCount += Number(m.retryCount || 0);
+      for (const f of m.filesInspected || []) aggMetrics.filesInspected.add(f);
+      for (const f of m.filesModified || []) aggMetrics.filesModified.add(f);
+    };
+    const getMetricsSnapshot = () => ({
+      timeToFirstResponseMs: aggMetrics.timeToFirstResponseMs,
+      modelCallCount: aggMetrics.modelCallCount,
+      toolCallCount: aggMetrics.toolCallCount,
+      retryCount: aggMetrics.retryCount,
+      filesInspected: Array.from(aggMetrics.filesInspected),
+      filesModified: Array.from(aggMetrics.filesModified)
+    });
     const runState = {
       runId,
       sessionID,
@@ -895,6 +946,7 @@ class GravityOrchestrator {
       effort,
       permissionPreset,
       intent: intentInfo.intent,
+      executionPattern: 'single_agent',
       activeSkillChips,
       autoRoutedAgent,
       autoModelReason: autoModelReason || '',
@@ -904,6 +956,7 @@ class GravityOrchestrator {
       modelsUsed: modelsUsedSet,
       agentsUsed: agentsUsedSet,
       hooksTriggered,
+      recordMetrics,
       reviewVerdict: null,
       reviewSummary: '',
       verificationSummary: null
@@ -924,6 +977,7 @@ class GravityOrchestrator {
           effort,
           permissionPreset,
           intent: intentInfo.intent,
+          executionPattern: runState.executionPattern,
           stage,
           focusText,
           steps: runState.steps,
@@ -934,6 +988,7 @@ class GravityOrchestrator {
           agentsUsed: Array.from(agentsUsedSet),
           rulesLoaded: runState.rulesLoaded.map((r) => r.path),
           hooksTriggered: hooksTriggered.slice(-12),
+          metrics: getMetricsSnapshot(),
           reviewVerdict: runState.reviewVerdict,
           reviewSummary: runState.reviewSummary,
           verificationSummary: runState.verificationSummary,
@@ -951,6 +1006,7 @@ class GravityOrchestrator {
     try {
       // DESTRUCTIVE / DEPLOY CONFIRMATION GATE: Stop BEFORE any edits or tool calls!
       if (intentInfo.requiresConfirmation && !grillOnly) {
+        runState.executionPattern = 'confirmation_gate';
         const confirmSteps = [
           { id: 'confirm', title: 'Confirm high-impact action', status: 'in_progress', model: 'policy' }
         ];
@@ -990,6 +1046,7 @@ class GravityOrchestrator {
 
       // HARD-GATED /grill MODE: Strictly read-only alignment questions, no edits!
       if (grillOnly) {
+        runState.executionPattern = 'grill';
         const steps = [
           { id: 'grill', title: 'Interview & clarify requirements', status: 'in_progress', model: models.planner }
         ];
@@ -1002,6 +1059,7 @@ class GravityOrchestrator {
           `Write all questions directly as numbered Markdown text in your chat reply. DO NOT call the "question" tool or any interactive prompt tool.`,
           `Instead, ask the user 3 to 5 clear, non-technical multiple-choice questions (with a recommended default for each) to clarify exactly what they want before building.`,
           ANTIGRAVITY_STYLE_GUIDE,
+          mcpContextBlock,
           skillContext,
           repoContext,
           `\nUser Request:\n${userPrompt}`
@@ -1026,6 +1084,7 @@ class GravityOrchestrator {
           }
         });
         if (res.model) modelsUsedSet.add(`${res.model.providerID}/${res.model.id}`);
+        recordMetrics(res.metrics);
         if (res.aborted || runState.cancelled) {
           steps[0].status = 'cancelled';
           emitStatus('cancelled', 'Stopped by user', steps);
@@ -1052,6 +1111,7 @@ class GravityOrchestrator {
           intentInfo.intent === 'review' ||
           (intentInfo.intent === 'plan' && !/\/grill/i.test(userPrompt)))
       ) {
+        runState.executionPattern = 'read_only';
         const readModel = model || (intentInfo.intent === 'review' ? models.reviewer : models.planner);
         const stepTitle =
           intentInfo.intent === 'review'
@@ -1095,6 +1155,7 @@ class GravityOrchestrator {
         const answerPrompt = [
           modeHeader,
           ANTIGRAVITY_STYLE_GUIDE,
+          mcpContextBlock,
           skillContext,
           repoContext,
           diffContext,
@@ -1123,6 +1184,7 @@ class GravityOrchestrator {
           }
         });
         if (ansRes.model) modelsUsedSet.add(`${ansRes.model.providerID}/${ansRes.model.id}`);
+        recordMetrics(ansRes.metrics);
 
         if (ansRes.aborted || runState.cancelled) {
           steps[0].status = 'cancelled';
@@ -1154,6 +1216,8 @@ class GravityOrchestrator {
           ok: ansRes.ok,
           runId,
           intent: intentInfo.intent,
+          executionPattern: runState.executionPattern,
+          metrics: getMetricsSnapshot(),
           readOnly: true,
           messages: ansRes.messages,
           activeSkills: activeSkillChips
@@ -1167,8 +1231,22 @@ class GravityOrchestrator {
       const isQuickEffort = effort === 'quick' || mode === 'fast';
       const isDeepEffort = effort === 'deep' || mode === 'council';
       const maxRepairRounds = isQuickEffort ? 0 : isDeepEffort ? 3 : 2;
+      const canFastTrackQuick =
+        mode === 'orchestrated' &&
+        intentInfo.intent === 'execute_quick' &&
+        !effectiveApproval &&
+        effort !== 'deep' &&
+        !/\b(plan|architect|review|multi.?file)\b/i.test(userPrompt);
       const effectiveMode =
-        String(model || '').startsWith('ollama/') && mode === 'orchestrated' ? 'fast' : mode;
+        (String(model || '').startsWith('ollama/') && mode === 'orchestrated') || canFastTrackQuick
+          ? 'fast'
+          : mode;
+      runState.executionPattern =
+        effectiveMode === 'fast'
+          ? 'single_agent'
+          : isDeepEffort
+            ? 'max_team'
+            : 'plan_and_build';
 
       // FAST / QUICK / STREAMLINED LOCAL SINGLE-MODEL PATH
       if (effectiveMode === 'fast') {
@@ -1188,6 +1266,7 @@ class GravityOrchestrator {
           `[Permission Preset: ${permissionPreset}]`,
           executionDirective,
           ANTIGRAVITY_STYLE_GUIDE,
+          mcpContextBlock,
           skillContext,
           repoContext,
           `\nUser Request:\n${userPrompt}`
@@ -1215,6 +1294,7 @@ class GravityOrchestrator {
           }
         });
         if (res.model) modelsUsedSet.add(`${res.model.providerID}/${res.model.id}`);
+        recordMetrics(res.metrics);
         if (resolvedAgent?.name) agentsUsedSet.add(resolvedAgent.name);
 
         if (res.aborted || runState.cancelled) {
@@ -1240,6 +1320,8 @@ class GravityOrchestrator {
             model: model || models.builder,
             workspaceDir: projectDir,
             autoFailover,
+            ...bridgePolicyOpts,
+            onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
             isCancelled: () => runState.cancelled,
           metadata: {
             isFailoverRetry: true,
@@ -1301,6 +1383,9 @@ class GravityOrchestrator {
         return {
           ok: res.ok,
           runId,
+          intent: intentInfo.intent,
+          executionPattern: runState.executionPattern,
+          metrics: getMetricsSnapshot(),
           messages: res.messages,
           activeSkills: activeSkillChips,
           verification
@@ -1342,8 +1427,11 @@ class GravityOrchestrator {
             agentName: 'Codebase Researcher',
             model: models.researcher,
             displayPrompt: `Research files & structure for: ${userPrompt.slice(0, 80)}`,
-            prompt: `You are a read-only Codebase Researcher. Inspect the project at "${projectDir}" without editing files. Summarize exact files, patterns, and constraints relevant to:\n\n${userPrompt}${skillContext}${repoContext}`,
+            prompt: `You are a read-only Codebase Researcher. Inspect the project at "${projectDir}" without editing files. Summarize exact files, patterns, and constraints relevant to:\n\n${userPrompt}${skillContext}${compactRepoContext}`,
             autoFailover,
+            timeoutMs,
+            networkPreference,
+            allowPaidModels,
             runState
           }),
           this.runChildAgent({
@@ -1355,6 +1443,9 @@ class GravityOrchestrator {
             displayPrompt: `Identify edge cases & verification criteria for: ${userPrompt.slice(0, 80)}`,
             prompt: `You are a Strategy & Risk Advisor. List the top 4 edge cases, potential bugs, or UX traps to avoid when solving this request, plus concrete verification criteria:\n\n${userPrompt}`,
             autoFailover,
+            timeoutMs,
+            networkPreference,
+            allowPaidModels,
             runState
           })
         ];
@@ -1373,6 +1464,9 @@ class GravityOrchestrator {
               displayPrompt: `Visual / UI quality guidance for: ${userPrompt.slice(0, 80)}`,
               prompt: `You are a Google Material Design 3 & Visual QA specialist. Give concise UI, layout, and accessibility guidance for:\n\n${userPrompt}`,
               autoFailover,
+              timeoutMs,
+              networkPreference,
+              allowPaidModels,
               runState
             })
           );
@@ -1391,7 +1485,7 @@ class GravityOrchestrator {
         councilContext =
           goodReports.length > 0
             ? '\n\n[Parallel Team Findings]:\n' +
-              goodReports.map((r) => `## ${r.agentName}\n${r.fullOutput}`).join('\n\n')
+              goodReports.map((r) => `## ${r.agentName}\n${r.fullOutput}`).join('\n\n').slice(0, 5000)
             : '';
 
         steps[0].status = 'done';
@@ -1412,7 +1506,7 @@ class GravityOrchestrator {
         `Analyze the request and write a concise, accurate implementation plan.`,
         `You MUST include a section starting with "CHECKLIST:" containing 3 to 5 bullet points of concrete steps, followed by "APPROACH:" (exact files/changes) and "VERIFICATION:" (how to verify).`,
         skillContext,
-        repoContext,
+        compactRepoContext,
         councilContext,
         `\nProject Folder: ${projectDir}`,
         `\nUser Request:\n${userPrompt}`
@@ -1429,6 +1523,9 @@ class GravityOrchestrator {
         displayPrompt: `Plan: ${userPrompt.slice(0, 90)}`,
         prompt: plannerPrompt,
         autoFailover,
+        timeoutMs,
+        networkPreference,
+        allowPaidModels,
         runState
       });
       agentsUsedSet.add('Chief Architect & Planner');
@@ -1460,6 +1557,9 @@ class GravityOrchestrator {
             displayPrompt: `Critique plan before building`,
             prompt: `Review this plan critically for missing edge cases, wrong assumptions, or unsafe edits. Reply concisely with any missing steps or confirm the plan is solid:\n\n${planMarkdown}`,
             autoFailover,
+            timeoutMs,
+            networkPreference,
+            allowPaidModels,
             runState
           });
           if (runState.cancelled) return { ok: false, cancelled: true, runId };
@@ -1525,9 +1625,10 @@ class GravityOrchestrator {
         `Do NOT call the "question" tool; write any questions or output directly in Markdown text.`,
         executionDirective,
         ANTIGRAVITY_STYLE_GUIDE,
+        mcpContextBlock,
         skillContext,
         repoContext,
-        planMarkdown ? `\n[Approved Plan to Execute]:\n${planMarkdown}` : councilContext,
+        planMarkdown ? `\n[Approved Plan to Execute]:\n${planMarkdown.slice(0, 7000)}` : councilContext,
         extraFeedback,
         `\nUser Request:\n${userPrompt}`,
         `\nExecute carefully. Do not fabricate command results — our Auto-Check runner will verify checks right after you finish.`
@@ -1556,6 +1657,7 @@ class GravityOrchestrator {
         }
       });
       if (buildRes.model) modelsUsedSet.add(`${buildRes.model.providerID}/${buildRes.model.id}`);
+      recordMetrics(buildRes.metrics);
       if (resolvedAgent?.name) agentsUsedSet.add(resolvedAgent.name);
 
       if (buildRes.aborted || runState.cancelled) {
@@ -1581,6 +1683,8 @@ class GravityOrchestrator {
           model: models.builder,
           workspaceDir: projectDir,
           autoFailover,
+          ...bridgePolicyOpts,
+          onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
           isCancelled: () => runState.cancelled,
           metadata: {
             isFailoverRetry: true,
@@ -1652,6 +1756,16 @@ class GravityOrchestrator {
         this.emit({ type: 'verification-result', sessionID, verification });
         steps[verifyIdx].status = verification.ok ? 'done' : 'error';
 
+        // Skip redundant Independent Review on zero-diff green verification turns
+        if (verification.ok && verification.gitDiff?.isGit && verification.gitDiff.changedFiles.length === 0) {
+          steps[reviewIdx].status = 'done';
+          steps[reviewIdx].title = 'Independent review (no diff — skipped)';
+          verdict = 'PASS';
+          runState.reviewVerdict = verdict;
+          runState.reviewSummary = 'No workspace files were modified and checks passed.';
+          break;
+        }
+
         // Full-Diff Independent Review
         steps[reviewIdx].status = 'in_progress';
         emitStatus('reviewing', 'Reviewing all changes & build checks...', steps);
@@ -1696,6 +1810,9 @@ class GravityOrchestrator {
           displayPrompt: `Full-Diff Review (round ${round + 1})`,
           prompt: reviewerPrompt,
           autoFailover,
+          timeoutMs,
+          networkPreference,
+          allowPaidModels,
           runState
         });
         agentsUsedSet.add('Independent Code Reviewer');
@@ -1761,6 +1878,8 @@ class GravityOrchestrator {
           model: models.builder,
           workspaceDir: projectDir,
           autoFailover,
+          ...bridgePolicyOpts,
+          onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
           isCancelled: () => runState.cancelled,
           metadata: {
             displayPrompt: `Auto-fix pass ${autoFixCount} from Auto-Check & Reviewer`,
@@ -1775,6 +1894,7 @@ class GravityOrchestrator {
           return { ok: false, cancelled: true, runId, messages: fixRes?.messages || currentMessages };
         }
         if (fixRes?.messages) currentMessages = fixRes.messages;
+        if (fixRes?.metrics) recordMetrics(fixRes.metrics);
         if (fixRes?.failedOverFrom) failoversCount++;
         builderText = extractAssistantText(fixRes?.assistant) || builderText;
         fixStep.status = fixRes?.ok ? 'done' : 'error';

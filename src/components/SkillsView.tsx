@@ -334,6 +334,11 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
                 </div>
 
                 <div style={{ fontWeight: 600, fontSize: 14.5, marginBottom: 4 }}>{sk.name}</div>
+                {Array.isArray(sk.supportingFiles) && sk.supportingFiles.length > 0 && (
+                  <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-primary)', fontWeight: 500, marginBottom: 4 }}>
+                    +{sk.supportingFiles.length} supporting {sk.supportingFiles.length === 1 ? 'file' : 'files'}
+                  </div>
+                )}
                 <div
                   style={{
                     fontSize: 12,
@@ -378,9 +383,17 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
                 <X size={16} />
               </button>
             </div>
-            <pre style={{ flex: 1, margin: 0, padding: 16, overflowY: 'auto', fontFamily: 'var(--md-font-mono)', fontSize: 12, whiteSpace: 'pre-wrap' }}>
-              {inspectSkill.instructions || inspectSkill.description}
-            </pre>
+            <div style={{ flex: 1, overflowY: 'auto' }}>
+              {Array.isArray(inspectSkill.supportingFiles) && inspectSkill.supportingFiles.length > 0 && (
+                <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--md-sys-color-outline-variant)', fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                  <strong style={{ color: 'var(--md-sys-color-on-surface)' }}>Supporting files:</strong>{' '}
+                  {inspectSkill.supportingFiles.join(', ')}
+                </div>
+              )}
+              <pre style={{ margin: 0, padding: 16, fontFamily: 'var(--md-font-mono)', fontSize: 12, whiteSpace: 'pre-wrap' }}>
+                {inspectSkill.instructions || inspectSkill.description}
+              </pre>
+            </div>
           </div>
         </div>
       )}

@@ -7,6 +7,7 @@ import { ModelPickerModal, type PullProgressInfo } from './components/ModelPicke
 import { NavRail } from './components/NavRail';
 import { ParityDashboardView } from './components/ParityDashboardView';
 import { PluginsView } from './components/PluginsView';
+import type { PluginDetailTab } from './components/PluginDetailModal';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal';
 import { ProjectsView } from './components/ProjectsView';
 import { cleanGitStatusPath, parseUnifiedGitDiff, RightWorkbenchPanel } from './components/RightWorkbenchPanel';
@@ -33,6 +34,7 @@ import type {
   PermissionPreset,
   PermissionRequest,
   PlanApprovalRequest,
+  PluginIntegrationItem,
   ProjectBrowserState,
   ProjectItem,
   ProjectNotesState,
@@ -162,10 +164,15 @@ const DEFAULT_WORKBENCH_TABS: WorkbenchTab[] = [
   { id: 'tab-browser', kind: 'browser', title: 'Browser', closable: true }
 ];
 
+function isValidWorkbenchTab(t: WorkbenchTab): boolean {
+  if (t.kind === 'launcher' || t.kind === 'task') return false;
+  if (t.kind === 'image' && t.imageDataUrl) return false;
+  if (t.kind === 'file' && typeof t.filePath === 'string' && /[*?<>|]/.test(t.filePath)) return false;
+  return true;
+}
+
 function sanitizeTabsForStorage(tabs: WorkbenchTab[]): WorkbenchTab[] {
-  const cleaned = tabs
-    .filter((t) => t.kind !== 'launcher' && t.kind !== 'task' && !(t.kind === 'image' && t.imageDataUrl))
-    .slice(0, 12);
+  const cleaned = tabs.filter(isValidWorkbenchTab).slice(0, 12);
   return cleaned.length > 0 ? cleaned : DEFAULT_WORKBENCH_TABS;
 }
 
@@ -173,7 +180,7 @@ function restoreWorkbenchState(
   saved: { tabs?: WorkbenchTab[]; activeTabId?: string } | null | undefined,
   defaultRightTab?: RightTab
 ): { tabs: WorkbenchTab[]; activeTabId: string } {
-  const savedTabs = Array.isArray(saved?.tabs) ? saved!.tabs! : [];
+  const savedTabs = (Array.isArray(saved?.tabs) ? saved!.tabs! : []).filter(isValidWorkbenchTab);
   const isLegacyDefault =
     savedTabs.length === 3 &&
     savedTabs.some((tab) => tab.id === 'tab-team' && tab.kind === 'team') &&
@@ -278,6 +285,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'team' | 'workflow' | 'accounts' | 'backup'>('team');
   const [geminiVault, setGeminiVault] = useState<GeminiVaultState | null>(null);
+  const [plugins, setPlugins] = useState<PluginIntegrationItem[]>([]);
+  const [pluginOpenRequest, setPluginOpenRequest] = useState<{ id: string; tab?: PluginDetailTab } | null>(null);
   const [switchingGeminiKey, setSwitchingGeminiKey] = useState(false);
   const [paidStandbyOffer, setPaidStandbyOffer] = useState<{ paidKeyId: string; paidLabel: string } | null>(null);
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
@@ -422,15 +431,33 @@ export default function App() {
     const hasCustomModel = (role: keyof typeof defaults) =>
       Boolean(saved[role] && saved[role] !== defaults[role]);
 
-    const pickRole = (role: keyof typeof defaults, fallback: string) =>
-      hasCustomModel(role) ? saved[role] : isOfflineSelected ? selectedModelKey : fallback;
+    const modelExists = (key: string) =>
+      !key || key === 'gravity/auto' || models.length === 0 || models.some((m) => m.key === key);
+
+    const pickRole = (role: keyof typeof defaults, fallback: string) => {
+      const safeFallback = modelExists(fallback)
+        ? fallback
+        : models.find((m) => m.key === 'opencode/deepseek-v4.1-flash-free')?.key ||
+          models.find((m) => m.key !== 'gravity/auto')?.key ||
+          fallback;
+      const configured = saved[role];
+      if (hasCustomModel(role) && modelExists(configured)) return configured;
+      return isOfflineSelected ? selectedModelKey : safeFallback;
+    };
+
+    const chosenBuilder =
+      studioState?.settings.builderFollowsChatModel === false
+        ? saved.builder || defaults.builder
+        : selectedModelKey || saved.builder || defaults.builder;
+    const safeBuilder = modelExists(chosenBuilder)
+      ? chosenBuilder
+      : models.find((m) => m.key === 'opencode/deepseek-v4.1-flash-free')?.key ||
+        models.find((m) => m.key !== 'gravity/auto')?.key ||
+        defaults.builder;
 
     return {
       planner: pickRole('planner', hasGoogleModel ? eligibleGoogle[0].key : defaults.planner),
-      builder:
-        studioState?.settings.builderFollowsChatModel === false
-          ? saved.builder || defaults.builder
-          : selectedModelKey || saved.builder || defaults.builder,
+      builder: safeBuilder,
       reviewer: pickRole('reviewer', hasGoogleModel ? (eligibleGoogle[1] || eligibleGoogle[0]).key : defaults.reviewer),
       visual: pickRole('visual', hasGoogleModel ? eligibleGoogle[0].key : defaults.visual),
       researcher: pickRole('researcher', hasGoogleModel ? (eligibleGoogle[1] || eligibleGoogle[0]).key : defaults.researcher)
@@ -559,17 +586,19 @@ export default function App() {
 
   const refreshEngineData = useCallback(async (projectDir?: string) => {
     try {
-      const [st, modRes, sk, sa, arts, vaultState, savedRuns] = await Promise.all([
+      const [st, modRes, sk, sa, arts, vaultState, savedRuns, plugRes] = await Promise.all([
         window.gravityAPI.getStatus(),
         window.gravityAPI.listModels(projectDir),
         window.gravityAPI.listSkills(projectDir),
         window.gravityAPI.listSideAgents(projectDir),
         projectDir ? window.gravityAPI.listArtifacts(projectDir) : Promise.resolve([]),
         window.gravityAPI.listGeminiKeys ? window.gravityAPI.listGeminiKeys().catch(() => null) : Promise.resolve(null),
-        window.gravityAPI.listOrchestrationRuns ? window.gravityAPI.listOrchestrationRuns(projectDir).catch(() => []) : Promise.resolve([])
+        window.gravityAPI.listOrchestrationRuns ? window.gravityAPI.listOrchestrationRuns(projectDir).catch(() => []) : Promise.resolve([]),
+        window.gravityAPI.listPlugins ? window.gravityAPI.listPlugins({ directory: projectDir }).catch(() => null) : Promise.resolve(null)
       ]);
       setStatus(st);
       if (vaultState) setGeminiVault(vaultState);
+      if (plugRes?.plugins) setPlugins(plugRes.plugins);
       if (modRes?.models) {
         setModels(modRes.models);
         const savedModel = window.localStorage.getItem('gravity-studio:selected-model');
@@ -577,7 +606,11 @@ export default function App() {
           savedModel &&
             (savedModel === 'gravity/auto' || modRes.models.some((m: ModelInfo) => m.key === savedModel))
         );
-        if (!userPickedModelRef.current && !hasValidSaved) {
+        const currentModel = savedModel || selectedModelKey;
+        const currentValid =
+          currentModel === 'gravity/auto' ||
+          modRes.models.some((m: ModelInfo) => m.key === currentModel);
+        if ((!userPickedModelRef.current && !hasValidSaved) || (modRes.models.length > 0 && !currentValid)) {
           const isPaidActive = vaultState?.activeTier === 'paid';
           const verifiedFreeCloud = modRes.models.find(
             (m: ModelInfo) => m.key === 'opencode/deepseek-v4.1-flash-free'
@@ -588,6 +621,9 @@ export default function App() {
           const fallbackDefault = verifiedGoogle || verifiedFreeCloud || modRes.models.find((m: ModelInfo) => m.key !== 'gravity/auto');
           if (fallbackDefault) {
             setSelectedModelKey(fallbackDefault.key);
+            try {
+              window.localStorage.setItem('gravity-studio:selected-model', fallbackDefault.key);
+            } catch {}
           }
         }
       }
@@ -616,6 +652,27 @@ export default function App() {
 
   // Keep provider indicators tied to the live services, including after Ollama
   // starts or stops while Gravity Studio remains open.
+  useEffect(() => {
+    if (!status.engine.ok) return;
+    const needsMcpRefresh =
+      plugins.length === 0 ||
+      plugins.some((p) => p.mcpEnabled && p.runtimeStatus === 'saved_not_loaded');
+    if (!needsMcpRefresh || !window.gravityAPI.listPlugins) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      window.gravityAPI
+        .listPlugins({ directory: activeProject?.path })
+        .then((res: any) => {
+          if (!cancelled && res?.plugins) setPlugins(res.plugins);
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [status.engine.ok, activeProject?.path, plugins.length]);
+
   useEffect(() => {
     let disposed = false;
     let checking = false;
@@ -1578,6 +1635,17 @@ export default function App() {
 
   const openSideQuestionTab = useCallback(
     (initialQuote?: string) => {
+      if (!initialQuote) {
+        const existing = workbenchTabs.find((t) => t.kind === 'side-question' && !t.initialQuote);
+        if (existing) {
+          setActiveWorkbenchTabId(existing.id);
+          if (studioStateRef.current?.settings.rightPanelCollapsed) {
+            updateSettings({ rightPanelCollapsed: false });
+          }
+          persistWorkbench(workbenchTabs, existing.id);
+          return;
+        }
+      }
       const id = `sq-${Date.now()}`;
       openWorkbenchTab({
         id,
@@ -1587,7 +1655,7 @@ export default function App() {
         initialQuote
       });
     },
-    [openWorkbenchTab]
+    [openWorkbenchTab, workbenchTabs, persistWorkbench, updateSettings]
   );
 
   const openLauncherTab = useCallback(() => {
@@ -2277,6 +2345,9 @@ export default function App() {
       case '/skills':
         setActiveNav('skills');
         break;
+      case '/plugins':
+        setActiveNav('plugins');
+        break;
       default: {
         const cleanSlug = cmd.replace(/^\//, '').toLowerCase();
         const skillMatch = skills.find((s) => s.slug.toLowerCase() === cleanSlug);
@@ -2789,7 +2860,19 @@ export default function App() {
               }
             />
           ) : activeNav === 'plugins' ? (
-            <PluginsView />
+            <PluginsView
+              skills={skills}
+              attachedSkillIds={attachedSkillIds}
+              onToggleSkill={toggleSkill}
+              onRunQuickPrompt={(prompt) => {
+                setActiveNav('chats');
+                setDraftText(prompt);
+              }}
+              initialPluginId={pluginOpenRequest?.id || null}
+              initialPluginTab={pluginOpenRequest?.tab || 'overview'}
+              onClearInitialPluginId={() => setPluginOpenRequest(null)}
+              onPluginsChanged={setPlugins}
+            />
           ) : activeNav === 'parity' ? (
             <ParityDashboardView onNotify={notify} />
           ) : (
@@ -2878,6 +2961,11 @@ export default function App() {
               onOpenGeminiKeyManager={() => {
                 setSettingsInitialTab('accounts');
                 setSettingsOpen(true);
+              }}
+              plugins={plugins}
+              onOpenPlugin={(pluginId, tab) => {
+                setPluginOpenRequest({ id: pluginId, tab: tab || 'accounts' });
+                setActiveNav('plugins');
               }}
               paidStandbyOffer={paidStandbyOffer}
               onDismissPaidStandbyOffer={() => setPaidStandbyOffer(null)}
@@ -2991,7 +3079,7 @@ export default function App() {
         />
       </div>
 
-      {!rightCollapsed && (
+      {!rightCollapsed && activeNav === 'chats' && (
         <>
           <div
             data-testid="right-resizer"
@@ -3053,6 +3141,15 @@ export default function App() {
                   setRightTab('browser');
                 }}
                 onOpenPluginsView={() => setActiveNav('plugins')}
+                playwrightConnected={(() => {
+                  const pw = plugins.find((p) => p.id === 'playwright');
+                  if (!pw) return undefined;
+                  if (pw.runtimeStatus === 'connected' || pw.runtimeStatus === 'saved_not_loaded') return true;
+                  if (pw.runtimeStatus === 'disabled' || pw.runtimeStatus === 'not_configured' || pw.runtimeStatus === 'error') {
+                    return false;
+                  }
+                  return undefined;
+                })()}
                 workspaceFiles={workspaceFiles}
                 changedFilesCount={gitDiffSummary.files.length}
                 backgroundTasks={backgroundTasks}

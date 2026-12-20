@@ -26,6 +26,7 @@ import {
   PanelLeft,
   PanelRight,
   Pencil,
+  Plug,
   Plus,
   Quote,
   RotateCcw,
@@ -59,6 +60,7 @@ import type {
   PermissionPreset,
   PermissionRequest,
   PlanApprovalRequest,
+  PluginIntegrationItem,
   ProjectItem,
   QuickPrompt,
   SessionMessage,
@@ -87,7 +89,8 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/browser', label: 'Browser Visual QA', desc: 'Open live page with Playwright & analyze screenshot' },
   { cmd: '/review', label: 'Independent Code Review', desc: 'Ask an independent reviewer model to check this project' },
   { cmd: '/enhance', label: 'Enhance Gravity Studio', desc: 'Upgrade this app itself in Spiral Loop mode' },
-  { cmd: '/skills', label: 'Open Skills Library', desc: 'Browse & attach Antigravity, Plugin, and custom skills' }
+  { cmd: '/skills', label: 'Open Skills Library', desc: 'Browse & attach Antigravity, Plugin, and custom skills' },
+  { cmd: '/plugins', label: 'Plugins & MCP Integrations', desc: 'Inspect and connect GitHub, Vercel, Supabase & MCP tools' }
 ];
 
 interface ChangedFileEntry {
@@ -184,6 +187,8 @@ interface ChatCanvasProps {
   onOpenGeminiKeyManager?: () => void;
   paidStandbyOffer?: { paidKeyId: string; paidLabel: string } | null;
   onDismissPaidStandbyOffer?: () => void;
+  plugins?: PluginIntegrationItem[];
+  onOpenPlugin?: (pluginId: string, tab?: 'overview' | 'accounts' | 'skills' | 'mcp' | 'permissions') => void;
 }
 
 
@@ -349,11 +354,22 @@ interface TimelineActionItem {
   endLine?: number;
   isImage?: boolean;
   isCommand?: boolean;
+  isMcp?: boolean;
   commandText?: string;
   outputText?: string;
   additions?: number;
   deletions?: number;
-  status: string;
+  status: 'done' | 'running' | 'rejected' | 'cancelled' | 'interrupted' | 'error';
+}
+
+function normalizeToolStatus(raw?: string): 'done' | 'running' | 'rejected' | 'cancelled' | 'interrupted' | 'error' {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === 'done' || s === 'completed' || s === 'complete' || s === 'success' || s === 'ok') return 'done';
+  if (s === 'running' || s === 'pending' || s === 'in_progress' || s === 'streaming') return 'running';
+  if (s === 'rejected' || s === 'denied') return 'rejected';
+  if (s === 'cancelled' || s === 'canceled' || s === 'aborted') return 'cancelled';
+  if (s === 'interrupted') return 'interrupted';
+  return 'error';
 }
 
 function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
@@ -378,6 +394,7 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
   let didExplore = false;
   let didCommand = false;
   let didEdit = false;
+  let didMcp = false;
 
   const normalizeTarget = (rawPath: string) => {
     const raw = String(rawPath || '').trim();
@@ -391,12 +408,14 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
   };
 
   const timelineItems: TimelineActionItem[] = toolParts.map((t, idx) => {
-    const name = String(t.name || 'tool').toLowerCase();
+    const rawName = String(t.name || 'tool');
+    const name = rawName.toLowerCase();
     const inp = t.state?.input || {};
-    const status = String(t.state?.status || 'done');
-    const rawPath = String(inp.filePath || inp.path || inp.pattern || inp.url || '').trim();
-    const relPath = rawPath ? normalizeTarget(rawPath) : '';
-    const baseName = relPath ? relPath.split('/').pop() || relPath : t.name || 'tool';
+    const status = normalizeToolStatus(t.state?.status);
+    const rawFilePath = String(inp.filePath || inp.path || '').trim();
+    const hasRegexMeta = /[*|?()<>]/.test(rawFilePath);
+    const relPath = rawFilePath && !hasRegexMeta ? normalizeTarget(rawFilePath) : '';
+    const baseName = relPath ? relPath.split('/').pop() || relPath : rawName;
     const key = `${msg.id}-tl-${t.id || idx}`;
 
     if (/^(bash|shell|run|terminal)/.test(name)) {
@@ -444,8 +463,23 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
       };
     }
 
+    const isFileOrSearch = /^(read|grep|glob|find|search|ls|list|webfetch|web_fetch|websearch)/.test(name);
+    const isMcpTool =
+      !isFileOrSearch &&
+      (/^(github|vercel|supabase|context7|playwright|mcp_|browser_)/.test(name) || name.includes('_'));
+    if (isMcpTool) {
+      didMcp = true;
+      return {
+        key,
+        verb: 'Called',
+        displayTarget: rawName,
+        isMcp: true,
+        status
+      };
+    }
+
     didExplore = true;
-    const isImage = /\.(png|jpg|jpeg|webp|gif|svg)$/i.test(relPath);
+    const isImage = Boolean(relPath && /\.(png|jpg|jpeg|webp|gif|svg)$/i.test(relPath));
     const offset = typeof inp.offset === 'number' ? inp.offset : typeof inp.startLine === 'number' ? inp.startLine : undefined;
     const limit = typeof inp.limit === 'number' ? inp.limit : undefined;
     const endLine =
@@ -455,13 +489,15 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
           ? offset + limit - 1
           : undefined;
     const lineTag = offset ? ` #L${offset}${endLine ? `-${endLine}` : ''}` : '';
-    const verb = /^(grep|glob|find|search)/.test(name) ? 'Searched' : 'Analyzed';
+    const isSearchTool = /^(grep|glob|find|search)/.test(name);
+    const verb = isSearchTool ? 'Searched' : 'Analyzed';
+    const searchDisplay = isSearchTool ? String(inp.pattern || baseName).slice(0, 64) : `${baseName}${lineTag}`;
 
     return {
       key,
       verb,
-      displayTarget: `${baseName}${lineTag}`,
-      targetPath: relPath || undefined,
+      displayTarget: searchDisplay,
+      targetPath: isSearchTool ? (relPath && !/\s/.test(relPath) ? relPath : undefined) : relPath || undefined,
       startLine: offset,
       endLine,
       isImage,
@@ -473,6 +509,7 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
   if (didExplore) actionPhrases.push('Explored files');
   if (didCommand) actionPhrases.push('ran commands');
   if (didEdit) actionPhrases.push('edited files');
+  if (didMcp) actionPhrases.push('called MCP tools');
   const rawSummary =
     actionPhrases.length > 0
       ? actionPhrases.join(', ')
@@ -653,7 +690,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   onSwitchGeminiKey,
   onOpenGeminiKeyManager,
   paidStandbyOffer,
-  onDismissPaidStandbyOffer
+  onDismissPaidStandbyOffer,
+  plugins = [],
+  onOpenPlugin
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -711,6 +750,36 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const [micState, setMicState] = useState<'idle' | 'listening' | 'transcribing'>('idle');
   const [micError, setMicError] = useState<string | null>(null);
   const [micSeconds, setMicSeconds] = useState(0);
+  const [mcpPopoverOpen, setMcpPopoverOpen] = useState(false);
+
+  const liveMcpCount = useMemo(
+    () => plugins.filter((p) => p.runtimeStatus === 'connected').length,
+    [plugins]
+  );
+  const enabledMcpCount = useMemo(
+    () => plugins.filter((p) => p.mcpEnabled).length,
+    [plugins]
+  );
+
+  // Detect if current draft mentions a core integration that is NOT live in chat
+  const unconnectedPluginSuggestion = useMemo(() => {
+    const q = (draftText || '').toLowerCase();
+    if (!q.trim() || plugins.length === 0) return null;
+    const checks: Array<{ id: string; re: RegExp }> = [
+      { id: 'vercel', re: /\bvercel\b/i },
+      { id: 'supabase', re: /\bsupabase\b/i },
+      { id: 'github', re: /\b(github|pull request|gh pr)\b/i }
+    ];
+    for (const c of checks) {
+      if (c.re.test(q)) {
+        const found = plugins.find((p) => p.id === c.id);
+        if (found && found.runtimeStatus !== 'connected') {
+          return found;
+        }
+      }
+    }
+    return null;
+  }, [draftText, plugins]);
 
   const slashOpen = Boolean(slashMenuExternalOpen || slashMenuLocalOpen);
   const setSlashOpen = (val: boolean) => {
@@ -1247,7 +1316,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const modeLabel =
     intelligenceMode === 'council' ? 'Max Team' : intelligenceMode === 'orchestrated' ? 'Plan & Build' : 'Fast';
   const effortLabel = effortLevel === 'deep' ? 'Deep' : effortLevel === 'quick' ? 'Quick' : 'Standard';
-  const permLabel = permissionPreset === 'turbo' ? 'Turbo' : permissionPreset === 'review' ? 'Review' : 'Auto';
+  const permLabel = permissionPreset === 'turbo' ? 'Turbo' : permissionPreset === 'review' ? 'Ask First' : 'Auto';
 
   const effectiveModelKey = liveModelKey || selectedModel?.key || '';
   const effectiveModelInfo =
@@ -1392,8 +1461,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   boxShadow: isBusy ? '0 0 0 3px rgba(26, 115, 232, 0.22)' : undefined
                 }}
               />
-              <span style={{ maxWidth: 132, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
-                {shortLiveModelName}
+              <span style={{ fontWeight: 500 }}>
+                {isBusy
+                  ? `Running · ${busySeconds}s`
+                  : 'Ready'}
+                {isBusy && liveModelKey && selectedModel?.key && liveModelKey !== selectedModel.key
+                  ? ` → ${shortLiveModelName}`
+                  : ''}
               </span>
               {geminiVault?.activeTier === 'paid' && effectiveModelKey.startsWith('google/') && (
                 <span
@@ -1402,8 +1476,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     fontWeight: 700,
                     padding: '1px 6px',
                     borderRadius: 9999,
-                    background: '#fef7e0',
-                    color: '#b06000'
+                    background: 'var(--ag-status-warn-bg)',
+                    color: 'var(--ag-status-warn-fg)',
+                    border: '1px solid var(--ag-status-warn-border)'
                   }}
                 >
                   PAID
@@ -1526,8 +1601,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           fontWeight: 700,
                           padding: '1px 6px',
                           borderRadius: 9999,
-                          background: geminiVault?.activeTier === 'paid' ? '#fef7e0' : '#e6f4ea',
-                          color: geminiVault?.activeTier === 'paid' ? '#b06000' : '#137333'
+                          background: geminiVault?.activeTier === 'paid' ? 'var(--ag-status-warn-bg)' : 'var(--ag-status-ok-bg)',
+                          color: geminiVault?.activeTier === 'paid' ? 'var(--ag-status-warn-fg)' : 'var(--ag-status-ok-fg)',
+                          border: `1px solid ${geminiVault?.activeTier === 'paid' ? 'var(--ag-status-warn-border)' : 'var(--ag-status-ok-border)'}`
                         }}
                       >
                         {geminiVault?.activeTier === 'paid' ? 'PAID' : 'FREE'}
@@ -1839,7 +1915,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
                     {(
                       [
-                        { id: 'review', label: 'Review' },
+                        { id: 'review', label: 'Ask First' },
                         { id: 'auto', label: 'Auto' },
                         { id: 'turbo', label: 'Turbo' }
                       ] as const
@@ -1948,28 +2024,6 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               title="Export conversation to Markdown"
             >
               <Download size={14} />
-            </button>
-          )}
-
-          {onToggleTerminal && (
-            <button
-              className="m3-icon-btn"
-              style={{ width: 28, height: 28, color: terminalOpen ? 'var(--md-sys-color-primary)' : undefined }}
-              onClick={onToggleTerminal}
-              title="Toggle Terminal (Ctrl+`)"
-            >
-              <Terminal size={14} />
-            </button>
-          )}
-
-          {onOpenReviewInRightPanel && changedSummary.files.length > 0 && (
-            <button
-              className="m3-chip"
-              style={{ height: 27, fontSize: 11.5, padding: '0 8px' }}
-              onClick={onOpenReviewInRightPanel}
-              title="Review uncommitted workspace changes"
-            >
-              <FileDiff size={12} /> Review
             </button>
           )}
 
@@ -2200,15 +2254,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 color: 'var(--md-sys-color-on-surface-variant)'
               }}
             >
-              Working in <strong>{project?.name}</strong> with{' '}
-              <strong>
-                {intelligenceMode === 'council'
-                  ? 'Max Accuracy Team'
-                  : intelligenceMode === 'orchestrated'
-                    ? 'Plan → Build → Verification → Full-Diff Review'
-                    : activeAgent.name}
-              </strong>
-              . Questions answer cleanly; tasks execute automatically.
+              Working in <strong>{project?.name}</strong> — ask a question, or describe what you want built and verified.
             </p>
 
             <div
@@ -2221,8 +2267,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             >
               {[
                 {
-                  title: 'Build with Verification Gate',
-                  desc: 'Plan → Build → real typecheck/build → Full-Diff Review',
+                  title: 'Build & Verify a Feature',
+                  desc: 'Plans, edits files, runs build checks, and summarizes the diff',
                   prompt: 'Review this project and propose the top improvement, then build and verify it cleanly.'
                 },
                 {
@@ -2666,7 +2712,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                               >
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
                                   <span style={{ color: 'var(--md-sys-color-on-surface-variant)' }}>{item.verb}</span>
-                                  {!item.isCommand && (
+                                  {!item.isCommand && !item.isMcp && (
                                     <span
                                       style={{
                                         fontSize: 9.5,
@@ -2677,6 +2723,22 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                       }}
                                     >
                                       {badge.label}
+                                    </span>
+                                  )}
+                                  {item.isMcp && (
+                                    <span
+                                      style={{
+                                        fontSize: 9.5,
+                                        fontWeight: 700,
+                                        fontFamily: 'var(--md-font-mono)',
+                                        padding: '0 5px',
+                                        borderRadius: 6,
+                                        background: 'var(--md-sys-color-secondary-container)',
+                                        color: 'var(--md-sys-color-on-secondary-container)',
+                                        flexShrink: 0
+                                      }}
+                                    >
+                                      MCP
                                     </span>
                                   )}
                                   <span
@@ -2691,7 +2753,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                     {item.displayTarget}
                                   </span>
                                 {item.status !== 'done' && (
-                                  <span style={{ flexShrink: 0, fontSize: 10.5, color: item.status === 'failed' || item.status === 'error' ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-on-surface-variant)' }}>
+                                  <span style={{ flexShrink: 0, fontSize: 10.5, color: item.status === 'error' ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-on-surface-variant)' }}>
                                     {item.status === 'running' ? 'In progress' : item.status === 'rejected' ? 'Not approved' : item.status === 'cancelled' ? 'Stopped' : item.status === 'interrupted' ? 'Interrupted when app closed' : 'Failed'}
                                   </span>
                                 )}
@@ -3118,6 +3180,36 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 <span style={{ color: 'var(--md-sys-color-on-surface)', fontWeight: 500 }}>
                   {orchestration?.focusText || 'Working'}
                 </span>
+                {modelProgress?.activeState && modelProgress.activeState !== 'preparing' && (
+                  <span
+                    data-testid="live-active-state"
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 600,
+                      padding: '1px 6px',
+                      borderRadius: 9999,
+                      background: 'var(--md-sys-color-secondary-container)',
+                      color: 'var(--md-sys-color-on-secondary-container)'
+                    }}
+                  >
+                    {modelProgress.activeState === 'running_tools'
+                      ? `Running ${modelProgress.activeToolCount || 1} tool${(modelProgress.activeToolCount || 1) === 1 ? '' : 's'}`
+                      : modelProgress.activeState === 'streaming'
+                        ? 'Streaming'
+                        : modelProgress.activeState === 'thinking'
+                          ? 'Thinking'
+                          : modelProgress.activeState === 'local_generating'
+                            ? 'PC generating'
+                            : modelProgress.activeState === 'retrying'
+                              ? 'Retrying backup'
+                              : modelProgress.activeState}
+                  </span>
+                )}
+                {(modelProgress?.completedToolCount || 0) > 0 && (
+                  <span style={{ fontSize: 10.5, opacity: 0.72 }}>
+                    {modelProgress!.completedToolCount} tool{modelProgress!.completedToolCount === 1 ? '' : 's'} done
+                  </span>
+                )}
                 <span style={{ fontFamily: 'var(--md-font-mono)', opacity: 0.7 }}>
                   {busySeconds < 60
                     ? `${busySeconds}s`
@@ -3185,7 +3277,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 ))}
               </div>
             )}
-            {busySeconds >= 20 && (
+            {(busySeconds >= 12 || modelProgress?.activeState === 'local_generating') && (
               <div
                 data-testid="model-wait-guidance"
                 style={{
@@ -3195,11 +3287,17 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   color: 'var(--md-sys-color-on-surface-variant)'
                 }}
               >
-                {(modelProgress?.activeToolCount || 0) > 0
-                  ? 'Gravity Studio is using project tools now. Tool activity and results will appear above as they finish.'
-                  : modelProgress?.hasOutput
-                    ? 'The model has started responding. This may take a few minutes for a large local model; you can stop the run at any time.'
-                    : 'The model is still preparing its reply. Large local models can take several minutes; Gravity Studio will keep waiting and show the result here.'}
+                {modelProgress?.activeState === 'local_generating' && modelProgress.ollamaActiveModel
+                  ? `Your PC is actively generating with ${modelProgress.ollamaActiveModel}. Large local models take several minutes — Gravity Studio is monitoring it and will keep waiting.`
+                  : (modelProgress?.activeToolCount || 0) > 0
+                    ? `Gravity Studio is running ${modelProgress!.activeToolCount} project tool${modelProgress!.activeToolCount === 1 ? '' : 's'} now. Results will appear as each finishes.`
+                    : modelProgress?.activeState === 'thinking'
+                      ? 'The model is reasoning through the task before writing its response or calling tools.'
+                      : modelProgress?.activeState === 'retrying'
+                        ? 'The provider is busy — Gravity Studio is retrying briefly or switching to a verified backup.'
+                        : modelProgress?.hasOutput
+                          ? 'The model has started responding. You can stop the run at any time.'
+                          : 'The model is still preparing its reply. Large or complex tasks can take several minutes; Gravity Studio will keep waiting and show the result here.'}
               </div>
             )}
           </div>
@@ -3401,6 +3499,28 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             {runSummaryDetailsOpen && (runHasIssues || totalChecks > 0 || Boolean(orchestration.reviewVerdict)) && (
               <div className="ag-collapse-panel" style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11.5 }}>
                 <div>{orchestration.focusText}</div>
+                {orchestration.executionPattern && (
+                  <div>
+                    Pattern:{' '}
+                    {orchestration.executionPattern === 'single_agent'
+                      ? 'Single Agent'
+                      : orchestration.executionPattern === 'plan_and_build'
+                        ? 'Plan & Build'
+                        : orchestration.executionPattern === 'max_team'
+                          ? 'Max Team'
+                          : orchestration.executionPattern === 'read_only'
+                            ? 'Read-Only'
+                            : orchestration.executionPattern.replace('_', ' ')}
+                  </div>
+                )}
+                {orchestration.metrics && (
+                  <div style={{ opacity: 0.85 }}>
+                    {Number.isFinite(orchestration.metrics.timeToFirstResponseMs)
+                      ? `First response: ${(Number(orchestration.metrics.timeToFirstResponseMs) / 1000).toFixed(1)}s · `
+                      : ''}
+                    Model calls: {orchestration.metrics.modelCallCount ?? 0} · Tool calls: {orchestration.metrics.toolCallCount ?? 0} · Retries: {orchestration.metrics.retryCount ?? 0}
+                  </div>
+                )}
                 {orchestration.autoModelReason && <div>Routing: {orchestration.autoModelReason}</div>}
                 {orchestration.agentsUsed?.length ? <div>Agents: {orchestration.agentsUsed.join(', ')}</div> : null}
                 {orchestration.rulesLoaded?.length ? <div>Rules loaded: {orchestration.rulesLoaded.join(', ')}</div> : null}
@@ -3885,23 +4005,59 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             </div>
           )}
 
-          {/* Quick Prompt Chips only when empty */}
-          {visibleMessages.length === 0 && quickPrompts.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              {quickPrompts.map((qp) => (
-                <button
-                  key={qp.id}
-                  className="m3-chip"
-                  style={{ height: 25, fontSize: 11.5, borderRadius: 9999 }}
-                  onClick={() => {
-                    onChangeDraft(qp.prompt);
-                    textareaRef.current?.focus();
-                  }}
-                  title={qp.prompt}
-                >
-                  {qp.label}
-                </button>
-              ))}
+          {/* Custom Quick Prompt Chips only when empty (avoid duplicating built-in starters) */}
+          {visibleMessages.length === 0 &&
+            quickPrompts.some((qp) => !/^(qp[123]|qp-(explain|fix|ui))$/.test(qp.id)) && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {quickPrompts
+                  .filter((qp) => !/^(qp[123]|qp-(explain|fix|ui))$/.test(qp.id))
+                  .map((qp) => (
+                    <button
+                      key={qp.id}
+                      className="m3-chip"
+                      style={{ height: 25, fontSize: 11.5, borderRadius: 9999 }}
+                      onClick={() => {
+                        onChangeDraft(qp.prompt);
+                        textareaRef.current?.focus();
+                      }}
+                      title={qp.prompt}
+                    >
+                      {qp.label}
+                    </button>
+                  ))}
+              </div>
+            )}
+
+          {unconnectedPluginSuggestion && onOpenPlugin && (
+            <div
+              data-testid="plugin-connect-suggestion"
+              style={{
+                padding: '8px 12px',
+                borderRadius: 12,
+                background: 'var(--ag-status-warn-bg)',
+                color: 'var(--ag-status-warn-fg)',
+                border: '1px solid var(--ag-status-warn-border)',
+                fontSize: 12,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap'
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <Plug size={13} />
+                <span>
+                  <strong>{unconnectedPluginSuggestion.name}</strong> is not live in chat right now ({unconnectedPluginSuggestion.runtimeStatus || 'not connected'}). Connect it so I can run real {unconnectedPluginSuggestion.name} tools.
+                </span>
+              </span>
+              <button
+                className="m3-btn m3-btn-tonal"
+                style={{ height: 26, fontSize: 11.5, padding: '0 10px' }}
+                onClick={() => onOpenPlugin(unconnectedPluginSuggestion.id, 'accounts')}
+              >
+                Connect {unconnectedPluginSuggestion.name}
+              </button>
             </div>
           )}
 
@@ -4160,8 +4316,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         letterSpacing: 0.3,
                         padding: '1px 6px',
                         borderRadius: 9999,
-                        background: geminiVault.activeTier === 'paid' ? '#fef7e0' : '#e6f4ea',
-                        color: geminiVault.activeTier === 'paid' ? '#b06000' : '#137333'
+                        background: geminiVault.activeTier === 'paid' ? 'var(--ag-status-warn-bg)' : 'var(--ag-status-ok-bg)',
+                        color: geminiVault.activeTier === 'paid' ? 'var(--ag-status-warn-fg)' : 'var(--ag-status-ok-fg)',
+                        border: `1px solid ${geminiVault.activeTier === 'paid' ? 'var(--ag-status-warn-border)' : 'var(--ag-status-ok-border)'}`
                       }}
                     >
                       {geminiVault.activeTier === 'paid' ? 'PAID KEY' : 'FREE KEY'}
@@ -4315,7 +4472,118 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 })()}
               </div>
 
-              <div data-testid="chat-composer-right-controls" style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+              <div data-testid="chat-composer-right-controls" style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, position: 'relative' }}>
+                {plugins.length > 0 && onOpenPlugin && (
+                  <div style={{ position: 'relative' }}>
+                    <button
+                      type="button"
+                      data-testid="chat-mcp-pill"
+                      className="m3-chip"
+                      style={{
+                        height: 27,
+                        border: 'none',
+                        background: mcpPopoverOpen ? 'var(--md-sys-color-surface-container-highest)' : 'transparent',
+                        fontSize: 11.5,
+                        padding: '0 7px',
+                        color: liveMcpCount > 0 ? 'var(--ag-status-ok-fg)' : 'var(--md-sys-color-on-surface-variant)'
+                      }}
+                      onClick={() => setMcpPopoverOpen((v) => !v)}
+                      title={
+                        liveMcpCount > 0
+                          ? `${liveMcpCount} MCP server${liveMcpCount === 1 ? '' : 's'} live in chat`
+                          : enabledMcpCount > 0
+                            ? `${enabledMcpCount} configured MCP server${enabledMcpCount === 1 ? '' : 's'} — click to inspect live status`
+                            : 'No MCP servers enabled'
+                      }
+                    >
+                      <Plug size={12} />
+                      <span>{liveMcpCount > 0 ? liveMcpCount : enabledMcpCount} MCP</span>
+                    </button>
+                    {mcpPopoverOpen && (
+                      <div
+                        className="m3-card"
+                        data-testid="chat-mcp-popover"
+                        style={{
+                          position: 'absolute',
+                          bottom: 34,
+                          right: 0,
+                          width: 240,
+                          padding: 10,
+                          zIndex: 80,
+                          boxShadow: 'var(--md-elevation-3)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, fontWeight: 600 }}>
+                          <span>Live MCP Tools in Chat</span>
+                          <button
+                            className="m3-icon-btn"
+                            style={{ width: 20, height: 20 }}
+                            onClick={() => setMcpPopoverOpen(false)}
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                        {plugins
+                          .filter((p) => ['github', 'vercel', 'supabase', 'context7', 'playwright'].includes(p.id) || p.mcpEnabled)
+                          .map((p) => {
+                            const ok = p.runtimeStatus === 'connected';
+                            const warn = p.runtimeStatus === 'needs_auth' || p.runtimeStatus === 'cli_only' || p.runtimeStatus === 'saved_not_loaded';
+                            return (
+                              <button
+                                key={p.id}
+                                onClick={() => {
+                                  setMcpPopoverOpen(false);
+                                  onOpenPlugin(p.id, ok ? 'mcp' : 'accounts');
+                                }}
+                                style={{
+                                  border: 'none',
+                                  background: 'transparent',
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  padding: '5px 7px',
+                                  borderRadius: 8,
+                                  fontSize: 12,
+                                  color: 'var(--md-sys-color-on-surface)',
+                                  textAlign: 'left'
+                                }}
+                                className="plugin-quick-prompt-row"
+                              >
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                                  <span
+                                    style={{
+                                      width: 7,
+                                      height: 7,
+                                      borderRadius: '50%',
+                                      background: ok ? 'var(--ag-status-ok-fg)' : warn ? 'var(--ag-status-warn-fg)' : 'var(--md-sys-color-outline)'
+                                    }}
+                                  />
+                                  {p.name}
+                                </span>
+                                <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                                  {ok
+                                    ? p.toolCount
+                                      ? `${p.toolCount} tools`
+                                      : 'Live'
+                                    : p.runtimeStatus === 'needs_auth'
+                                      ? 'Auth'
+                                      : p.runtimeStatus === 'saved_not_loaded'
+                                        ? 'Checking...'
+                                        : 'Off'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <button
                   className="m3-chip"
                   style={{ height: 27, border: 'none', background: 'transparent', fontSize: 11.5, padding: '0 7px' }}

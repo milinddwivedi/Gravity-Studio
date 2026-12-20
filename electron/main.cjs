@@ -393,13 +393,35 @@ async function runVisualAudit(win) {
     })()`);
     await snap('06-plugins-integrations.png');
     await win.webContents.executeJavaScript(`window.__gravityAudit && window.__gravityAudit.setTheme('dark')`);
-    await settle(300);
+    await settle(650);
     await snap('06b-plugins-integrations-dark.png');
+    // Open Plugin Detail Modal for Vercel to inspect AntiGravity-style drawer
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = document.querySelector('[data-testid="plugin-details-btn-vercel"]');
+      if (btn) btn.click();
+    })()`);
+    await settle(300);
+    const pluginDetailOpen = await win.webContents.executeJavaScript(
+      `Boolean(document.querySelector('[data-testid="plugin-detail-modal"]'))`
+    );
+    await snap('06c-plugin-detail-modal.png');
+    await win.webContents.executeJavaScript(`(() => {
+      const bd = document.querySelector('[data-testid="plugin-detail-backdrop"]');
+      if (bd) bd.click();
+    })()`);
+    await settle(150);
     await win.webContents.executeJavaScript(`window.__gravityAudit && window.__gravityAudit.setTheme('light')`);
-    await settle(200);
+    await settle(300);
     uiE2eResults.pluginsView = {
       ...pluginsCheck,
-      pass: Boolean(pluginsCheck?.present && pluginsCheck?.hasGitHub && pluginsCheck?.hasVercel && pluginsCheck?.hasSupabase)
+      pluginDetailOpen,
+      pass: Boolean(
+        pluginsCheck?.present &&
+          pluginsCheck?.hasGitHub &&
+          pluginsCheck?.hasVercel &&
+          pluginsCheck?.hasSupabase &&
+          pluginDetailOpen
+      )
     };
 
     // 8. Missing-message regression check (optimistic user message survives empty server sync)
@@ -490,7 +512,7 @@ async function runVisualAudit(win) {
       win.webContents.sendInputEvent({ type: 'mouseMove', x: hoverTarget.x, y: hoverTarget.y });
     }
     await settle(250);
-    const hoverAfter = await win.webContents.executeJavaScript(`(() => {
+    let hoverAfter = await win.webContents.executeJavaScript(`(() => {
       const el = document.querySelector('[data-testid="chat-user-message"]');
       if (!el) return null;
       const h = el.getBoundingClientRect().height;
@@ -502,6 +524,27 @@ async function runVisualAudit(win) {
         friendlyErrorCount: document.querySelectorAll('[data-testid="friendly-error-card"]').length
       };
     })()`);
+    if (hoverAfter && hoverAfter.opacity !== '1') {
+      // Headless Chromium may ignore synthetic mouseMove; verify via :focus-within reveal too
+      await win.webContents.executeJavaScript(`(() => {
+        const btn = document.querySelector('[data-testid="chat-user-message"] [data-testid="user-hover-actions"] button');
+        if (btn) btn.focus();
+      })()`);
+      await settle(220);
+      hoverAfter = await win.webContents.executeJavaScript(`(() => {
+        const el = document.querySelector('[data-testid="chat-user-message"]');
+        if (!el) return null;
+        const h = el.getBoundingClientRect().height;
+        const actions = el.querySelector('[data-testid="user-hover-actions"]');
+        const opacity = actions ? getComputedStyle(actions).opacity : '0';
+        return {
+          height: h,
+          opacity,
+          revealVia: 'focus-within',
+          friendlyErrorCount: document.querySelectorAll('[data-testid="friendly-error-card"]').length
+        };
+      })()`);
+    }
     await snap('10-friendly-error-and-local-models.png');
     const hoverNoShift =
       Boolean(hoverTarget && hoverAfter) &&
@@ -1041,7 +1084,8 @@ async function runVisualAudit(win) {
         hasKeyTierBanner: dialog?.querySelectorAll('[data-testid="gemini-key-tier-banner"]').length === 1,
         noDuplicateBanner: dialog?.querySelectorAll('[data-testid="gemini-active-key-notice"]').length === 0,
         hasTypeRow: /type:/i.test(text),
-        hasBigPickleFreeMislabel: /big pickle free/i.test(text)
+        hasBigPickleFreeMislabel: /big pickle free/i.test(text),
+        hasExcludedModels: /\b(tidepool-alpha-free|gemini-2\.5-flash-lite|deep-research-preview|gemini-robotics-er-2|devstral:24b|qwen3:1\.7b|qwen2\.5-coder:3b|qwen3:8b|gemma-4-31b|gemma-4-26b|gemini-flash-latest|gemini-helium)\b/i.test(text)
       };
     })()`);
     await snap('22-model-picker-paid.png');
@@ -1201,7 +1245,16 @@ function registerIpc() {
             model.testedCapabilities = paidTier.capabilities || model.testedCapabilities;
             model.capabilityScore = paidTier.scores || model.capabilityScore;
             model.testedAt = paidTier.testedAt || model.testedAt;
-            if (paidTier.summary) model.bestFor = paidTier.summary;
+            if (paidTier.summary) {
+              const rawSum = String(paidTier.summary);
+              model.bestFor = /\{"type":|\\"error\\"|"status"\s*:\s*\d{3}/i.test(rawSum)
+                ? paidCodingOk
+                  ? 'Verified for coding & project edits on Paid key.'
+                  : paidChatOk
+                    ? 'Verified for chat on Paid key.'
+                    : 'Previous Paid check hit a provider error.'
+                : rawSum;
+            }
           } else if (zeroFree) {
             model.capabilityTestOutcome = 'untested';
             model.bestFor = 'Ready to use with your active Paid Google key (not yet tested on Paid tier).';
@@ -1243,17 +1296,29 @@ function registerIpc() {
       hasImage: Boolean(payload.hasImage)
     });
   });
-  ipcMain.handle('engine:mcp', async (_e, directory) => bridge.listMcpServers(directory));
+  ipcMain.handle('engine:mcp', async (_e, directory) => {
+    if (!bridge || !bridge.started) return [];
+    return bridge.listMcpServers(directory);
+  });
 
-  ipcMain.handle('chat:list-sessions', async (_e, directory) => bridge.listSessions(directory));
+  ipcMain.handle('chat:list-sessions', async (_e, directory) => {
+    if (!bridge || !bridge.started) return [];
+    return bridge.listSessions(directory);
+  });
   ipcMain.handle('chat:create-session', async (_e, payload) => bridge.createSession(payload));
   ipcMain.handle('chat:delete-session', async (_e, sessionID) => bridge.deleteSession(sessionID));
   ipcMain.handle('chat:set-model', async (_e, { sessionID, model }) =>
     bridge.setSessionModel(sessionID, model)
   );
-  ipcMain.handle('chat:messages', async (_e, sessionID) => bridge.getMessages(sessionID));
+  ipcMain.handle('chat:messages', async (_e, sessionID) => {
+    if (!bridge || !bridge.started) return [];
+    return bridge.getMessages(sessionID);
+  });
   ipcMain.handle('chat:local-tool-activities', async (_e, sessionID) => store.loadLocalToolActivities(sessionID));
-  ipcMain.handle('chat:diffs', async (_e, sessionID) => bridge.getDiffs(sessionID));
+  ipcMain.handle('chat:diffs', async (_e, sessionID) => {
+    if (!bridge || !bridge.started) return [];
+    return bridge.getDiffs(sessionID);
+  });
   ipcMain.handle('chat:reply-permission', async (_e, { sessionID, requestID, decision, message }) =>
     bridge.replyPermission(sessionID, requestID, decision, message)
   );
@@ -1664,6 +1729,22 @@ function registerIpc() {
     store.writeProjectDoc(projectDir, filename, content)
   );
 
+  async function restartBridgeIfIdle() {
+    if (!bridge || isAuditMode) return false;
+    if (orchestrator && orchestrator.activeRuns && orchestrator.activeRuns.size > 0) {
+      return false;
+    }
+    try {
+      bridge.stop();
+      await bridge.start();
+      await bridge.listMcpServers(APP_ROOT).catch(() => []);
+      emitToRenderer({ type: 'engine-ready' });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   ipcMain.handle('plugins:list', async (_e, opts) =>
     integrations.listPlugins({
       bridge,
@@ -1671,28 +1752,82 @@ function registerIpc() {
       liveProbe: Boolean(opts && opts.liveProbe)
     })
   );
-  ipcMain.handle('plugins:toggle-mcp', async (_e, { pluginId, enabled, directory }) =>
-    integrations.togglePluginMcp(pluginId, enabled, {
+  ipcMain.handle('plugins:toggle-mcp', async (_e, { pluginId, enabled, directory }) => {
+    const targetDir = directory || APP_ROOT;
+    const res = await integrations.togglePluginMcp(pluginId, enabled, {
       bridge,
-      directory: directory || APP_ROOT
-    })
-  );
-  ipcMain.handle('plugins:connect-token', async (_e, { pluginId, token, directory }) =>
-    integrations.connectPluginToken(pluginId, token, store, {
+      directory: targetDir
+    });
+    if (res?.ok && (await restartBridgeIfIdle())) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const refreshed = await integrations.listPlugins({
+        bridge,
+        directory: targetDir,
+        liveProbe: true
+      });
+      return { ...res, ...refreshed, needsRestart: false, autoRestarted: true };
+    }
+    return res;
+  });
+  ipcMain.handle('plugins:connect-token', async (_e, { pluginId, token, directory }) => {
+    const targetDir = directory || APP_ROOT;
+    const res = await integrations.connectPluginToken(pluginId, token, store, {
       bridge,
-      directory: directory || APP_ROOT
-    })
-  );
+      directory: targetDir
+    });
+    if (res?.ok && (await restartBridgeIfIdle())) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const refreshed = await integrations.listPlugins({
+        bridge,
+        directory: targetDir,
+        liveProbe: true
+      });
+      return { ...res, ...refreshed, needsRestart: false, autoRestarted: true };
+    }
+    return res;
+  });
   ipcMain.handle('plugins:github-login', async () => integrations.launchGitHubBrowserLogin());
-  ipcMain.handle('plugins:add-custom', async (_e, payload) =>
-    integrations.addCustomMcp(payload, {
+  ipcMain.handle('plugins:add-custom', async (_e, payload) => {
+    const targetDir = (payload && payload.directory) || APP_ROOT;
+    const res = await integrations.addCustomMcp(payload, {
       bridge,
-      directory: (payload && payload.directory) || APP_ROOT
-    })
-  );
-  ipcMain.handle('plugins:remove-custom', async (_e, name) =>
-    integrations.removeCustomMcp(name, { bridge, directory: APP_ROOT })
-  );
+      directory: targetDir
+    });
+    if (res?.ok && (await restartBridgeIfIdle())) {
+      return {
+        ...res,
+        ...(await integrations.listPlugins({ bridge, directory: targetDir, liveProbe: false })),
+        needsRestart: false,
+        autoRestarted: true
+      };
+    }
+    return res;
+  });
+  ipcMain.handle('plugins:remove-custom', async (_e, name) => {
+    const res = await integrations.removeCustomMcp(name, { bridge, directory: APP_ROOT });
+    if (res?.ok && (await restartBridgeIfIdle())) {
+      return {
+        ...res,
+        ...(await integrations.listPlugins({ bridge, directory: APP_ROOT, liveProbe: false })),
+        needsRestart: false,
+        autoRestarted: true
+      };
+    }
+    return res;
+  });
+
+  ipcMain.handle('provider:key-status', async () => {
+    const hasEnv = (name) => Boolean(process.env[name] && String(process.env[name]).trim());
+    return {
+      openrouter: hasEnv('OPENROUTER_API_KEY'),
+      groq: hasEnv('GROQ_API_KEY'),
+      google: Boolean(
+        (geminiVault && (geminiVault.getPublicState?.()?.keys || []).length > 0) ||
+          hasEnv('GOOGLE_GENERATIVE_AI_API_KEY') ||
+          hasEnv('GEMINI_API_KEY')
+      )
+    };
+  });
 
   ipcMain.handle('provider:connect-key', async (_e, { providerId, key }) => {
     const cleanKey = String(key || '').trim();

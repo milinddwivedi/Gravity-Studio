@@ -123,10 +123,26 @@ export interface PluginIntegrationItem {
   category: 'git' | 'cloud' | 'database' | 'browser' | 'docs' | 'custom';
   description: string;
   connected: boolean;
+  configured?: boolean;
+  hasToken?: boolean;
   accountLabel?: string;
   mcpEnabled: boolean;
   mcpServerName?: string;
+  mcpUrl?: string;
   authType: 'gh-cli' | 'token-and-mcp' | 'mcp-only';
+  authNote?: string;
+  runtimeStatus?: 'connected' | 'needs_auth' | 'error' | 'cli_only' | 'saved_not_loaded' | 'disabled' | 'not_configured';
+  runtimeError?: string;
+  restApiStatus?: 'ok' | 'unauthorized' | 'error' | 'missing' | 'unchecked';
+  restApiDetail?: string;
+  toolCount?: number;
+  tools?: string[];
+  transportLabel?: string;
+  domains?: string[];
+  quickPrompts?: string[];
+  skillPluginNames?: string[];
+  permissionsSummary?: { read: string; write: string };
+  checkedAt?: number;
   docsUrl?: string;
   tokenUrl?: string;
   tokenPlaceholder?: string;
@@ -235,6 +251,7 @@ export interface SkillItem {
   pluginName?: string | null;
   sourceLabel?: string;
   filePath: string;
+  supportingFiles?: string[];
   name: string;
   description: string;
   instructions: string;
@@ -381,6 +398,15 @@ export interface OrchestrationStatus {
   effort?: EffortLevel;
   permissionPreset?: PermissionPreset;
   intent?: string;
+  executionPattern?: string;
+  metrics?: {
+    timeToFirstResponseMs?: number | null;
+    modelCallCount?: number;
+    toolCallCount?: number;
+    retryCount?: number;
+    filesInspected?: string[];
+    filesModified?: string[];
+  };
   stage: string;
   focusText: string;
   steps: OrchestrationStep[];
@@ -408,8 +434,12 @@ export interface ModelProgress {
   model: string;
   elapsedMs: number;
   sinceLastProgressMs: number;
+  timeToFirstTokenMs?: number | null;
   hasOutput: boolean;
   activeToolCount: number;
+  completedToolCount?: number;
+  activeState?: string;
+  ollamaActiveModel?: string | null;
   maxWaitMs: number;
   idleWaitMs: number;
 }

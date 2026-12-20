@@ -19,7 +19,7 @@ const PLAN_REQUEST_RX =
   /\b(?:propose\s+(?:a|an|the)?\s*(?:plan|architecture|design|approach|improvements?)|design\s+(?:a|an)\s+(?:plan|architecture)|create\s+(?:a|an)\s+(?:plan|roadmap|spec)|plan\s+(?:how\s+to|before\s+editing|first)|interview\s+me|before\s+(?:making|writing)\s+(?:any\s+)?(?:edits?|changes?|code))\b/i;
 
 const REVIEW_RX =
-  /\b(?:review\s+(?:my|the|this)?\s*(?:code|changes?|diff|pr|pull\s+request|project|app|files?|ui)|code\s+review|audit\s+(?:my|the|this)?\s*(?:code|project|repo|security|app|changes?)|inspect\s+(?:my|the|this)?\s*(?:code|diff|changes?)\s+for\s+(?:bugs?|issues?|security|edge\s+cases?))\b/i;
+  /\b(?:review\s+(?:(?:my|the|this|all|our|uncommitted|staged|recent|current|latest)\s+)*(?:code|changes?|diff|pr|pull\s+request|project|app|files?|ui)|code\s+review|audit\s+(?:(?:my|the|this|all|our|uncommitted|staged|recent|current|latest)\s+)*(?:code|project|repo|security|app|changes?)|inspect\s+(?:(?:my|the|this|all|our|uncommitted|staged|recent|current|latest)\s+)*(?:code|diff|changes?)\s+for\s+(?:bugs?|issues?|security|edge\s+cases?))\b/i;
 
 const INVESTIGATE_RX =
   /\b(?:find\s+(?:out\s+)?why|investigate|diagnose|trace\s+(?:why|where|how)|root\s+cause|figure\s+out\s+why|check\s+why|debug\s+why|look\s+into\s+why)\b/i;

@@ -102,10 +102,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newGeminiTier, setNewGeminiTier] = useState<'free' | 'paid'>('free');
   const [geminiSaving, setGeminiSaving] = useState(false);
   const [geminiMsg, setGeminiMsg] = useState<string | null>(null);
+  const [providerKeyStatus, setProviderKeyStatus] = useState<{ openrouter?: boolean; groq?: boolean; google?: boolean }>({});
 
   useEffect(() => {
     if (open && initialTab) {
       setTab(initialTab);
+    }
+    if (open && window.gravityAPI.getProviderKeyStatus) {
+      window.gravityAPI
+        .getProviderKeyStatus()
+        .then((res: any) => {
+          if (res) setProviderKeyStatus(res);
+        })
+        .catch(() => {});
     }
   }, [open, initialTab]);
 
@@ -121,7 +130,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       await window.gravityAPI.connectProviderKey({ providerId, key: val });
       setKeys((prev) => ({ ...prev, [providerId]: '' }));
-      setSavedMsg((prev) => ({ ...prev, [providerId]: 'Saved! Ready to use.' }));
+      setProviderKeyStatus((prev) => ({ ...prev, [providerId]: true }));
+      setSavedMsg((prev) => ({ ...prev, [providerId]: 'Saved to Windows profile & engine restarted.' }));
       onKeyConnected();
     } catch (err: any) {
       setSavedMsg((prev) => ({
@@ -255,7 +265,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div style={{ fontSize: 12, marginTop: 4, color: 'var(--md-sys-color-on-surface-variant)' }}>
                     {status.engine.ok
                       ? `Running (OpenCode v${status.engine.version})`
-                      : 'Starting up...'}
+                      : status.engine.error
+                        ? `Error: ${status.engine.error}`
+                        : 'Starting up...'}
                   </div>
                 </div>
 
@@ -265,11 +277,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       size={16}
                       color={status.ollama.ok ? 'var(--md-sys-color-tertiary)' : 'var(--md-sys-color-error)'}
                     />
-                    Offline GPU (Ollama)
+                    Local Models (Ollama)
                   </div>
                   <div style={{ fontSize: 12, marginTop: 4, color: 'var(--md-sys-color-on-surface-variant)' }}>
                     {status.ollama.ok
-                      ? `Ready (${status.ollama.models.join(', ')})`
+                      ? status.ollama.models.length > 0
+                        ? `Ready (${status.ollama.models.join(', ')})`
+                        : 'Running (no models installed)'
                       : 'Not reachable on localhost:11434'}
                   </div>
                 </div>
@@ -336,6 +350,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               Follow chat model ({models.find((m) => m.key === selectedModelKey)?.name || selectedModelKey})
                             </option>
                           )}
+                          {orchestrationModels[r.key] &&
+                            !models.some((m) => m.key === orchestrationModels[r.key]) && (
+                              <option value={orchestrationModels[r.key]}>
+                                {orchestrationModels[r.key]} (unavailable)
+                              </option>
+                            )}
                           {models.map((m) => (
                             <option key={m.key} value={m.key}>
                               {m.name} ({m.providerID})
@@ -426,8 +446,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             fontWeight: 700,
                             padding: '2px 8px',
                             borderRadius: 9999,
-                            background: geminiVault.activeTier === 'paid' ? '#fef7e0' : 'var(--md-sys-color-tertiary-container, #e6f4ea)',
-                            color: geminiVault.activeTier === 'paid' ? '#b06000' : '#137333'
+                            background: geminiVault.activeTier === 'paid' ? 'var(--ag-status-warn-bg)' : 'var(--ag-status-ok-bg)',
+                            color: geminiVault.activeTier === 'paid' ? 'var(--ag-status-warn-fg)' : 'var(--ag-status-ok-fg)',
+                            border: `1px solid ${geminiVault.activeTier === 'paid' ? 'var(--ag-status-warn-border)' : 'var(--ag-status-ok-border)'}`
                           }}
                         >
                           {geminiVault.activeTier === 'paid' ? 'PAID ACTIVE' : 'FREE ACTIVE'}
@@ -478,8 +499,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   padding: '2px 7px',
                                   borderRadius: 9999,
                                   flexShrink: 0,
-                                  background: k.tier === 'paid' ? '#fef7e0' : '#e6f4ea',
-                                  color: k.tier === 'paid' ? '#b06000' : '#137333'
+                                  background: k.tier === 'paid' ? 'var(--ag-status-warn-bg)' : 'var(--ag-status-ok-bg)',
+                                  color: k.tier === 'paid' ? 'var(--ag-status-warn-fg)' : 'var(--ag-status-ok-fg)',
+                                  border: `1px solid ${k.tier === 'paid' ? 'var(--ag-status-warn-border)' : 'var(--ag-status-ok-border)'}`
                                 }}
                               >
                                 {k.tier === 'paid' ? 'PAID' : 'FREE'}
@@ -633,7 +655,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             setNewGeminiLabel('');
                             setGeminiMsg(
                               newGeminiTier === 'paid'
-                                ? 'Paid Gemini key saved & activated — ready for Paid coding!'
+                                ? 'Paid Gemini key saved & activated. Paid-tier models require active billing in Google AI Studio.'
                                 : 'Free Gemini key saved & activated!'
                             );
                           } catch (err: any) {
@@ -697,6 +719,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13.5 }}>
                       <KeyRound size={15} color="var(--md-sys-color-primary)" />
                       {p.name}
+                      {(providerKeyStatus as any)[p.id] && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            padding: '2px 7px',
+                            borderRadius: 9999,
+                            background: 'var(--ag-status-ok-bg)',
+                            color: 'var(--ag-status-ok-fg)',
+                            border: '1px solid var(--ag-status-ok-border)'
+                          }}
+                        >
+                          Key saved
+                        </span>
+                      )}
                     </div>
                     <button
                       className="m3-btn m3-btn-tonal"

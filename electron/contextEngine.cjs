@@ -148,9 +148,9 @@ function rankRelevantFiles(allFiles, { mentionedFiles = [], userPrompt = '' } = 
   return scored.slice(0, limit).map((s) => s.path);
 }
 
-function gatherRelevantContext({ projectDir, userPrompt = '', modelKey = '', files = [] } = {}) {
+function gatherRelevantContext({ projectDir, userPrompt = '', modelKey = '', files = [], compact = false } = {}) {
   const isLocal = String(modelKey || '').startsWith('ollama/');
-  const budget = isLocal ? 5500 : 14000;
+  const budget = compact ? 3800 : isLocal ? 5500 : 14000;
   const mentionedFiles = extractMentionedFiles(userPrompt);
   const rules = loadWorkspaceRules(projectDir, { mentionedFiles, userPrompt });
 
@@ -159,22 +159,24 @@ function gatherRelevantContext({ projectDir, userPrompt = '', modelKey = '', fil
 
   if (projectDir && fs.existsSync(projectDir)) {
     const repo = verifier.getRepoMap(projectDir, 120);
-    relevantFiles = rankRelevantFiles(repo.files || [], { mentionedFiles, userPrompt }, isLocal ? 30 : 55);
+    relevantFiles = rankRelevantFiles(repo.files || [], { mentionedFiles, userPrompt }, compact ? 25 : isLocal ? 30 : 55);
     if (relevantFiles.length > 0) {
       parts.push(`[Workspace Repo Map (${relevantFiles.length} relevant files)]:\n${relevantFiles.join('\n')}`);
     }
 
-    // Include bounded excerpts for up to 3 explicitly mentioned safe text files
+    // Include bounded excerpts for up to 3 explicitly mentioned safe text files (skipped in compact child prompts)
     const excerptParts = [];
-    for (const mf of mentionedFiles.slice(0, 3)) {
-      if (isSensitivePath(mf)) continue;
-      const candidate = path.resolve(projectDir, mf);
-      const rel = path.relative(path.resolve(projectDir), candidate);
-      if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
-      if (!fs.existsSync(candidate)) continue;
-      const snippet = readTextCapped(candidate, isLocal ? 1200 : 2500);
-      if (snippet) {
-        excerptParts.push(`--- ${mf} ---\n${snippet}`);
+    if (!compact) {
+      for (const mf of mentionedFiles.slice(0, 3)) {
+        if (isSensitivePath(mf)) continue;
+        const candidate = path.resolve(projectDir, mf);
+        const rel = path.relative(path.resolve(projectDir), candidate);
+        if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        if (!fs.existsSync(candidate)) continue;
+        const snippet = readTextCapped(candidate, isLocal ? 1200 : 2500);
+        if (snippet) {
+          excerptParts.push(`--- ${mf} ---\n${snippet}`);
+        }
       }
     }
     if (excerptParts.length > 0) {
@@ -270,20 +272,44 @@ function resolveProgressiveSkills({ store, userPrompt = '', projectDir = '', exp
   return selected;
 }
 
-function buildProgressiveSkillContext(skills) {
-  if (!Array.isArray(skills) || skills.length === 0) return '';
-  return (
-    '\n\n[Active In-Work Skills — internal guidance to execute automatically]:\n' +
-    skills
-      .map((s) => {
-        const extra =
-          Array.isArray(s.supportingFiles) && s.supportingFiles.length > 0
-            ? `\nSupporting files in skill folder (read on demand if needed): ${s.supportingFiles.join(', ')}`
-            : '';
-        return `### Skill: ${s.name} (${s.slug})${extra}\n${String(s.instructions || '').slice(0, 4500)}`;
-      })
-      .join('\n\n')
-  );
+function buildProgressiveSkillContext(skills, allSkills = []) {
+  const loadedList = Array.isArray(skills) ? skills : [];
+  const loadedSlugs = new Set(loadedList.map((s) => String(s.slug || '').toLowerCase()));
+  const blocks = [];
+
+  if (loadedList.length > 0) {
+    blocks.push(
+      '[Active In-Work Skills — internal guidance to execute automatically]:\n' +
+      loadedList
+        .map((s) => {
+          const refs =
+            Array.isArray(s.supportingFiles) && s.supportingFiles.length > 0
+              ? s.supportingFiles
+              : listSkillSupportingFiles(s.filePath);
+          const extra =
+            refs.length > 0
+              ? `\nSupporting files in skill folder (read on demand if needed): ${refs.join(', ')}`
+              : '';
+          return `### Skill: ${s.name} (${s.slug})${extra}\n${String(s.instructions || '').slice(0, 4500)}`;
+        })
+        .join('\n\n')
+    );
+  }
+
+  // Lightweight progressive-disclosure index of up to 6 non-loaded project/global skills
+  const indexCandidates = (Array.isArray(allSkills) ? allSkills : [])
+    .filter((s) => s && (s.scope === 'project' || s.scope === 'global') && !loadedSlugs.has(String(s.slug || '').toLowerCase()))
+    .slice(0, 6);
+  if (indexCandidates.length > 0) {
+    blocks.push(
+      '[Available Project/Studio Skills Index — mention or read SKILL.md only if relevant]:\n' +
+      indexCandidates
+        .map((s) => `- /${s.slug}: ${String(s.description || '').replace(/\s+/g, ' ').slice(0, 90)}`)
+        .join('\n')
+    );
+  }
+
+  return blocks.length > 0 ? '\n\n' + blocks.join('\n\n') : '';
 }
 
 module.exports = {

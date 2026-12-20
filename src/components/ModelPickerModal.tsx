@@ -125,13 +125,41 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   const allSelectable = models.filter((m) => m.key !== 'gravity/auto');
   const getOutcome = (m: ModelInfo) =>
     m.capabilityTestOutcome ||
-    (m.testedCapabilities?.projectTask?.passed || Number(m.capabilityScore?.coding || 0) >= 100
+    (m.testedCapabilities?.projectTask?.passed ||
+    m.testedCapabilities?.uiEditTask?.passed ||
+    Number(m.capabilityScore?.coding || 0) >= 100
       ? 'verified-coding'
       : m.freeTierZeroQuota
         ? 'paid-only-on-free'
         : m.capabilityTestStatus === 'tested'
           ? 'failed'
           : 'untested');
+
+  const humanizeModelSummary = (raw: string | undefined, outcome: string): string => {
+    const text = String(raw || '').trim();
+    const looksRawJson =
+      /"type"\s*:|"error"\s*:|\\"error\\"|"status"\s*:\s*\d{3}|Did not complete the website edit test:\s*\{/i.test(text) ||
+      (text.includes('{') && text.length > 100);
+    if (outcome === 'verified-coding' && (!text || /^Did not complete/i.test(text) || looksRawJson)) {
+      return 'Verified for coding & project edits (passed core capability checks).';
+    }
+    if (outcome === 'verified-chat' && (!text || looksRawJson)) {
+      return 'Verified for chat & explanations.';
+    }
+    if (looksRawJson) {
+      if (/"status"\s*:\s*503|high demand|overloaded/i.test(text)) {
+        return 'Temporary provider high-demand (503) during an earlier check.';
+      }
+      if (/"status"\s*:\s*429|rate[_\s-]?limit|quota/i.test(text)) {
+        return 'Temporarily rate-limited (429) during an earlier check.';
+      }
+      if (/"status"\s*:\s*40[13]|unauthorized|api key/i.test(text)) {
+        return 'Provider rejected authentication during an earlier check.';
+      }
+      return 'Previous test run hit a provider error — open Model details to inspect.';
+    }
+    return text;
+  };
 
   const isFreeModel = (m: ModelInfo) => Boolean(m.hasFreeAccess || m.accessClass === 'free');
   const isPaidModel = (m: ModelInfo) => Boolean(m.hasPaidAccess || m.accessClass === 'paid');
@@ -267,7 +295,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                       {(() => {
                         const outcome = getOutcome(m);
                         if (outcome === 'verified-coding' || outcome === 'verified-chat' || outcome === 'paid-only-on-free' || outcome === 'failed' || m.capabilityTestStatus === 'tested') {
-                          return m.bestFor || 'Gravity tested this model.';
+                          return humanizeModelSummary(m.bestFor, outcome) || 'Gravity tested this model.';
                         }
                         return 'Gravity has not tested this model yet.';
                       })()}
@@ -300,7 +328,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                     const outcome = getOutcome(m);
                     if (outcome === 'verified-coding') {
                       return (
-                        <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: '#137333', background: '#e6f4ea', borderColor: 'transparent', fontWeight: 600 }}>
+                        <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: 'var(--ag-status-ok-fg)', background: 'var(--ag-status-ok-bg)', borderColor: 'var(--ag-status-ok-border)', fontWeight: 600 }}>
                           ✓ Verified
                         </span>
                       );
@@ -314,7 +342,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                     }
                     if (outcome === 'paid-only-on-free') {
                       return (
-                        <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: '#b06000', background: '#fef7e0', borderColor: 'transparent', fontWeight: 600 }}>
+                        <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: 'var(--ag-status-warn-fg)', background: 'var(--ag-status-warn-bg)', borderColor: 'var(--ag-status-warn-border)', fontWeight: 600 }}>
                           Needs Paid key
                         </span>
                       );
@@ -471,8 +499,8 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                 borderRadius: 12,
                 marginBottom: 14,
                 border: '1px solid var(--md-sys-color-outline-variant)',
-                background: activeGoogleTier === 'paid' ? '#fef7e0' : 'var(--md-sys-color-surface-container)',
-                color: activeGoogleTier === 'paid' ? '#7a4a00' : 'var(--md-sys-color-on-surface)'
+                background: activeGoogleTier === 'paid' ? 'var(--ag-status-warn-bg)' : 'var(--md-sys-color-surface-container)',
+                color: activeGoogleTier === 'paid' ? 'var(--ag-status-warn-fg)' : 'var(--md-sys-color-on-surface)'
               }}
             >
               <div style={{ fontSize: 12, lineHeight: 1.45, flex: 1, minWidth: 220 }}>
@@ -552,6 +580,9 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                       Add a local model
                     </div>
                     <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      Tuned for your PC (32 GB RAM · 4 GB VRAM) — slow dense and tiny models are hidden.
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.85 }}>
                       Detected {catalogState.totalRamGb} GB RAM · Model files: <code>{catalogState.modelsDir}</code>
                       {!catalogState.ollamaRunning ? ' · Ollama not running right now' : ''}
                     </div>
