@@ -74,6 +74,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   const [accessMode, setAccessMode] = useState<'any' | 'free' | 'paid'>(initialFilter === 'free' ? 'free' : 'any');
   const [categoryMode, setCategoryMode] = useState<string>('all');
   const [favoritesOnly, setFavoritesOnly] = useState(initialFilter === 'favorites');
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [catalogState, setCatalogState] = useState<{
     ollamaRunning: boolean;
     ollamaError?: string;
@@ -121,16 +122,47 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
 
   if (!open) return null;
 
+  const allSelectable = models.filter((m) => m.key !== 'gravity/auto');
+  const getOutcome = (m: ModelInfo) =>
+    m.capabilityTestOutcome ||
+    (m.testedCapabilities?.projectTask?.passed || Number(m.capabilityScore?.coding || 0) >= 100
+      ? 'verified-coding'
+      : m.freeTierZeroQuota
+        ? 'paid-only-on-free'
+        : m.capabilityTestStatus === 'tested'
+          ? 'failed'
+          : 'untested');
+
+  const isFreeModel = (m: ModelInfo) => Boolean(m.hasFreeAccess || m.accessClass === 'free');
+  const isPaidModel = (m: ModelInfo) => Boolean(m.hasPaidAccess || m.accessClass === 'paid');
+  const isVerifiedModel = (m: ModelInfo) => {
+    const outcome = getOutcome(m);
+    return outcome === 'verified-coding' || outcome === 'verified-chat';
+  };
+
+  const counts = {
+    all: allSelectable.length,
+    online: allSelectable.filter((m) => !m.isOffline).length,
+    offline: allSelectable.filter((m) => m.isOffline).length,
+    free: allSelectable.filter((m) =>
+      (filterMode === 'all' || (filterMode === 'offline') === Boolean(m.isOffline)) && isFreeModel(m)
+    ).length,
+    paid: allSelectable.filter((m) =>
+      (filterMode === 'all' || (filterMode === 'offline') === Boolean(m.isOffline)) && isPaidModel(m)
+    ).length,
+    verified: allSelectable.filter(isVerifiedModel).length
+  };
+
   const matchesAccess = (m: ModelInfo) => {
     if (accessMode === 'any') return true;
-    if (accessMode === 'free') return Boolean(m.hasFreeAccess || m.accessClass === 'free');
-    if (accessMode === 'paid') return Boolean(m.hasPaidAccess || m.accessClass === 'paid');
+    if (accessMode === 'free') return isFreeModel(m);
+    if (accessMode === 'paid') return isPaidModel(m);
     return true;
   };
 
-  const filtered = models.filter((m) => {
-    if (m.key === 'gravity/auto') return false;
+  const filtered = allSelectable.filter((m) => {
     if (favoritesOnly && !favoriteModelKeys.includes(m.key)) return false;
+    if (verifiedOnly && !isVerifiedModel(m)) return false;
     if (filterMode === 'online' && m.isOffline) return false;
     if (filterMode === 'offline' && !m.isOffline) return false;
     if (!matchesAccess(m)) return false;
@@ -145,15 +177,19 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     );
   });
 
+  const outcomeSortWeight: Record<string, number> = {
+    'verified-coding': 0,
+    'verified-chat': 1,
+    untested: 2,
+    'paid-only-on-free': 3,
+    failed: 4
+  };
+
   const googleFreeKey = geminiVault?.keys?.find((k) => k.tier === 'free') || null;
   const googlePaidKey = geminiVault?.keys?.find((k) => k.tier === 'paid') || null;
   const activeGoogleTier = geminiVault?.activeTier || null;
   const availableCategories = Array.from(
-    new Set(
-      models
-        .filter((m) => m.key !== 'gravity/auto')
-        .map((m) => m.category || 'coding')
-    )
+    new Set(allSelectable.map((m) => m.category || 'coding'))
   );
   const categoryLabels: Record<string, string> = {
     all: 'All types',
@@ -169,7 +205,9 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
 
   const groupedModels = Array.from(new Set(filtered.map((m) => m.providerID))).map((provider) => ({
     provider,
-    models: filtered.filter((m) => m.providerID === provider)
+    models: filtered
+      .filter((m) => m.providerID === provider)
+      .sort((a, b) => (outcomeSortWeight[getOutcome(a)] ?? 2) - (outcomeSortWeight[getOutcome(b)] ?? 2))
   }));
 
   const getTestedCapabilities = (m: ModelInfo) => {
@@ -226,7 +264,13 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                   >
                     <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 3 }}>{m.name}</div>
                     <div style={{ fontSize: 11.5, opacity: 0.85, lineHeight: 1.4 }}>
-                      {m.capabilityTestStatus === 'tested' ? (m.bestFor || 'Gravity tested this model.') : 'Gravity has not tested this model yet.'}
+                      {(() => {
+                        const outcome = getOutcome(m);
+                        if (outcome === 'verified-coding' || outcome === 'verified-chat' || outcome === 'paid-only-on-free' || outcome === 'failed' || m.capabilityTestStatus === 'tested') {
+                          return m.bestFor || 'Gravity tested this model.';
+                        }
+                        return 'Gravity has not tested this model yet.';
+                      })()}
                     </div>
                   </button>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -252,9 +296,42 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                     </span>
                   )}
                   <span className="m3-chip" style={{ height: 22, padding: '0 7px' }}>{m.accessLabel || 'Access not verified'}</span>
-                  <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: m.capabilityTestStatus === 'tested' ? 'var(--md-sys-color-primary)' : 'var(--md-sys-color-on-surface-variant)' }}>
-                    {m.capabilityTestStatus === 'tested' ? 'Gravity tested' : 'Not tested'}
-                  </span>
+                  {(() => {
+                    const outcome = getOutcome(m);
+                    if (outcome === 'verified-coding') {
+                      return (
+                        <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: '#137333', background: '#e6f4ea', borderColor: 'transparent', fontWeight: 600 }}>
+                          ✓ Verified
+                        </span>
+                      );
+                    }
+                    if (outcome === 'verified-chat') {
+                      return (
+                        <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: 'var(--md-sys-color-on-surface-variant)' }}>
+                          ✓ Chat only
+                        </span>
+                      );
+                    }
+                    if (outcome === 'paid-only-on-free') {
+                      return (
+                        <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: '#b06000', background: '#fef7e0', borderColor: 'transparent', fontWeight: 600 }}>
+                          Needs Paid key
+                        </span>
+                      );
+                    }
+                    if (outcome === 'failed') {
+                      return (
+                        <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: 'var(--md-sys-color-error)', fontWeight: 600 }}>
+                          Failed test
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="m3-chip" style={{ height: 22, padding: '0 7px', color: 'var(--md-sys-color-on-surface-variant)' }}>
+                        Not tested
+                      </span>
+                    );
+                  })()}
                   {m.runtimeReady === false && <span style={{ color: 'var(--md-sys-color-error)' }}>Ollama is stopped</span>}
                   {tags.map((tag) => <span key={tag} style={{ color: 'var(--md-sys-color-primary)' }}>{tag}</span>)}
                 </div>
@@ -328,15 +405,18 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
             </button>
             {(['all', 'online', 'offline'] as const).map((category) => (
               <button key={category} className={`m3-chip ${filterMode === category ? 'active' : ''}`} style={{ height: 30, borderRadius: 9999, textTransform: 'capitalize' }} onClick={() => setFilterMode(category)}>
-                {category === 'all' ? 'All' : category}
+                {category === 'all' ? `All (${counts.all})` : category === 'online' ? `Online (${counts.online})` : `Offline (${counts.offline})`}
               </button>
             ))}
             <span style={{ width: 1, height: 22, background: 'var(--md-sys-color-outline-variant)', margin: '0 2px' }} />
             {(['any', 'free', 'paid'] as const).map((access) => (
               <button key={access} className={`m3-chip ${accessMode === access ? 'active' : ''}`} style={{ height: 30, borderRadius: 9999, textTransform: 'capitalize' }} onClick={() => setAccessMode(access)}>
-                {access === 'any' ? 'Any cost' : access}
+                {access === 'any' ? 'Any cost' : access === 'free' ? `Free (${counts.free})` : `Paid (${counts.paid})`}
               </button>
             ))}
+            <button className={`m3-chip ${verifiedOnly ? 'active' : ''}`} style={{ height: 30, borderRadius: 9999 }} onClick={() => setVerifiedOnly((value) => !value)}>
+              <Check size={12} /> Verified only ({counts.verified})
+            </button>
             <button className={`m3-chip ${favoritesOnly ? 'active' : ''}`} style={{ height: 30, borderRadius: 9999 }} onClick={() => setFavoritesOnly((value) => !value)}>
               <Star size={12} /> Starred ({favoriteModelKeys.length})
             </button>
@@ -378,7 +458,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px' }}>
-          {(accessMode === 'paid' || accessMode === 'free') && filterMode !== 'offline' && (googleFreeKey || googlePaidKey) && (
+          {filterMode !== 'offline' && (googleFreeKey || googlePaidKey) && (
             <div
               data-testid="gemini-key-tier-banner"
               style={{
@@ -387,51 +467,48 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                 justifyContent: 'space-between',
                 gap: 12,
                 flexWrap: 'wrap',
-                padding: '10px 14px',
+                padding: '11px 14px',
                 borderRadius: 12,
                 marginBottom: 14,
                 border: '1px solid var(--md-sys-color-outline-variant)',
-                background: 'var(--md-sys-color-surface-container)'
+                background: activeGoogleTier === 'paid' ? '#fef7e0' : 'var(--md-sys-color-surface-container)',
+                color: activeGoogleTier === 'paid' ? '#7a4a00' : 'var(--md-sys-color-on-surface)'
               }}
             >
-              <div style={{ fontSize: 12, lineHeight: 1.4 }}>
-                {accessMode === 'paid' && googlePaidKey ? (
-                  <>
-                    <strong>Paid Google key saved:</strong> {googlePaidKey.label} ({googlePaidKey.maskedKey}).{' '}
-                    {activeGoogleTier === 'paid'
-                      ? 'Currently active — Google API requests may incur charges.'
-                      : `Currently using your Free key (${googleFreeKey?.label || 'Free'}) for safety.`}
-                  </>
-                ) : accessMode === 'free' && googleFreeKey ? (
-                  <>
-                    <strong>Free Google key saved:</strong> {googleFreeKey.label} ({googleFreeKey.maskedKey}).{' '}
-                    {activeGoogleTier === 'free'
-                      ? 'Currently active.'
-                      : `Currently using your Paid key (${googlePaidKey?.label || 'Paid'}).`}
-                  </>
-                ) : (
-                  <span>No {accessMode} Google key is saved yet. Add one in Settings → Accounts.</span>
-                )}
+              <div style={{ fontSize: 12, lineHeight: 1.45, flex: 1, minWidth: 220 }}>
+                <div>
+                  <strong>Active Google key:</strong>{' '}
+                  {activeGoogleTier === 'paid'
+                    ? `PAID (${googlePaidKey?.label || 'Paid'}${googlePaidKey?.maskedKey ? ` · ${googlePaidKey.maskedKey}` : ''}) — charges apply`
+                    : `FREE (${googleFreeKey?.label || 'Free'}${googleFreeKey?.maskedKey ? ` · ${googleFreeKey.maskedKey}` : ''})`}
+                </div>
+                <div style={{ fontSize: 11.5, opacity: 0.85, marginTop: 2 }}>
+                  All Google Gemini models share this key. Picking a model changes only the model — switch Free/Paid here.
+                </div>
               </div>
-              {onSwitchGeminiKey && accessMode === 'paid' && googlePaidKey && activeGoogleTier !== 'paid' && (
-                <button
-                  className="m3-btn m3-btn-tonal"
-                  style={{ height: 29, fontSize: 11.5, padding: '0 11px' }}
-                  disabled={switchingGeminiKey}
-                  onClick={() => onSwitchGeminiKey(googlePaidKey.id)}
-                >
-                  {switchingGeminiKey ? 'Switching…' : 'Use Paid key now'}
-                </button>
-              )}
-              {onSwitchGeminiKey && accessMode === 'free' && googleFreeKey && activeGoogleTier !== 'free' && (
-                <button
-                  className="m3-btn m3-btn-tonal"
-                  style={{ height: 29, fontSize: 11.5, padding: '0 11px' }}
-                  disabled={switchingGeminiKey}
-                  onClick={() => onSwitchGeminiKey(googleFreeKey.id)}
-                >
-                  {switchingGeminiKey ? 'Switching…' : 'Switch to Free key'}
-                </button>
+              {onSwitchGeminiKey && (googleFreeKey || googlePaidKey) && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {googleFreeKey && (
+                    <button
+                      className={`m3-btn ${activeGoogleTier !== 'paid' ? 'm3-btn-filled' : 'm3-btn-tonal'}`}
+                      style={{ height: 30, fontSize: 11.5, padding: '0 11px' }}
+                      disabled={switchingGeminiKey || activeGoogleTier !== 'paid'}
+                      onClick={() => onSwitchGeminiKey(googleFreeKey.id)}
+                    >
+                      {activeGoogleTier !== 'paid' ? '✓ Free key' : 'Free key'}
+                    </button>
+                  )}
+                  {googlePaidKey && (
+                    <button
+                      className={`m3-btn ${activeGoogleTier === 'paid' ? 'm3-btn-filled' : 'm3-btn-tonal'}`}
+                      style={{ height: 30, fontSize: 11.5, padding: '0 11px' }}
+                      disabled={switchingGeminiKey || activeGoogleTier === 'paid'}
+                      onClick={() => onSwitchGeminiKey(googlePaidKey.id)}
+                    >
+                      {activeGoogleTier === 'paid' ? '✓ Paid key' : 'Paid key'}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -453,7 +530,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
           )}
 
           {groupedModels.map(({ provider, models: providerModels }) => renderGroup(
-            `${provider === 'ollama' ? 'Ollama' : provider === 'google' ? 'Google Gemini' : provider}`,
+            `${provider === 'ollama' ? 'Ollama' : provider === 'google' ? 'Google Gemini' : provider} (${providerModels.length})`,
             providerModels.some((model) => model.isOffline) ? 'Runs on this computer. Gravity testing is shown on each model.' : 'Requires an internet connection. Cost and access depend on the provider and your account.',
             providerModels,
             providerModels.some((model) => model.isOffline) ? <Cpu size={18} color="var(--md-sys-color-tertiary)" /> : <Globe size={18} color="var(--md-sys-color-primary)" />

@@ -725,9 +725,21 @@ class OpencodeBridge {
       const isOffline = providerID === 'ollama';
       const isGoogle = providerID === 'google';
       const profile = profiles[key];
+      if (key === 'google/gemini-2.5-flash-lite' || profile?.retired) return;
       const license = isOffline ? licenseInfo(key) : null;
       const isProviderFree = providerID === 'opencode' && /(?:^|[-/:])free(?:$|[-/:])/i.test(id);
       const { category, categoryLabel } = classifyModelCategory(key, providerID, id);
+      const freeTierZeroQuota = Boolean(profile?.freeTierZeroQuota);
+      const capabilityTestOutcome =
+        profile?.capabilities?.projectTask?.passed || Number(profile?.scores?.coding || 0) >= 100
+          ? 'verified-coding'
+          : profile?.status === 'tested' && profile?.capabilities?.conversation?.passed && ['specialized', 'research'].includes(category)
+            ? 'verified-chat'
+            : freeTierZeroQuota
+              ? 'paid-only-on-free'
+              : profile?.status === 'tested'
+                ? 'failed'
+                : 'untested';
       models.push({
         key,
         providerID,
@@ -766,6 +778,8 @@ class OpencodeBridge {
                 ? 'Gravity Studio has not verified the license for this local model yet.'
                 : 'The provider account or subscription determines the cost for this model.',
         capabilityTestStatus: profile?.status === 'tested' ? 'tested' : 'untested',
+        capabilityTestOutcome,
+        freeTierZeroQuota,
         testedAt: profile?.testedAt || null,
         testedCapabilities: profile?.capabilities || null,
         capabilityScore: profile?.scores || null,
@@ -1169,6 +1183,23 @@ class OpencodeBridge {
       }
       const newAssistants = newMessages.filter((m) => m.type === 'assistant');
       const latest = newAssistants[newAssistants.length - 1];
+      const retryErr = latest?.retry?.error;
+      if (retryErr) {
+        const retryWaitMs = Math.max(
+          Number(retryErr.retryAfterMs || 0),
+          latest.retry?.at ? Number(latest.retry.at) - Date.now() : 0
+        );
+        const attempt = Number(latest.retry?.attempt || 0);
+        if (
+          isZeroFreeTierQuotaError(retryErr) ||
+          isRetiredModelError(retryErr) ||
+          retryWaitMs > 25_000 ||
+          (attempt >= 2 && (Number(retryErr.status) === 429 || /rate-limit|free-limit|invalid-request/i.test(String(retryErr.type || ''))))
+        ) {
+          await this.interruptSession(sessionID).catch(() => {});
+          return { messages, assistant: latest, hasOutput: false, error: retryErr };
+        }
+      }
       const hasIdleAfter = newMessages.some((m) => m.type === 'idle');
       if (typeof opts.onActivity === 'function') {
         for (const msg of newAssistants) {
@@ -1611,13 +1642,17 @@ class OpencodeBridge {
               : brokenAgentReply ? 'broken_agent_reply' : 'empty_response');
             this.markModelUnhealthy(candidateKey, getCooldownForError(errForCooldown));
             lastError = new Error(result.localToolFallbackError || (
-              brokenReplyReason === 'provider_limit_refusal'
-                ? 'The provider is temporarily rate-limiting requests. Choose another model or try again later.'
-                : brokenAgentReply
-                  ? 'The model suggested a workspace action in text but did not execute it.'
-                : result.error
-                  ? JSON.stringify(result.error)
-                  : 'Model returned an empty response'
+              isZeroFreeTierQuotaError(result.error)
+                ? `${candidate.label || candidateKey} has 0 free-tier quota on Google AI Studio. Switch to your Paid Google key in Models, or choose a Free model.`
+                : isRetiredModelError(result.error)
+                  ? `${candidate.label || candidateKey} is no longer available from Google. Choose a newer model such as Gemini 3.5 Flash-Lite.`
+                  : brokenReplyReason === 'provider_limit_refusal'
+                    ? 'The provider is temporarily rate-limiting requests. Choose another model or try again later.'
+                    : brokenAgentReply
+                      ? 'The model suggested a workspace action in text but did not execute it.'
+                      : result.error
+                        ? JSON.stringify(result.error)
+                        : 'Model returned an empty response'
             ));
             if (
               candidate.providerID === 'google' &&
@@ -1770,10 +1805,22 @@ class OpencodeBridge {
   }
 }
 
+function isZeroFreeTierQuotaError(err) {
+  if (!err) return false;
+  const msg = typeof err === 'string' ? err : (err?.message || JSON.stringify(err || ''));
+  return /(?:limit:\s*0\b[\s\S]{0,80}free[\s-]*tier|free[\s-]*tier[\s\S]{0,80}limit:\s*0\b|\b0\s+free[\s-]*tier\s+quota\b)/i.test(msg);
+}
+
+function isRetiredModelError(err) {
+  if (!err) return false;
+  const msg = typeof err === 'string' ? err : (err?.message || JSON.stringify(err || ''));
+  return /no longer available to new users|model.*deprecated|model.*retired/i.test(msg);
+}
+
 function isQuotaOrAuthError(err) {
   if (!err) return false;
   if (typeof err === 'object') {
-    if (err.type === 'provider.free-limit' || [401, 403, 429].includes(Number(err.status))) {
+    if (err.type === 'provider.free-limit' || err.type === 'provider.rate-limit' || [401, 403, 429].includes(Number(err.status))) {
       return true;
     }
   }
@@ -1847,6 +1894,7 @@ function classifyBrokenAgentReplyText(text) {
   const raw = String(text || '');
   if (!raw.trim()) return null;
   if (isRawToolCallJsonText(raw)) return 'tool_json';
+  if (/<(?:function=[\w.-]+|tool_call)\b[\s\S]*?<\/(?:function|tool_call)>/i.test(raw)) return 'tool_json';
 
   // Embedded JSON tool-call block inside markdown prose
   const codeBlockRe = /```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```/g;
@@ -2007,6 +2055,8 @@ module.exports = {
   isBrokenAgentReplyText,
   isAbortedError,
   isQuotaOrAuthError,
+  isZeroFreeTierQuotaError,
+  isRetiredModelError,
   getCooldownForError,
   getModelWaitPolicy,
   classifyModelCategory,

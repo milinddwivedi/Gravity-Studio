@@ -220,6 +220,8 @@ export interface ModelInfo {
   categoryLabel?: string;
   license?: string | null;
   capabilityTestStatus?: 'tested' | 'untested' | 'automatic';
+  capabilityTestOutcome?: 'verified-coding' | 'verified-chat' | 'paid-only-on-free' | 'failed' | 'untested';
+  freeTierZeroQuota?: boolean;
   testedAt?: number | null;
   testedCapabilities?: Record<string, any> | null;
   capabilityScore?: Record<string, number> | null;

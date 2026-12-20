@@ -225,6 +225,13 @@ async function runVerificationGate(projectDir, effort = 'standard') {
     if ((effort === 'standard' || effort === 'deep') && scripts.build) {
       plan.push({ name: 'build', command: 'npm run build', args: ['run', 'build'] });
     }
+    if (plan.length === 0) {
+      if (scripts.verify && String(scripts.verify).trim()) {
+        plan.push({ name: 'verify', command: 'npm run verify', args: ['run', 'verify'] });
+      } else if (scripts.test && !/no test specified/i.test(String(scripts.test))) {
+        plan.push({ name: 'test', command: 'npm test', args: ['test'] });
+      }
+    }
 
     for (const item of plan) {
       const res = await runCommand(npmCmd, item.args, projectDir, 120000);

@@ -22,6 +22,7 @@ const {
   isRawToolCallJsonText,
   isBrokenAgentReplyText,
   isAbortedError,
+  isZeroFreeTierQuotaError,
   getCooldownForError,
   getModelWaitPolicy,
   classifyModelCategory,
@@ -603,6 +604,40 @@ async function main() {
       if (!/did not finish within/i.test(timeoutMessage)) throw new Error(`Timeout did not report a usable reason: ${timeoutMessage}`);
       if (!timeoutInterrupted) throw new Error('Timeout did not interrupt the stalled OpenCode session');
 
+      // Zero-quota Free Tier retry error must fast-fail & interrupt immediately instead of hanging
+      const retryBridge = new OpencodeBridge({ cwd: appRoot });
+      let retryInterrupted = false;
+      retryBridge.getPermissions = async () => [];
+      retryBridge.interruptSession = async () => { retryInterrupted = true; return { ok: true }; };
+      retryBridge.getMessages = async () => [{
+        id: 'retry-msg-1',
+        type: 'assistant',
+        content: [],
+        retry: {
+          attempt: 1,
+          at: Date.now() + 900_000,
+          error: {
+            type: 'provider.rate-limit',
+            status: 429,
+            message: 'Rate limit exceeded for model gemini-4-neon (limit: 0 input tokens per minute on Free Tier).',
+            retryAfterMs: 18_615_000
+          }
+        }
+      }];
+      const retryStarted = Date.now();
+      const retryRes = await retryBridge.waitForTurnCompletion('retry-test', new Set(), 30_000, { idleWaitMs: 30_000 });
+      if (!retryInterrupted || !retryRes.error || Date.now() - retryStarted > 3000) {
+        throw new Error(`Zero-quota retry did not fast-fail cleanly: ${JSON.stringify({ retryInterrupted, elapsed: Date.now() - retryStarted, error: retryRes.error })}`);
+      }
+
+      // XML-style leaked tool call must be caught as broken output
+      if (classifyBrokenAgentReplyText('Let me check.\n<function=execute>\n<parameter=code>1+1</parameter>\n</function>\n</tool_call>') !== 'tool_json') {
+        throw new Error('XML leaked tool call was not detected by classifyBrokenAgentReplyText');
+      }
+      if (!isZeroFreeTierQuotaError('google/gemini-4-neon has 0 free-tier quota on Google AI Studio.')) {
+        throw new Error('Friendly zero free-tier quota message was not detected by isZeroFreeTierQuotaError');
+      }
+
       // Follow-up cancellation must also mark status='cancelled' and keep activity updates
       const followupSavedAgents = store.loadSideAgents();
       try {
@@ -981,6 +1016,12 @@ async function main() {
       }
       if (classifyUserIntent('Run Browser Visual QA and fix CSS borders') !== 'task') {
         throw new Error('Expected build/fix prompt to classify as task');
+      }
+      if (classifyUserIntent('Please swap the rocket icon for a sparkle and the button should say Send message instead, then tell me what you changed.') !== 'task') {
+        throw new Error('Expected plain-language swap/should-say edit prompt to classify as task');
+      }
+      if (classifyUserIntent('Tell me what this project does') !== 'question') {
+        throw new Error('Expected "Tell me what this project does" to classify as question');
       }
 
       if (!looksLikeManualDelegation('Action plan:\n1. Use the `write` tool to create src/foo.ts')) {
@@ -1420,6 +1461,40 @@ async function main() {
         );
         if (!dollarEdit.ok || fs.readFileSync(dollarPath, 'utf8') !== 'Price: $& $1 $100\n') {
           throw new Error(`edit_file corrupted $-patterns: ${fs.readFileSync(dollarPath, 'utf8')}`);
+        }
+
+        // replaceAll option: false rejects multiple matches, true updates all (<=25) matches
+        const multiPath = path.join(tempRoot, 'multi.txt');
+        fs.writeFileSync(multiPath, 'Submit here\nSubmit now\n', 'utf8');
+        const multiFalse = await localToolFallback.executeWorkspaceTool(
+          localToolFallback.parseStructuredToolCall(JSON.stringify({
+            name: 'edit_file',
+            arguments: { path: 'multi.txt', oldText: 'Submit', newText: 'Send', replaceAll: false }
+          })),
+          { workspaceDir: tempRoot, approved: true }
+        );
+        if (multiFalse.ok) {
+          throw new Error('edit_file with replaceAll:false should reject multiple matches');
+        }
+        const multiTrue = await localToolFallback.executeWorkspaceTool(
+          localToolFallback.parseStructuredToolCall(JSON.stringify({
+            name: 'edit_file',
+            arguments: { path: 'multi.txt', oldText: 'Submit', newText: 'Send', replaceAll: true }
+          })),
+          { workspaceDir: tempRoot, approved: true }
+        );
+        if (!multiTrue.ok || fs.readFileSync(multiPath, 'utf8') !== 'Send here\nSend now\n') {
+          throw new Error(`edit_file with replaceAll:true failed: ${JSON.stringify(multiTrue)} -> ${fs.readFileSync(multiPath, 'utf8')}`);
+        }
+
+        // verifier.runVerificationGate falls back to scripts.verify when typecheck/build are absent
+        const verifyOnlyDir = path.join(tempRoot, 'verify-only');
+        fs.mkdirSync(verifyOnlyDir, { recursive: true });
+        fs.writeFileSync(path.join(verifyOnlyDir, 'ok.mjs'), "console.log('VERIFY_FALLBACK_OK');\n", 'utf8');
+        fs.writeFileSync(path.join(verifyOnlyDir, 'package.json'), JSON.stringify({ name: 'vonly', private: true, scripts: { verify: 'node ok.mjs' } }), 'utf8');
+        const vGate = await verifier.runVerificationGate(verifyOnlyDir, 'quick');
+        if (!vGate.ok || !vGate.checks.some((c) => c.name === 'verify' && c.ok)) {
+          throw new Error(`verifier did not fall back to scripts.verify: ${JSON.stringify(vGate)}`);
         }
 
         // Missing file edit gives friendly message instead of ENOENT

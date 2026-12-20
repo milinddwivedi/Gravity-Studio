@@ -98,7 +98,7 @@ function parseStructuredToolCall(text) {
     read_file: new Set(['path', 'filePath', 'file_path', 'offset', 'limit']),
     list_files: new Set(['path', 'directory', 'maxResults']),
     search_files: new Set(['query', 'pattern', 'path', 'directory', 'filePattern', 'maxResults']),
-    edit_file: new Set(['path', 'filePath', 'file_path', 'oldText', 'old_text', 'oldString', 'old_string', 'newText', 'new_text', 'newString', 'new_string']),
+    edit_file: new Set(['path', 'filePath', 'file_path', 'oldText', 'old_text', 'oldString', 'old_string', 'newText', 'new_text', 'newString', 'new_string', 'replaceAll', 'replace_all']),
     run_project_verification: new Set(['check'])
   }[tool];
   const unknown = Object.keys(args).filter((key) => !allowed.has(key));
@@ -135,6 +135,15 @@ function parseStructuredToolCall(text) {
   if (tool === 'edit_file') {
     normalized.oldText = String(args.oldText ?? args.old_text ?? args.oldString ?? args.old_string ?? '');
     normalized.newText = String(args.newText ?? args.new_text ?? args.newString ?? args.new_string ?? '');
+    if (args.replaceAll !== undefined || args.replace_all !== undefined) {
+      const flag = args.replaceAll !== undefined ? args.replaceAll : args.replace_all;
+      if (typeof flag !== 'boolean') {
+        return { recognized: true, ok: false, error: 'replaceAll must be true or false.' };
+      }
+      normalized.replaceAll = flag;
+    } else {
+      normalized.replaceAll = false;
+    }
     if (!normalized.oldText || normalized.oldText.length > 20_000 || normalized.newText.length > 20_000) {
       return { recognized: true, ok: false, error: 'A file edit needs a short existing text to replace and a replacement under 20,000 characters.' };
     }
@@ -268,19 +277,31 @@ async function executeWorkspaceTool(request, { workspaceDir, approved = false, i
       if (!stat.isFile() || stat.size > 1_000_000) throw new Error('Only an existing project file under 1 MB can be changed by this fallback.');
       const original = fs.readFileSync(target.resolved, 'utf8');
       const occurrences = original.split(args.oldText).length - 1;
-      if (occurrences !== 1) throw new Error(`The selected text appears ${occurrences} times. Gravity needs one exact match before it can safely edit this file.`);
+      if (args.replaceAll) {
+        if (occurrences < 1 || occurrences > 25) {
+          throw new Error(`The selected text appears ${occurrences} times. replaceAll only allows between 1 and 25 exact matches.`);
+        }
+      } else if (occurrences !== 1) {
+        throw new Error(`The selected text appears ${occurrences} times. Gravity needs one exact match before it can safely edit this file.`);
+      }
       if (!approved) {
         return {
           ok: false,
           requiresApproval: true,
           tool: request.tool,
           path: target.relative,
-          preview: { before: args.oldText.slice(0, 300), after: args.newText.slice(0, 300) }
+          preview: {
+            before: args.oldText.slice(0, 300),
+            after: args.newText.slice(0, 300),
+            ...(args.replaceAll ? { occurrences } : {})
+          }
         };
       }
-      const updated = original.replace(args.oldText, () => args.newText);
+      const updated = args.replaceAll
+        ? original.split(args.oldText).join(args.newText)
+        : original.replace(args.oldText, () => args.newText);
       fs.writeFileSync(target.resolved, updated, 'utf8');
-      return { ok: true, tool: request.tool, path: target.relative, output: `Updated ${target.relative} after one-time approval.` };
+      return { ok: true, tool: request.tool, path: target.relative, output: `Updated ${target.relative}${args.replaceAll ? ` (${occurrences} matches)` : ''} after one-time approval.` };
     }
     return { ok: false, error: 'This local tool is not supported.' };
   } catch (err) {

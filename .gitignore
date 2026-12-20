@@ -10,4 +10,5 @@ data/telemetry.json
 data/test-results.json
 data/local-tool-activities.json
 data/local-model-capability-profiles.json
+data/all-models-ui-task-*.json
 data/gemini-keys.vault.json

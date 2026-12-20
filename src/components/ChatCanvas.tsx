@@ -186,6 +186,9 @@ function detectBrokenAgentReply(text: string): { isBroken: boolean; reason?: str
   if (!trimmed) return { isBroken: false };
   const fenced = trimmed.match(/^```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```$/);
   if (fenced) trimmed = fenced[1].trim();
+  if (/<(?:function=[\w.-]+|tool_call)\b[\s\S]*?<\/(?:function|tool_call)>/i.test(raw)) {
+    return { isBroken: true, reason: 'tool_json', toolName: 'tool_call' };
+  }
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
       const parsed = JSON.parse(trimmed);
@@ -4148,6 +4151,24 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       ? ` → ${shortLiveModelName}`
                       : ''}
                   </span>
+                  {selectedModel?.key?.startsWith('google/') && geminiVault?.activeTier && (
+                    <span
+                      data-testid="composer-key-tier-tag"
+                      title={`All Google Gemini models use your ${geminiVault.activeTier === 'paid' ? 'PAID' : 'FREE'} key right now (${geminiVault.activeLabel || 'saved key'}). Change it in Choose your AI model.`}
+                      style={{
+                        flexShrink: 0,
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        letterSpacing: 0.3,
+                        padding: '1px 6px',
+                        borderRadius: 9999,
+                        background: geminiVault.activeTier === 'paid' ? '#fef7e0' : '#e6f4ea',
+                        color: geminiVault.activeTier === 'paid' ? '#b06000' : '#137333'
+                      }}
+                    >
+                      {geminiVault.activeTier === 'paid' ? 'PAID KEY' : 'FREE KEY'}
+                    </span>
+                  )}
                   <ChevronDown size={12} />
                 </button>
 

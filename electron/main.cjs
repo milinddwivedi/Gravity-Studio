@@ -967,23 +967,25 @@ async function runVisualAudit(win) {
       const overflow = dialog.scrollWidth > dialog.clientWidth + 4;
       return {
         open: true,
-        hasAll: buttons.includes('all'),
-        hasOnline: buttons.includes('online'),
-        hasOffline: buttons.includes('offline'),
-        hasAnyCost: buttons.includes('any cost'),
-        hasFree: buttons.includes('free'),
-        hasPaid: buttons.includes('paid'),
+        hasAll: buttons.some((b) => /^all\\b/.test(b)),
+        hasOnline: buttons.some((b) => /^online\\b/.test(b)),
+        hasOffline: buttons.some((b) => /^offline\\b/.test(b)),
+        hasAnyCost: buttons.some((b) => /^any cost\\b/.test(b)),
+        hasFree: buttons.some((b) => /^free\\b/.test(b)),
+        hasPaid: buttons.some((b) => /^paid\\b/.test(b)),
         hasAutoCard: /auto\\s*·\\s*choose a tested model/i.test(text),
         hasPrefSelect: Boolean(select),
         detailsCount,
         overflow,
-        hasLegacyPromo: /no login needed|100% unlimited offline/i.test(text)
+        hasLegacyPromo: /no login needed|100% unlimited offline/i.test(text),
+        bannerCount: dialog.querySelectorAll('[data-testid="gemini-key-tier-banner"]').length,
+        duplicateNoticeCount: dialog.querySelectorAll('[data-testid="gemini-active-key-notice"]').length
       };
     })()`);
     const pickerLight = await inspectModelPicker();
     await snap('20-model-picker-light.png');
     await win.webContents.executeJavaScript(`(() => {
-      const btn = Array.from(document.querySelectorAll('.modal-dialog button')).find((b) => (b.innerText || '').trim().toLowerCase() === 'paid');
+      const btn = Array.from(document.querySelectorAll('.modal-dialog button')).find((b) => /^paid\\b/i.test((b.innerText || '').trim()));
       if (btn) btn.click();
     })()`);
     await settle(250);
@@ -992,14 +994,15 @@ async function runVisualAudit(win) {
       const text = dialog?.innerText || '';
       return {
         hasGeminiModels: /google gemini 4 neon/i.test(text),
-        hasKeyTierBanner: Boolean(dialog?.querySelector('[data-testid="gemini-key-tier-banner"]')),
+        hasKeyTierBanner: dialog?.querySelectorAll('[data-testid="gemini-key-tier-banner"]').length === 1,
+        noDuplicateBanner: dialog?.querySelectorAll('[data-testid="gemini-active-key-notice"]').length === 0,
         hasTypeRow: /type:/i.test(text),
         hasBigPickleFreeMislabel: /big pickle free/i.test(text)
       };
     })()`);
     await snap('22-model-picker-paid.png');
     await win.webContents.executeJavaScript(`(() => {
-      const btn = Array.from(document.querySelectorAll('.modal-dialog button')).find((b) => (b.innerText || '').trim().toLowerCase() === 'any cost');
+      const btn = Array.from(document.querySelectorAll('.modal-dialog button')).find((b) => /^any cost\\b/i.test((b.innerText || '').trim()));
       if (btn) btn.click();
     })()`);
     await settle(150);
@@ -1017,8 +1020,10 @@ async function runVisualAudit(win) {
         [pickerLight, pickerDark].every((c) =>
           c.open && c.hasAll && c.hasOnline && c.hasOffline &&
           c.hasAnyCost && c.hasFree && c.hasPaid &&
-          c.hasAutoCard && c.hasPrefSelect && !c.overflow && !c.hasLegacyPromo
-        ) && pickerPaid.hasTypeRow && !pickerPaid.hasBigPickleFreeMislabel
+          c.hasAutoCard && c.hasPrefSelect && !c.overflow && !c.hasLegacyPromo &&
+          c.duplicateNoticeCount === 0
+        ) && pickerPaid.hasTypeRow && !pickerPaid.hasBigPickleFreeMislabel &&
+        pickerPaid.hasKeyTierBanner && pickerPaid.noDuplicateBanner
       )
     };
   } catch (err) {
@@ -1053,32 +1058,44 @@ function registerIpc() {
       ...(hasPaidKey ? ['paid'] : [])
     ];
     const models = Array.isArray(result?.models) ? result.models : [];
+    const profiles = store?.loadModelCapabilityProfiles?.() || {};
     if (accessTiers.length > 0) {
       for (const model of models) {
         if (model.providerID !== 'google') continue;
-        model.accessTiers = accessTiers;
-        model.hasFreeAccess = hasFreeKey;
-        model.hasPaidAccess = hasPaidKey;
+        const zeroFree = Boolean(model.freeTierZeroQuota || profiles[model.key]?.freeTierZeroQuota);
         model.activeAccessTier = activeTier;
         model.freeKeyId = freeKey?.id || null;
         model.freeKeyLabel = freeKey?.label || null;
         model.paidKeyId = paidKey?.id || null;
         model.paidKeyLabel = paidKey?.label || null;
-        model.accessClass = activeTier || accessTiers[0];
-        model.accessType = activeTier === 'paid' ? 'paid-api' : 'free-tier';
-        model.isFree = hasFreeKey;
         model.accessSource = 'https://ai.google.dev/gemini-api/docs/pricing';
-        if (hasFreeKey && hasPaidKey) {
-          model.accessLabel = activeTier === 'paid'
-            ? 'Free & Paid keys · Active: Paid'
-            : 'Free & Paid keys · Active: Free';
-          model.accessDetails = `Both a Free key (${freeKey.label}) and a Paid key (${paidKey.label}) are saved in Settings → Accounts. Currently active: ${activeTier === 'paid' ? 'Paid (charges may apply)' : 'Free (free-tier limits apply)'}. Free-first safety keeps Paid inactive until you switch.`;
-        } else if (hasPaidKey) {
-          model.accessLabel = 'Paid API key';
-          model.accessDetails = `Using your saved Paid Google key (${paidKey.label}). API requests may incur usage charges; check Google AI Studio billing and current model prices.`;
+        if (zeroFree) {
+          model.freeTierZeroQuota = true;
+          model.hasFreeAccess = false;
+          model.hasPaidAccess = hasPaidKey;
+          model.accessTiers = hasPaidKey ? ['paid'] : [];
+          model.accessClass = 'paid';
+          model.accessType = 'paid-api';
+          model.isFree = false;
+          model.accessLabel = activeTier === 'paid' ? 'Paid only · Paid key active' : 'Paid key required (0 Free quota)';
+          model.accessDetails = 'Google AI Studio reports 0 free-tier quota for this model. Switch to your Paid Google key above to use it.';
         } else {
-          model.accessLabel = 'Free API tier';
-          model.accessDetails = `Using your saved Free Google key (${freeKey.label}). Free-tier limits and model eligibility vary; check Google AI Studio current terms.`;
+          model.accessTiers = accessTiers;
+          model.hasFreeAccess = hasFreeKey;
+          model.hasPaidAccess = hasPaidKey;
+          model.accessClass = activeTier || accessTiers[0];
+          model.accessType = activeTier === 'paid' ? 'paid-api' : 'free-tier';
+          model.isFree = hasFreeKey;
+          model.accessLabel = activeTier === 'paid'
+            ? 'Using Paid key'
+            : hasPaidKey
+              ? 'Using Free key (Paid ready)'
+              : 'Using Free key';
+          model.accessDetails = hasFreeKey && hasPaidKey
+            ? `Both a Free key (${freeKey.label}) and a Paid key (${paidKey.label}) are saved in Settings → Accounts. Currently active: ${activeTier === 'paid' ? 'Paid (charges may apply)' : 'Free (free-tier limits apply)'}. Free-first safety keeps Paid inactive until you switch.`
+            : hasPaidKey
+              ? `Using your saved Paid Google key (${paidKey.label}). API requests may incur usage charges; check Google AI Studio billing and current model prices.`
+              : `Using your saved Free Google key (${freeKey.label}). Free-tier limits and model eligibility vary; check Google AI Studio current terms.`;
         }
       }
     }

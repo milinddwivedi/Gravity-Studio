@@ -56,7 +56,7 @@ function classifyUserIntent(userPrompt, opts = {}) {
     .trim();
   const text = stripped.toLowerCase();
   const taskVerbRx =
-    /\b(fix|build|create|add|edit|update|change|modify|implement|remove|delete|refactor|debug|make|wire|upgrade|enhance|install|run|test|write|design|replicate|solve|resolve|apply|replace|rename|move|setup|configure|connect|deploy|polish|open|click|navigate|check\s+and\s+fix|optimize)\b/i;
+    /\b(fix|build|create|add|edit|update|change|modify|implement|remove|delete|refactor|debug|make|wire|upgrade|enhance|install|run|test|write|design|replicate|solve|resolve|apply|replace|rename|move|setup|configure|connect|deploy|polish|open|click|navigate|check\s+and\s+fix|optimize|swap|switch|tweak|adjust|relabel|reword|restyle|convert|should\s+say|should\s+be)\b/i;
 
   if (opts.isSelfEnhance) return 'task';
   if (opts.hasScreenshot && taskVerbRx.test(text)) return 'task';
@@ -1343,6 +1343,9 @@ class GravityOrchestrator {
       // Plan Approval Gate (only when a valid plan exists)
       let extraFeedback = '';
       if (effectiveApproval && !planFailed) {
+        const approvalPromise = new Promise((resolve) => {
+          this.approvalWaiters.set(runId, { resolve });
+        });
         emitStatus('awaiting_approval', 'Waiting for your plan approval...', steps);
         this.emit({
           type: 'plan-approval-needed',
@@ -1355,9 +1358,7 @@ class GravityOrchestrator {
           }
         });
 
-        const decision = await new Promise((resolve) => {
-          this.approvalWaiters.set(runId, { resolve });
-        });
+        const decision = await approvalPromise;
 
         if (!decision?.approved || runState.cancelled) {
           emitStatus('cancelled', 'Plan cancelled before editing', steps);
