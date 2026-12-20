@@ -27,16 +27,30 @@ async function applyActiveGeminiKey(entry, rawKey, { restartBridge = true } = {}
       await store.saveWindowsEnvVar('GEMINI_API_KEY', rawKey).catch(() => {});
     }
   }
+  const label = entry?.label || (entry?.tier === 'paid' ? 'Gemini Paid' : 'Gemini Free');
   if (bridge && rawKey) {
-    await bridge.connectProviderKey('google', rawKey).catch(() => {});
+    if (bridge.started) {
+      await bridge.connectProviderKey('google', rawKey, label);
+    }
     bridge.clearProviderCooldowns('google');
   }
   if (bridge && restartBridge && !isAuditMode) {
-    try {
-      bridge.stop();
-      await bridge.start();
-      emitToRenderer({ type: 'engine-ready' });
-    } catch {}
+    bridge.stop();
+    await bridge.start();
+    if (rawKey) {
+      await bridge.connectProviderKey('google', rawKey, label);
+      const check = await bridge.verifyActiveProviderKey('google', rawKey);
+      if (!check.ok) {
+        throw new Error(`Failed to activate ${label} Google key in OpenCode engine`);
+      }
+      bridge.clearProviderCooldowns('google');
+    }
+    emitToRenderer({ type: 'engine-ready' });
+  } else if (bridge && bridge.started && rawKey) {
+    const check = await bridge.verifyActiveProviderKey('google', rawKey);
+    if (!check.ok) {
+      throw new Error(`Failed to activate ${label} Google key in OpenCode engine`);
+    }
   }
   if (geminiVault) {
     emitToRenderer({ type: 'gemini-vault-updated', vault: geminiVault.getPublicState() });
@@ -343,18 +357,46 @@ async function runVisualAudit(win) {
     await win.webContents.executeJavaScript(
       `window.__gravityAudit && window.__gravityAudit.setNav('plugins')`
     );
-    await settle(450);
+    for (let i = 0; i < 20; i++) {
+      const ready = await win.webContents.executeJavaScript(
+        `Boolean(document.querySelector('[data-testid="plugin-card-github"]') && document.querySelector('[data-testid="plugin-card-vercel"]') && document.querySelector('[data-testid="plugin-card-supabase"]'))`
+      );
+      if (ready) break;
+      await settle(250);
+    }
+    await win.webContents.executeJavaScript(`(() => {
+      const btn = document.querySelector('[data-testid="plugins-verify-live"]');
+      if (btn) btn.click();
+    })()`);
+    for (let i = 0; i < 24; i++) {
+      const done = await win.webContents.executeJavaScript(
+        `Boolean(document.querySelector('[data-testid="plugins-verify-live"]') && !document.querySelector('[data-testid="plugins-verify-live"]').disabled)`
+      );
+      if (done && i >= 4) break;
+      await settle(350);
+    }
+    await settle(250);
     const pluginsCheck = await win.webContents.executeJavaScript(`(() => {
       const root = document.querySelector('[data-testid="plugins-view"]');
-      const text = root ? root.innerText : '';
+      const gh = document.querySelector('[data-testid="plugin-card-github"]');
+      const vc = document.querySelector('[data-testid="plugin-card-vercel"]');
+      const sb = document.querySelector('[data-testid="plugin-card-supabase"]');
       return {
         present: Boolean(root),
-        hasGitHub: text.includes('GitHub'),
-        hasVercel: text.includes('Vercel'),
-        hasSupabase: text.includes('Supabase')
+        hasGitHub: Boolean(gh),
+        hasVercel: Boolean(vc),
+        hasSupabase: Boolean(sb),
+        githubStatus: gh?.getAttribute('data-runtime-status') || null,
+        vercelStatus: vc?.getAttribute('data-runtime-status') || null,
+        supabaseStatus: sb?.getAttribute('data-runtime-status') || null
       };
     })()`);
     await snap('06-plugins-integrations.png');
+    await win.webContents.executeJavaScript(`window.__gravityAudit && window.__gravityAudit.setTheme('dark')`);
+    await settle(300);
+    await snap('06b-plugins-integrations-dark.png');
+    await win.webContents.executeJavaScript(`window.__gravityAudit && window.__gravityAudit.setTheme('light')`);
+    await settle(200);
     uiE2eResults.pluginsView = {
       ...pluginsCheck,
       pass: Boolean(pluginsCheck?.present && pluginsCheck?.hasGitHub && pluginsCheck?.hasVercel && pluginsCheck?.hasSupabase)
@@ -1103,7 +1145,9 @@ function registerIpc() {
     if (accessTiers.length > 0) {
       for (const model of models) {
         if (model.providerID !== 'google') continue;
-        const zeroFree = Boolean(model.freeTierZeroQuota || profiles[model.key]?.freeTierZeroQuota);
+        const profile = profiles[model.key];
+        const paidTier = profile?.paidTier;
+        const zeroFree = Boolean(model.freeTierZeroQuota || profile?.freeTierZeroQuota);
         model.activeAccessTier = activeTier;
         model.freeKeyId = freeKey?.id || null;
         model.freeKeyLabel = freeKey?.label || null;
@@ -1137,6 +1181,44 @@ function registerIpc() {
             : hasPaidKey
               ? `Using your saved Paid Google key (${paidKey.label}). API requests may incur usage charges; check Google AI Studio billing and current model prices.`
               : `Using your saved Free Google key (${freeKey.label}). Free-tier limits and model eligibility vary; check Google AI Studio current terms.`;
+        }
+        if (activeTier === 'paid') {
+          if (paidTier?.status === 'tested') {
+            const paidCodingOk = Boolean(
+              paidTier.capabilities?.projectTask?.passed ||
+                paidTier.capabilities?.uiEditTask?.passed ||
+                Number(paidTier.scores?.coding || 0) >= 100
+            );
+            const paidChatOk = Boolean(
+              paidTier.capabilities?.conversation?.passed &&
+                ['specialized', 'research'].includes(model.category)
+            );
+            model.capabilityTestOutcome = paidCodingOk
+              ? 'verified-coding'
+              : paidChatOk
+                ? 'verified-chat'
+                : 'failed';
+            model.testedCapabilities = paidTier.capabilities || model.testedCapabilities;
+            model.capabilityScore = paidTier.scores || model.capabilityScore;
+            model.testedAt = paidTier.testedAt || model.testedAt;
+            if (paidTier.summary) model.bestFor = paidTier.summary;
+          } else if (zeroFree) {
+            model.capabilityTestOutcome = 'untested';
+            model.bestFor = 'Ready to use with your active Paid Google key (not yet tested on Paid tier).';
+          }
+        } else if (zeroFree) {
+          model.capabilityTestOutcome = 'paid-only-on-free';
+          if (
+            paidTier?.capabilities?.projectTask?.passed ||
+            Number(paidTier?.scores?.coding || 0) >= 100
+          ) {
+            model.bestFor = 'Verified working on your Paid key — switch to Paid key above to use (0 Free quota).';
+          } else if (
+            paidTier?.capabilities?.conversation?.passed &&
+            ['specialized', 'research'].includes(model.category)
+          ) {
+            model.bestFor = 'Chat-only verified on your Paid key — switch to Paid key above to use (0 Free quota).';
+          }
         }
       }
     }
@@ -1582,16 +1664,35 @@ function registerIpc() {
     store.writeProjectDoc(projectDir, filename, content)
   );
 
-  ipcMain.handle('plugins:list', async () => integrations.listPlugins());
-  ipcMain.handle('plugins:toggle-mcp', async (_e, { pluginId, enabled }) =>
-    integrations.togglePluginMcp(pluginId, enabled)
+  ipcMain.handle('plugins:list', async (_e, opts) =>
+    integrations.listPlugins({
+      bridge,
+      directory: (opts && opts.directory) || APP_ROOT,
+      liveProbe: Boolean(opts && opts.liveProbe)
+    })
   );
-  ipcMain.handle('plugins:connect-token', async (_e, { pluginId, token }) =>
-    integrations.connectPluginToken(pluginId, token, store)
+  ipcMain.handle('plugins:toggle-mcp', async (_e, { pluginId, enabled, directory }) =>
+    integrations.togglePluginMcp(pluginId, enabled, {
+      bridge,
+      directory: directory || APP_ROOT
+    })
+  );
+  ipcMain.handle('plugins:connect-token', async (_e, { pluginId, token, directory }) =>
+    integrations.connectPluginToken(pluginId, token, store, {
+      bridge,
+      directory: directory || APP_ROOT
+    })
   );
   ipcMain.handle('plugins:github-login', async () => integrations.launchGitHubBrowserLogin());
-  ipcMain.handle('plugins:add-custom', async (_e, payload) => integrations.addCustomMcp(payload));
-  ipcMain.handle('plugins:remove-custom', async (_e, name) => integrations.removeCustomMcp(name));
+  ipcMain.handle('plugins:add-custom', async (_e, payload) =>
+    integrations.addCustomMcp(payload, {
+      bridge,
+      directory: (payload && payload.directory) || APP_ROOT
+    })
+  );
+  ipcMain.handle('plugins:remove-custom', async (_e, name) =>
+    integrations.removeCustomMcp(name, { bridge, directory: APP_ROOT })
+  );
 
   ipcMain.handle('provider:connect-key', async (_e, { providerId, key }) => {
     const cleanKey = String(key || '').trim();
@@ -1679,46 +1780,7 @@ function registerIpc() {
           await bridge.start();
           emitToRenderer({ type: 'engine-ready' });
         }
-        // 21. Turn Grouping, Zero System-Prompt Leakage & Universal Model Badge
-    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue'); window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness && window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness();`);
-    await settle(300);
-    const inspectTurnGrouping = () => win.webContents.executeJavaScript(`(() => {
-      const userBubbles = document.querySelectorAll('[data-testid="chat-user-message"]');
-      const toggles = document.querySelectorAll('[data-testid="turn-activity-toggle"]');
-      const modelBadges = document.querySelectorAll('[data-testid="turn-model-badge"]');
-      const bodyText = document.querySelector('main.center-stage')?.innerText || '';
-      const hasLeakedPrompt = /\\[Active Persona:|\\[AUTONOMOUS EXECUTION MANDATE|\\[Gravity Studio local tool result\\]|\\[QUESTION & INVESTIGATION MODE\\]/i.test(bodyText);
-      const hasStuckWorking = /working on your request\\.\\.\\./i.test(bodyText);
-      return {
-        userBubbleCount: userBubbles.length,
-        turnToggleCount: toggles.length,
-        modelBadgeCount: modelBadges.length,
-        hasLeakedPrompt,
-        hasStuckWorking,
-        firstUserText: userBubbles[0]?.innerText || ''
-      };
-    })()`);
-    const groupingLight = await inspectTurnGrouping();
-    await snap('23-turn-grouping-light.png');
-    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald');`);
-    await settle(250);
-    const groupingDark = await inspectTurnGrouping();
-    await snap('24-turn-grouping-dark.png');
-    uiE2eResults.turnGroupingAndPromptCleanliness = {
-      light: groupingLight,
-      dark: groupingDark,
-      pass: Boolean(
-        [groupingLight, groupingDark].every((c) =>
-          c.userBubbleCount === 1 &&
-          c.turnToggleCount === 1 &&
-          c.modelBadgeCount >= 1 &&
-          !c.hasLeakedPrompt &&
-          !c.hasStuckWorking &&
-          c.firstUserText.includes('Fix the discount bug')
-        )
-      )
-    };
-  } catch (err) {
+      } catch (err) {
         return { ...result, warning: `Ollama is reachable, but the model list could not refresh: ${err?.message || err}` };
       }
     }
@@ -1872,7 +1934,7 @@ app.whenReady().then(async () => {
   if (!isAuditMode) {
     bridge.start().then(async () => {
       if (vaultBoot.rawKey) {
-        await bridge.connectProviderKey('google', vaultBoot.rawKey).catch(() => {});
+        await bridge.connectProviderKey('google', vaultBoot.rawKey, vaultBoot.activeEntry?.label).catch(() => {});
         bridge.clearProviderCooldowns('google');
       }
       emitToRenderer({ type: 'engine-ready' });

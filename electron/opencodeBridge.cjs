@@ -746,14 +746,14 @@ class OpencodeBridge {
       const capabilityTestOutcome =
         profile?.capabilities?.projectTask?.passed || profile?.capabilities?.uiEditTask?.passed || Number(profile?.scores?.coding || 0) >= 100
           ? 'verified-coding'
-          : paidVerifiedCoding
-            ? 'verified-coding'
-            : profile?.status === 'tested' && profile?.capabilities?.conversation?.passed && ['specialized', 'research'].includes(category)
-              ? 'verified-chat'
-              : paidVerifiedChat
-                ? 'verified-chat'
-                : freeTierZeroQuota
-                  ? 'paid-only-on-free'
+          : profile?.status === 'tested' && profile?.capabilities?.conversation?.passed && ['specialized', 'research'].includes(category)
+            ? 'verified-chat'
+            : freeTierZeroQuota
+              ? 'paid-only-on-free'
+              : paidVerifiedCoding
+                ? 'verified-coding'
+                : paidVerifiedChat
+                  ? 'verified-chat'
                   : profile?.status === 'tested'
                     ? 'failed'
                     : 'untested';
@@ -1149,7 +1149,7 @@ class OpencodeBridge {
 
   async listBuiltinSkills(directory) {
     const q = directory
-      ? `?location=${encodeURIComponent(JSON.stringify({ directory }))}`
+      ? `?location[directory]=${encodeURIComponent(directory)}`
       : '';
     const res = await this.request('GET', `/api/skill${q}`).catch(() => ({ data: [] }));
     return res?.data || [];
@@ -1157,16 +1157,71 @@ class OpencodeBridge {
 
   async listMcpServers(directory) {
     const q = directory
-      ? `?location=${encodeURIComponent(JSON.stringify({ directory }))}`
+      ? `?location[directory]=${encodeURIComponent(directory)}`
       : '';
     const res = await this.request('GET', `/api/mcp${q}`).catch(() => ({ data: [] }));
     return res?.data || res || [];
   }
 
-  async connectProviderKey(integrationID, key) {
-    return this.request('POST', `/api/integration/${encodeURIComponent(integrationID)}/connect/key`, {
-      key
-    });
+  async listProviderCredentials(integrationID = null) {
+    const res = await this.request('GET', '/api/credential');
+    const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+    if (!integrationID) return list;
+    return list.filter((c) => c && c.integrationID === integrationID);
+  }
+
+  async connectProviderKey(integrationID, key, label = null) {
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey) throw new Error('API key cannot be empty');
+    try {
+      const creds = await this.listProviderCredentials(integrationID);
+      const existing = creds.find(
+        (c) => c && c.value?.type === 'key' && String(c.value?.key || '').trim() === cleanKey
+      );
+      if (existing?.id) {
+        if (!existing.active) {
+          await this.request('POST', `/api/credential/${encodeURIComponent(existing.id)}/activate`);
+        }
+        return { ok: true, id: existing.id, activated: true, existing: true };
+      }
+      const createdRes = await this.request('POST', '/api/credential', {
+        integrationID,
+        label: String(label || `${integrationID} API key`).trim(),
+        value: { type: 'key', key: cleanKey },
+        activate: true
+      });
+      const created = createdRes?.data || createdRes;
+      if (created?.id && created.active !== true) {
+        await this.request('POST', `/api/credential/${encodeURIComponent(created.id)}/activate`);
+      }
+      return { ok: true, id: created?.id || null, activated: true, existing: false };
+    } catch (err) {
+      if (err && Number(err.status) === 404) {
+        return this.request('POST', `/api/integration/${encodeURIComponent(integrationID)}/connect/key`, {
+          key: cleanKey
+        });
+      }
+      throw err;
+    }
+  }
+
+  async verifyActiveProviderKey(integrationID, expectedRawKey) {
+    const expected = String(expectedRawKey || '').trim();
+    const creds = await this.listProviderCredentials(integrationID);
+    const active = creds.find((c) => c && c.active === true) || null;
+    const rawActive = String(active?.value?.key || '').trim();
+    const masked =
+      rawActive.length >= 10
+        ? `${rawActive.slice(0, 4)}••••${rawActive.slice(-4)}`
+        : rawActive
+          ? '••••'
+          : null;
+    return {
+      ok: Boolean(active && expected && rawActive === expected),
+      activeId: active?.id || null,
+      activeLabel: active?.label || null,
+      activeMasked: masked
+    };
   }
 
   async sendPrompt({ sessionID, text, files, skills, metadata, model }) {

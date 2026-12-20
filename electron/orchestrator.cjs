@@ -819,7 +819,8 @@ class GravityOrchestrator {
     orchestrationModels = {},
     autoModelReason = '',
     networkPreference = 'either',
-    allowPaidModels = false
+    allowPaidModels = false,
+    timeoutMs = null
   }) {
     const runId = `run-${Date.now()}`;
     const allAgents = this.store.getState().customAgents || [];
@@ -943,7 +944,7 @@ class GravityOrchestrator {
     };
 
     const explicitReadOnly = isExplicitReadOnlyPrompt(userPrompt);
-    const bridgePolicyOpts = { networkPreference, allowPaidModels };
+    const bridgePolicyOpts = { networkPreference, allowPaidModels, ...(timeoutMs ? { timeoutMs } : {}) };
 
     emitStatus('starting', `Understanding request (${intentInfo.intent.replace('_', ' ')})...`, []);
 

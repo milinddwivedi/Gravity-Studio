@@ -207,10 +207,29 @@ async function main() {
         }
       }
       const rawJson = JSON.stringify(plugRes);
-      if (/\b(gho_|ghp_|sbp_|sk-or-)\w+/i.test(rawJson)) {
+      if (/\b(gho_|ghp_|sbp_|vcp_|sk-or-)\w+/i.test(rawJson)) {
         throw new Error('Secret token pattern leaked in plugins payload!');
       }
-      return `autoRouter=ok, plugins=[${ids.join(',')}], gh=${plugRes.githubCli?.summary || 'checked'}`;
+      for (const p of plugRes.plugins || []) {
+        if (!p.runtimeStatus) {
+          throw new Error(`Plugin ${p.id} missing honest runtimeStatus field`);
+        }
+        if (p.connected && p.runtimeStatus !== 'connected') {
+          throw new Error(`Plugin ${p.id} reports connected=true while runtimeStatus=${p.runtimeStatus}`);
+        }
+      }
+      const norm = integrations.normalizeLiveMcpItems([
+        { name: 'vercel', status: { status: 'needs_auth', error: 'Unauthorized' } },
+        { name: 'supabase', status: { status: 'connected' } }
+      ]);
+      if (norm.get('vercel')?.status !== 'needs_auth' || norm.get('supabase')?.status !== 'connected') {
+        throw new Error('Live MCP status normalization failed');
+      }
+      const previewCheck = integrations.sanitizeErrorText('Bearer vcp_FAKE1234567890 sbp_FAKE123456 gho_FAKE123456');
+      if (/FAKE123456/.test(previewCheck)) {
+        throw new Error(`sanitizeErrorText leaked secret: ${previewCheck}`);
+      }
+      return `autoRouter=ok, plugins=[${ids.join(',')}], honestStatus=ok, gh=${plugRes.githubCli?.summary || 'checked'}`;
     })
   );
 
@@ -225,7 +244,7 @@ async function main() {
       if (typeof preview !== 'string' || !preview.trim().startsWith('{')) {
         throw new Error(`Redacted config preview failed to return JSON string: ${typeof preview}`);
       }
-      if (/\b(gho_|ghp_|sbp_|sk-or-|AIza)\w+/i.test(preview)) {
+      if (/\b(gho_|ghp_|sbp_|vcp_|sk-or-|AIza)\w+/i.test(preview)) {
         throw new Error('Secret token leaked in redacted config preview!');
       }
 
@@ -1976,6 +1995,85 @@ async function main() {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
       return 'intent(13/13), permission(Deny>Ask>Allow + Turbo guards), hooks(pre/post), context(rules+@mention), routing(Free/Paid/Offline), destructive-gate passed';
+    })
+  );
+
+  tests.push(
+    await runCase('T-21', 'OpenCode credential activation & verification (Free <-> Paid key switching)', async () => {
+      const bridge = new OpencodeBridge({ cwd: appRoot });
+      const freeKey = 'test_free_key_0000F3aw';
+      const paidKey = 'test_paid_key_00006geg';
+      const newKey = 'test_new_key_0000ABCD';
+      const db = [
+        { id: 'cred-free', integrationID: 'google', label: 'Gemini Free', active: true, value: { type: 'key', key: freeKey } },
+        { id: 'cred-paid', integrationID: 'google', label: 'Gravity Studio', active: false, value: { type: 'key', key: paidKey } }
+      ];
+      const calls = [];
+      bridge.request = async (method, apiPath, body) => {
+        calls.push({ method, apiPath, body });
+        if (method === 'GET' && apiPath === '/api/credential') {
+          return { data: db.map((c) => ({ ...c, value: { ...c.value } })) };
+        }
+        if (method === 'POST' && apiPath.startsWith('/api/credential/') && apiPath.endsWith('/activate')) {
+          const id = decodeURIComponent(apiPath.split('/')[3]);
+          for (const c of db) c.active = c.id === id;
+          return null;
+        }
+        if (method === 'POST' && apiPath === '/api/credential') {
+          const created = {
+            id: `cred-${db.length + 1}`,
+            integrationID: body.integrationID,
+            label: body.label || 'API key',
+            active: Boolean(body.activate),
+            value: body.value
+          };
+          if (body.activate) {
+            for (const c of db) c.active = false;
+          }
+          db.push(created);
+          return { data: created };
+        }
+        throw new Error(`Unexpected request: ${method} ${apiPath}`);
+      };
+
+      // 1. Existing matching credential activates without creating duplicate or calling 404 /api/integration route
+      const sw = await bridge.connectProviderKey('google', paidKey, 'Gravity Studio');
+      if (!sw.ok || !sw.existing || sw.id !== 'cred-paid' || db.length !== 2) {
+        throw new Error(`Expected existing Paid credential activation without duplicate: ${JSON.stringify({ sw, len: db.length })}`);
+      }
+      if (calls.some((c) => c.apiPath.includes('/api/integration/'))) {
+        throw new Error('connectProviderKey called deprecated /api/integration route');
+      }
+
+      // 2. verifyActiveProviderKey returns ok:true with masked suffix and never leaks raw key
+      const okCheck = await bridge.verifyActiveProviderKey('google', paidKey);
+      if (!okCheck.ok || okCheck.activeMasked !== 'test••••6geg' || JSON.stringify(okCheck).includes(paidKey)) {
+        throw new Error(`Unexpected verifyActiveProviderKey(paid): ${JSON.stringify(okCheck)}`);
+      }
+
+      // 3. verifyActiveProviderKey returns ok:false when active key differs
+      const mismatchCheck = await bridge.verifyActiveProviderKey('google', freeKey);
+      if (mismatchCheck.ok || mismatchCheck.activeMasked !== 'test••••6geg') {
+        throw new Error(`Expected mismatch for freeKey while paidKey active: ${JSON.stringify(mismatchCheck)}`);
+      }
+
+      // 4. New non-existing credential creates via POST /api/credential with activate:true
+      const added = await bridge.connectProviderKey('google', newKey, 'New Key');
+      if (!added.ok || added.existing || db.length !== 3) {
+        throw new Error(`Expected new credential creation: ${JSON.stringify({ added, len: db.length })}`);
+      }
+      const newCheck = await bridge.verifyActiveProviderKey('google', newKey);
+      if (!newCheck.ok || newCheck.activeMasked !== 'test••••ABCD') {
+        throw new Error(`New credential was not activated: ${JSON.stringify(newCheck)}`);
+      }
+
+      // 5. Switch back to Free cleanly
+      await bridge.connectProviderKey('google', freeKey, 'Gemini Free');
+      const freeCheck = await bridge.verifyActiveProviderKey('google', freeKey);
+      if (!freeCheck.ok || freeCheck.activeMasked !== 'test••••F3aw') {
+        throw new Error(`Failed to switch back to Free key: ${JSON.stringify(freeCheck)}`);
+      }
+      return 'activate-existing, no-404-integration, masked-verify, mismatch-detect, create-and-activate, restore-free passed';
     })
   );
 

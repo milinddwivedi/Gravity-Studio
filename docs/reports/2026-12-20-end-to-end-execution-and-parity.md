@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-20  
 **Branch:** `master` (base commit `4b91654`)  
-**Active Google Key Left Configured:** **Free** (`Gemini Free (Saved)` — untouched; Paid key never switched to active)  
-**Paid Audit Hard Cap:** ₹250 INR inside `electron/paidModelAudit.cjs` (actual estimated run cost: **₹1.68**, real paid charges **₹0** because the `"Gravity Studio"` key returned Free Tier `limit: 0` on Paid-only models)
+**Active Google Key Left Configured:** **Free** (`Gemini Free (Saved)`, `AQ.A••••F3aw` — active in BOTH Gravity Studio vault and OpenCode `opencode.db`)  
+**Paid Audit Hard Cap:** ₹250 INR inside `electron/paidModelAudit.cjs` (user budget ₹350 INR; **total estimated Paid Tier 1 run spend: ₹92.49**, `289,088` in / `13,940` out tokens)
 
 ---
 
@@ -40,7 +40,15 @@ Gravity Studio's chat execution system has been repaired and unified from end to
 | [chatTurns.ts](file:///m:/Free%20and%20more%20usage%20-AG/gravity-studio/src/utils/chatTurns.ts) | `extractCleanUserDisplay`, `isInternalHiddenMessage`, `groupConversationTurns` (merges consecutive non-error tool steps into one collapsible turn with `_modelsUsed` and duration while preserving broken-reply disclosure cards). |
 | [run_e2e_acceptance_suite.mjs](file:///m:/Free%20and%20more%20usage%20-AG/gravity-studio/scripts/run_e2e_acceptance_suite.mjs) | Real orchestrator + bridge E2E acceptance suite (`MODE=core` / `MODE=offline`). |
 
-### Updated Tracked Files (`13` modified files; `23` total files in commit including `10` new files below & screenshots `23`/`24`)
+### Paid Credential Fix Follow-Up Commit (`8` tracked files)
+- `electron/opencodeBridge.cjs` — `listProviderCredentials()`, `/api/credential`-based `connectProviderKey()` (no duplicate entries, legacy 404 fallback only), `verifyActiveProviderKey()` (masked only); `listModels()` keeps `freeTierZeroQuota` models `'paid-only-on-free'` by default.
+- `electron/main.cjs` — removed stray Audit Check #21 block inside `ipcMain.handle('ollama:start', ...)`; `applyActiveGeminiKey()` activates & verifies via `/api/credential` before/after OpenCode restart; `listEnrichedModels()` displays `paidTier` outcomes per active tier; passes key label on startup.
+- `electron/orchestrator.cjs` — forwards optional `timeoutMs` into `bridgePolicyOpts`.
+- `electron/paidModelAudit.cjs` — activates & verifies Paid key `AQ.A••••6geg` before testing, sets per-model timeouts (`60s` ping/vision, `120s` coding), restores & verifies Free key `AQ.A••••F3aw` in `finally`.
+- `scripts/run_regression_suite.mjs` — added `T-21` (OpenCode credential activation & masked verification).
+- `docs/reports/2026-12-20-end-to-end-execution-and-parity.md`, `docs/parity/FEATURE_PARITY_MATRIX.md`, `data/parity-matrix.json` — updated with real Paid Tier 1 results, root-cause correction, and `T-21`.
+
+### Updated Tracked Files (`13` modified files; `23` total files in commit `e3b6f2d` including `10` new files below & screenshots `23`/`24`)
 - `.gitignore` — ignores `data/e2e-acceptance-*.json` and `data/paid-gemini-acceptance.json`.
 - `data/parity-matrix.json` — bumped to `1.4.0` with `T-20`, `S01`–`S10`, Paid key finding, and turn-grouping audit evidence.
 - `docs/parity/FEATURE_PARITY_MATRIX.md` — updated `AG-ORCH-01`, `AG-ORCH-05`, `AG-WORK-01`, `AG-CTRL-01`, and `AG-QUAL-01`.
@@ -62,8 +70,8 @@ Gravity Studio's chat execution system has been repaired and unified from end to
 | Check | Result | Details |
 | :--- | :--- | :--- |
 | **`npm.cmd run verify`** (`tsc --noEmit && vite build`) | **PASS** | 0 errors, 0 warnings (`dist/assets/index-BiUZhzmI.js 427.34 kB`, `2.57s`). |
-| **`node scripts/run_regression_suite.mjs --quick`** | **PASS (`18/18`, `2` skipped)** | `T-01`..`T-04`, `T-07`..`T-20` all green including new `T-20` (`intent`, `permissions`, `hooks`, `context`, `routing`, `destructive-gate`). |
-| **Electron visual audit (`npx.cmd electron . --audit-screenshots`)** | **19/20 PASS · `CONSOLE_ERRORS=0`** | New Check #21 (`turnGroupingAndPromptCleanliness`) passed in light & dark themes. Only `agentActivityRecovery` returned `auditReady: false` because the command ran without seeded `--audit-recovery-run=`/`--audit-review-run=` CLI args. |
+| **`node scripts/run_regression_suite.mjs --quick`** | **PASS (`19/19`, `2` skipped)** | `T-01`..`T-04`, `T-07`..`T-21` all green including `T-20` (intent/permissions/hooks/context/routing/destructive-gate) and **`T-21`** (OpenCode `/api/credential` activation & masked verification). |
+| **Electron visual audit (`npx.cmd electron . --audit-screenshots`)** | **18/20 PASS · `CONSOLE_ERRORS=0`** | `modelPickerAudit=true`, `turnGroupingAndPromptCleanliness=true`. `hoverAndFriendlyError` showed `hoverBefore=59.5` vs `hoverAfter=59.5` (`friendlyErrorCount=1`, zero shift) with `opacity: "0"` on synthetic hover. `agentActivityRecovery` returned `auditReady: false` without seeded CLI run IDs. |
 | **Secret scan** | **PASS (0 real secrets)** | Only fake `AIzaTest...` test fixtures in `scripts/run_regression_suite.mjs`. |
 | **Vault state check** | **PASS** | `data/gemini-keys.vault.json` remains on `VAULT_ACTIVE_TIER=free LABEL=Gemini Free (Saved)` (`TOTAL_KEYS=2`). |
 
@@ -117,22 +125,32 @@ Statuses use the 6-tier scale: `Verified` | `Partial` | `Chat only` | `Unsupport
 - **Failed — Stalled (1):** `gemini-3.6-flash` (`259s`).
 - **Retired (hidden from selector):** `gemini-2.5-flash-lite`.
 
-### Google Gemini Second Key (`"Gravity Studio"` — Paid Audit Run)
-- **Diagnostic:** `PAID_KEY_DIAG label="Gravity Studio" len=53 matchesFree=false` (decrypted cleanly in Electron `safeStorage`; distinct from Free key).
-- **Important billing finding:** Google Cloud billing is **NOT active** on the `"Gravity Studio"` key's project in AI Studio. Five Paid-only models returned HTTP 429 **`limit: 0 input tokens per minute on Free Tier`** — meaning no Paid billing quota is unlocked on this key yet.
+### Root Cause Fix (OpenCode Credential Switching — Correction to Earlier Billing Diagnosis)
+Earlier, our report incorrectly concluded that the user's `"Gravity Studio"` key (`AQ.A••••6geg`, project **Dozy IO**) lacked active billing. **That diagnosis was wrong.** The real root cause was a credential-precedence bug in Gravity Studio:
+1. OpenCode persists Google API keys in `C:\Users\milin\.local\share\opencode\opencode.db` (managed by `GET /api/credential`, `POST /api/credential`, and `POST /api/credential/{id}/activate`) and gives those stored credentials **precedence over** `GOOGLE_GENERATIVE_AI_API_KEY` / `GEMINI_API_KEY` env vars.
+2. Previously, `OpencodeBridge.connectProviderKey('google', rawKey)` called the deprecated `POST /api/integration/google/connect/key` route (which returns HTTP `404`), and `electron/main.cjs` swallowed the error with `.catch(() => {})`. As a result, OpenCode remained stuck on the **Free** key (`AQ.A••••F3aw`) even when switching to Paid or running `paidModelAudit.cjs`.
+3. **Fixed now:** `connectProviderKey()` lists/creates/activates credentials via `/api/credential`, `verifyActiveProviderKey()` proves the exact masked key is active in OpenCode before proceeding, `applyActiveGeminiKey()` re-activates and verifies after restarting OpenCode (no silent failures), `listEnrichedModels()` surfaces `paidTier` results cleanly per active tier, and a stray duplicate Audit Check #21 block inside `ipcMain.handle('ollama:start', ...)` was removed.
 
-| Model | Result on `"Gravity Studio"` Key | Time | Tokens / Est. Cost | Error / Note |
-| :--- | :--- | :--- | :--- | :--- |
-| `google/gemini-3.8-flash` | **Verified** | `59s` | `13,759` in / `710` out (exact) · est. `₹0.79` | Fixed cart discount bug + `testsPassed=true` |
-| `google/gemini-4-neon` | **Unsupported (Free-tier `limit: 0`)** | `2.3s` | est. `₹0.16` | HTTP 429 `limit: 0 input tokens per minute on Free Tier` |
-| `google/gemini-4-carbon` | **Unsupported (Free-tier `limit: 0`)** | `1.1s` | est. `₹0.16` | HTTP 429 `limit: 0 input tokens per minute on Free Tier` |
-| `google/gemini-3.1-pro-preview` | **Unsupported (Free-tier `limit: 0`)** | `1.1s` | est. `₹0.16` | HTTP 429 `limit: 0 input tokens per minute on Free Tier` |
-| `google/gemini-3.1-pro-preview-customtools` | **Unsupported (Free-tier `limit: 0`)** | `1.1s` | est. `₹0.16` | HTTP 429 `limit: 0 input tokens per minute on Free Tier` |
-| `google/gemini-pro-latest` | **Unsupported (Free-tier `limit: 0`)** | `1.2s` | est. `₹0.16` | HTTP 429 `limit: 0 input tokens per minute on Free Tier` |
-| `google/gemini-4-hydrogen` | **Failed (HTTP 503)** | `1.9s` | est. `₹0.09` | Temporary high demand at Google |
-| `google/gemini-3.6-flash` | **Not completed (Stopped)** | `>4m` | — | Audit cancelled after stalling >4 min |
+### Google Gemini Paid Tier 1 Key (`"Gravity Studio"` · `AQ.A••••6geg` · Project **Dozy IO**)
+- **Verified activation:** `PAID_KEY_ACTIVE_VERIFIED=true masked=AQ.A••••6geg`
+- **Verified restoration:** `FREE_KEY_RESTORED_VERIFIED=true masked=AQ.A••••F3aw` (checked in BOTH `data/gemini-keys.vault.json` and OpenCode `GET /api/credential`).
+- **8 / 8 coding & flagship models PASSED**, including **Vision PNG `502`** on both `gemini-4-neon` and `gemini-3.1-pro-preview`!
+- **Total estimated spend:** **₹92.49** (`289,088` input / `13,940` output tokens; cap ₹250 INR, user budget ₹350 INR).
 
-*(Total estimated across audit log: `₹1.68` / cap `₹250`; because the key is still on Free Tier, actual billed Paid charges are effectively `₹0`. Once you attach Paid billing to the `"Gravity Studio"` project in Google AI Studio, re-run `npx.cmd electron . --run-paid-model-audit` to qualify the Paid-only models.)*
+| Model | Bug Fix + Verify | Explain (read-only) | Review (read-only) | Vision PNG (`502`) | Est. Cost (INR) | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `google/gemini-4-neon` | **PASS** (`32.7s`) | **PASS** (`11.2s`) | **PASS** (`26.4s`) | **PASS** (`6.3s`) | `₹21.08` | **Verified** |
+| `google/gemini-4-carbon` | **PASS** (`23.2s`) | **PASS** (`18.3s`) | **PASS** (`24.3s`) | — | `₹20.85` | **Verified** |
+| `google/gemini-4-hydrogen` | **PASS** (`18.3s`) | — | — | — | `₹3.20` | **Verified** |
+| `google/gemini-3.8-flash` | **PASS** (`58.6s`) | — | — | — | `₹0.91` | **Verified** |
+| `google/gemini-3.1-pro-preview` | **PASS** (`17.4s`) | **PASS** (`12.6s`) | **PASS** (`24.2s`) | **PASS** (`6.4s`) | `₹27.11` | **Verified** |
+| `google/gemini-3.1-pro-preview-customtools` | **PASS** (`16.0s`) | — | — | — | `₹7.86` | **Verified** |
+| `google/gemini-pro-latest` | **PASS** (`17.4s`) | — | — | — | `₹9.49` | **Verified** |
+| `google/gemini-3.6-flash` | **PASS** (`13.3s`) | — | — | — | `₹1.88` | **Verified** |
+| `google/deep-research-preview-04-2026` | — | — | — | — | `₹0.04` | **Unsupported** (HTTP 400: agent ID, not a standard chat `model`) |
+| `google/deep-research-max-preview-04-2026` | — | — | — | — | `₹0.07` | **Unsupported** (HTTP 400: agent ID, not a standard chat `model`) |
+
+*(All 8 passing models reported exact token counts from Google's API.)*
 
 ### Offline Local Ollama Models (prior run `4b91654`)
 | Model | Status | Time | Notes |
@@ -147,8 +165,8 @@ Statuses use the 6-tier scale: `Verified` | `Partial` | `Chat only` | `Unsupport
 
 ## 6. Known Limitations & Remaining Action Items
 
-1. **Enable Paid Billing on `"Gravity Studio"` in Google AI Studio** if you want to unlock `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.1-pro-preview`, `gemini-3.1-pro-preview-customtools`, and `gemini-pro-latest`.
-2. **Vision PNG fixture (`S14`):** `opencode/nemotron-3.5-super-vl-free` returned an empty reply on the raw data-URL PNG test; vision routing should stay marked unverified until a working multimodal model passes `S14`.
-3. **OpenCode Google Auth Mechanism:** OpenCode has no `/api/integration/google` endpoint (`GET /api/integration` returns `[]`); credentials flow via `GOOGLE_GENERATIVE_AI_API_KEY` / `GEMINI_API_KEY` in the child environment.
+1. **Deep Research agents (`deep-research-preview-04-2026`, `deep-research-max-preview-04-2026`):** Google rejects these when passed in the standard `model` field (`HTTP 400: refers to an agent, but was provided in the 'model' field. Please use the 'agent' field instead.`). Keep them marked **Unsupported** in OpenCode chat until agent-endpoint support is added.
+2. **Free-cloud Vision PNG fixture (`S14`):** `opencode/nemotron-3.5-super-vl-free` returned an empty reply on the raw data-URL PNG test; however, **both Paid Tier 1 `google/gemini-4-neon` and `google/gemini-3.1-pro-preview` passed Vision PNG (`502`) cleanly in `~6.3s`**.
+3. **OpenCode Google Auth Mechanism:** OpenCode persists credentials in `opencode.db` via `/api/credential` and gives them precedence over env vars. Gravity Studio now switches & verifies via `/api/credential` (`T-21`).
 4. **Offline Whisper Dictation (`AG-VOICE-01`):** Still deferred to Milestone 4 (online Web Speech API remains available).
 5. **Visual audit `agentActivityRecovery` check:** Passed previously when given seeded `--audit-recovery-run=`/`--audit-review-run=` args; reports `auditReady: false` when run bare.

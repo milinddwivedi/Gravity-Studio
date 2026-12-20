@@ -186,6 +186,7 @@ function testCartPassed(dir) {
 
 async function runPaidModelAudit({ appRoot, geminiVault }) {
   const paidRes = geminiVault?.getRawKeyByTier?.('paid');
+  const freeRes = geminiVault?.getRawKeyByTier?.('free');
   const outPath = path.join(appRoot, 'data', 'paid-gemini-acceptance.json');
   if (!paidRes?.rawKey) {
     fs.writeFileSync(outPath, JSON.stringify({ ok: false, error: 'No saved Paid Gemini key found in vault.' }, null, 2), 'utf8');
@@ -193,9 +194,8 @@ async function runPaidModelAudit({ appRoot, geminiVault }) {
     return { ok: false };
   }
 
-  // Strictly inject Paid key ONLY into isolated child bridge env (NEVER modify vault activeKeyId!)
-  const freeCheck = geminiVault?.getRawKeyByTier?.('free');
-  console.log(`PAID_KEY_DIAG label="${paidRes.entry?.label || ''}" len=${paidRes.rawKey.length} matchesFree=${Boolean(freeCheck?.rawKey && freeCheck.rawKey === paidRes.rawKey)}`);
+  // Strictly activate Paid key in OpenCode ONLY during this audit (NEVER modify vault activeKeyId!)
+  console.log(`PAID_KEY_DIAG label="${paidRes.entry?.label || ''}" len=${paidRes.rawKey.length} matchesFree=${Boolean(freeRes?.rawKey && freeRes.rawKey === paidRes.rawKey)}`);
   const prevGoogle = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
   const prevGemini = process.env.GEMINI_API_KEY;
   process.env.GOOGLE_GENERATIVE_AI_API_KEY = paidRes.rawKey;
@@ -210,6 +210,8 @@ async function runPaidModelAudit({ appRoot, geminiVault }) {
   const report = {
     startedAt: new Date().toISOString(),
     paidKeyLabel: paidRes.entry?.label || 'Paid Key',
+    paidKeyMasked: null,
+    paidKeyActivatedVerified: false,
     budgetCapInr: HARD_CAP_INR,
     usdToInrAssumed: USD_TO_INR,
     totalInputTokens: 0,
@@ -232,7 +234,7 @@ async function runPaidModelAudit({ appRoot, geminiVault }) {
     { key: 'google/deep-research-max-preview-04-2026', mode: 'ping' }
   ];
 
-  const runScenario = async (modelKey, scenario, dir, prompt, { files = undefined, readOnlyCheck = false, expectVerify = false, visionCheck = false } = {}) => {
+  const runScenario = async (modelKey, scenario, dir, prompt, { files = undefined, readOnlyCheck = false, expectVerify = false, visionCheck = false, timeoutMs = 120_000 } = {}) => {
     if (report.estimatedCostInr >= HARD_CAP_INR) {
       report.budgetStopped = true;
       return { scenario, skipped: true, reason: `Stopped at budget cap ₹${HARD_CAP_INR}` };
@@ -251,6 +253,7 @@ async function runPaidModelAudit({ appRoot, geminiVault }) {
         autoFailover: false,
         allowPaidModels: true,
         networkPreference: 'online',
+        timeoutMs,
         files
       });
       const durationMs = Date.now() - t0;
@@ -291,7 +294,15 @@ async function runPaidModelAudit({ appRoot, geminiVault }) {
 
   try {
     await bridge.start();
-    // OpenCode reads GOOGLE_GENERATIVE_AI_API_KEY / GEMINI_API_KEY directly from process env.
+    // OpenCode stored credentials override env vars — explicitly activate & verify the Paid key!
+    await bridge.connectProviderKey('google', paidRes.rawKey, paidRes.entry?.label);
+    const verified = await bridge.verifyActiveProviderKey('google', paidRes.rawKey);
+    console.log(`PAID_KEY_ACTIVE_VERIFIED=${verified.ok} masked=${verified.activeMasked || 'none'} label="${verified.activeLabel || ''}"`);
+    if (!verified.ok) {
+      throw new Error('Aborting Paid audit: OpenCode did not activate Paid key');
+    }
+    report.paidKeyMasked = verified.activeMasked;
+    report.paidKeyActivatedVerified = true;
     bridge.clearProviderCooldowns('google');
     const profiles = profilesApi.loadProfiles();
 
@@ -303,28 +314,29 @@ async function runPaidModelAudit({ appRoot, geminiVault }) {
       const modelEntry = { model: item.key, mode: item.mode, scenarios: [], ok: false };
       if (item.mode === 'ping') {
         const dir = makeCartFixture(tmpRoot, `${item.key}_ping`);
-        const sc = await runScenario(item.key, 'ping', dir, 'Reply with one short friendly sentence saying hello. Do not edit any files.');
+        const sc = await runScenario(item.key, 'ping', dir, 'Reply with one short friendly sentence saying hello. Do not edit any files.', { timeoutMs: 60_000 });
         modelEntry.scenarios.push(sc);
         modelEntry.ok = Boolean(sc.ok);
       } else {
         const dirFix = makeCartFixture(tmpRoot, `${item.key}_fix`);
-        const scFix = await runScenario(item.key, 'bug_fix_and_verify', dirFix, 'Fix the 20% discount bug in src/cart.js and run npm test to verify it passes.', { expectVerify: true });
+        const scFix = await runScenario(item.key, 'bug_fix_and_verify', dirFix, 'Fix the 20% discount bug in src/cart.js and run npm test to verify it passes.', { expectVerify: true, timeoutMs: 120_000 });
         modelEntry.scenarios.push(scFix);
 
         if (item.mode === 'flagship' && scFix.ok && report.estimatedCostInr < HARD_CAP_INR) {
           const dirRead = makeCartFixture(tmpRoot, `${item.key}_explain`);
-          const scExplain = await runScenario(item.key, 'explain_readonly', dirRead, 'Explain how src/cart.js calculates totals without modifying any files.', { readOnlyCheck: true });
+          const scExplain = await runScenario(item.key, 'explain_readonly', dirRead, 'Explain how src/cart.js calculates totals without modifying any files.', { readOnlyCheck: true, timeoutMs: 120_000 });
           modelEntry.scenarios.push(scExplain);
 
           const dirRev = makeCartFixture(tmpRoot, `${item.key}_review`);
-          const scReview = await runScenario(item.key, 'review_readonly', dirRev, 'Review my code for bugs without modifying any files.', { readOnlyCheck: true });
+          const scReview = await runScenario(item.key, 'review_readonly', dirRev, 'Review my code for bugs without modifying any files.', { readOnlyCheck: true, timeoutMs: 120_000 });
           modelEntry.scenarios.push(scReview);
 
           if (item.key === 'google/gemini-4-neon' || item.key === 'google/gemini-3.1-pro-preview') {
             const dirVis = makeCartFixture(tmpRoot, `${item.key}_vision`);
             const scVis = await runScenario(item.key, 'vision_png', dirVis, 'What 3-digit number is shown in white inside the red box in this image? Reply briefly.', {
               files: [{ uri: visionDataUrl, name: 'ui-check.png' }],
-              visionCheck: true
+              visionCheck: true,
+              timeoutMs: 60_000
             });
             modelEntry.scenarios.push(scVis);
           }
@@ -377,6 +389,17 @@ async function runPaidModelAudit({ appRoot, geminiVault }) {
       console.log(`PAID_MODEL ${item.key} ok=${modelEntry.ok} spentInr=${report.estimatedCostInr}${firstErr ? ` err=${firstErr.slice(0, 140)}` : ''}`);
     }
   } finally {
+    if (freeRes?.rawKey && bridge.started) {
+      try {
+        await bridge.connectProviderKey('google', freeRes.rawKey, freeRes.entry?.label);
+        const restored = await bridge.verifyActiveProviderKey('google', freeRes.rawKey);
+        console.log(`FREE_KEY_RESTORED_VERIFIED=${restored.ok} masked=${restored.activeMasked || 'none'}`);
+        report.freeKeyRestoredVerified = restored.ok;
+      } catch (err) {
+        console.error('FREE_KEY_RESTORE_ERROR:', err?.message || err);
+        report.freeKeyRestoredVerified = false;
+      }
+    }
     bridge.stop();
     if (prevGoogle === undefined) delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
     else process.env.GOOGLE_GENERATIVE_AI_API_KEY = prevGoogle;

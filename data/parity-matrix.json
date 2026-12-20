@@ -1,7 +1,7 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "referenceVersion": "Antigravity 44.9.1",
-  "updatedAt": "2026-12-20T04:46:00Z",
+  "updatedAt": "2026-12-20T05:13:00Z",
   "releaseDefects": {
     "P0": 0,
     "P1": 0,
@@ -26,12 +26,12 @@
       "category": "Plugins & MCP",
       "name": "Plugins & Connected Accounts Manager (GitHub, Vercel, Supabase, MCP)",
       "reference": "Manage GitHub, Vercel, Supabase, docs, browser & custom MCP integrations from clean UI without exposing tokens",
-      "current": "PluginsView + integrations.cjs managing GitHub CLI browser login (@milinddwivedi), Vercel, Supabase, Context7, Playwright, Filesystem, Postgres & custom MCP servers + redacted config preview + settings export/import",
-      "status": "Working",
+      "current": "PluginsView + integrations.cjs + live OpenCode /api/mcp?location[directory]=... runtime status. GitHub uses official remote MCP (api.githubcopilot.com/mcp/, 47 tools, @milinddwivedi; replaced deprecated @modelcontextprotocol/server-github and fixed launchGitHubLogin IPC mismatch). Supabase (37 tools, REST 200 OK), Context7 (2 tools), and Playwright (25 tools) are connected live. UI shows honest Live in Chat / Needs Auth / CLI Only / Saved (Unverified) badges, Chat MCP readiness bar, Test Live Connections probe, restart-required banner, and redacted config preview.",
+      "status": "Partial",
       "severity": "P1",
-      "evidence": "Verified in T-07 (listPlugins=ok, zero secret leaks), T-08 (getRedactedConfigPreview=safe) & Electron E2E T-06",
-      "missing": "",
-      "testId": "T-06, T-07"
+      "evidence": "Verified live against OpenCode v2.5.1 /api/mcp + integrations.listPlugins({ liveProbe: true }); T-07 (honest runtimeStatus + zero secret leaks) & T-08 (redactedConfig safe) + npm run verify",
+      "missing": "Vercel hosted mcp.vercel.com rejects static VERCEL_TOKEN with HTTP 401 (needs_auth: requires OAuth 2.1 on an allowlisted client), even though VERCEL_TOKEN works on Vercel REST API (/v9/projects 200 OK, 1 project).",
+      "testId": "T-06, T-07, T-08"
     },
     {
       "id": "AG-ORCH-05",
@@ -41,9 +41,9 @@
       "current": "Auto (Smart Router) selects specialists using 6-tier verified capability profiles (verified/partial/chat-only/unsupported/failed/not-tested), respects Offline/Online and Free/Paid activeGeminiTier preferences, and returns roleModels. Consecutive tool steps collapse into one clean turn (src/utils/chatTurns.ts) with universal turn-model-badge, zero leaked prompt wrappers, and no stuck waiting text.",
       "status": "Working",
       "severity": "P2",
-      "evidence": "T-17, T-20, S08 (79s, modelsUsed/agentsUsed), S09 (206s, 5 specialists), and Electron visual audit Check #21 (turnGroupingAndPromptCleanliness, screenshots 23/24) passed with consoleErrors=0.",
-      "missing": "S14 PNG vision test returned empty reply on opencode/nemotron-3.5-super-vl-free",
-      "testId": "T-05, T-06, T-07, T-15, T-17, T-18, T-20"
+      "evidence": "T-17, T-20, T-21, S08 (79s, modelsUsed/agentsUsed), S09 (206s, 5 specialists), Paid Tier 1 vision (502 PASS on gemini-4-neon and gemini-3.1-pro-preview), and Electron visual audit Check #21 (turnGroupingAndPromptCleanliness, screenshots 23/24) passed with consoleErrors=0.",
+      "missing": "Free-cloud S14 PNG vision test returned empty reply on opencode/nemotron-3.5-super-vl-free",
+      "testId": "T-05, T-06, T-07, T-15, T-17, T-18, T-20, T-21"
     },
     {
       "id": "AG-CONV-01",
@@ -206,12 +206,12 @@
       "category": "Quality",
       "name": "Live Antigravity Parity Dashboard & Regression Suite",
       "reference": "In-app live matrix, telemetry, test runner, visual audit",
-      "current": "Live ParityDashboardView, telemetry tracking, npm run verify, run_regression_suite.mjs (T-01..T-20), run_e2e_acceptance_suite.mjs (S01-S15), paidModelAudit.cjs (budget-capped, non-mutating vault), and Electron visual audit (21 checks incl. turnGroupingAndPromptCleanliness).",
+      "current": "Live ParityDashboardView, telemetry tracking, npm run verify, run_regression_suite.mjs (T-01..T-21), run_e2e_acceptance_suite.mjs (S01-S15), paidModelAudit.cjs (real /api/credential activation & verification, budget-capped), and Electron visual audit (21 checks incl. turnGroupingAndPromptCleanliness).",
       "status": "Working",
       "severity": "P2",
-      "evidence": "npm.cmd run verify PASS; --quick 18/18 PASS (2 skipped); visual audit 19/20 PASS (CONSOLE_ERRORS=0) + screenshots 23/24; S01-S05, S07, S08, S09, S10 PASS; Paid audit ran cleanly (est. ₹1.68, gemini-3.8-flash PASS, 5 Paid-only models returned Free-tier limit: 0 proving Gravity Studio key lacks active billing).",
-      "missing": "S14 vision PNG failed; Gravity Studio key needs Paid billing enabled in AI Studio; agentActivityRecovery needs seeded CLI run IDs",
-      "testId": "T-01..T-20"
+      "evidence": "npm.cmd run verify PASS; --quick 19/19 PASS (2 skipped) incl. T-21; visual audit 18/20 PASS (CONSOLE_ERRORS=0, modelPickerAudit=true, turnGrouping=true) + screenshots 23/24; S01-S05, S07, S08, S09, S10 PASS; Paid Tier 1 audit (Dozy IO / AQ.A••••6geg) passed 8/8 coding & flagship models + Vision 502 (₹92.49 est. / ₹250 cap), Free key AQ.A••••F3aw restored & verified.",
+      "missing": "Deep Research agents return HTTP 400 (agent ID, not chat model); free-cloud S14 PNG vision failed; hoverAndFriendlyError synthetic hover opacity 0 (height unchanged 59.5); agentActivityRecovery needs seeded CLI run IDs",
+      "testId": "T-01..T-21"
     },
     {
       "id": "AG-VOICE-01",
