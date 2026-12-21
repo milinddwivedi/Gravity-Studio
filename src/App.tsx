@@ -11,7 +11,13 @@ import type { PluginDetailTab } from './components/PluginDetailModal';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal';
 import { ProjectsView } from './components/ProjectsView';
 import { cleanGitStatusPath, parseUnifiedGitDiff, RightWorkbenchPanel } from './components/RightWorkbenchPanel';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
+import {
+  applyAppearanceToDocument,
+  DEFAULT_DARK_THEME,
+  DEFAULT_LIGHT_THEME,
+  resolveThemeMode
+} from './utils/appearanceTheme';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SkillsView } from './components/SkillsView';
 import { TerminalDrawer } from './components/TerminalDrawer';
@@ -58,7 +64,7 @@ declare global {
       setRightTab: (tab: RightTab) => void;
       setNav: (nav: NavSection) => void;
       openModelPicker: (open: boolean) => void;
-      openSettings: (open: boolean) => void;
+      openSettings: (open: boolean, tab?: SettingsTabId) => void;
       openSlashMenu: (open: boolean) => void;
       setDraft: (text: string) => void;
       openCommandPalette?: (open: boolean) => void;
@@ -300,7 +306,14 @@ export default function App() {
   const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'team' | 'workflow' | 'accounts' | 'backup'>('team');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('appearance');
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    try {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    } catch {
+      return false;
+    }
+  });
   const [geminiVault, setGeminiVault] = useState<GeminiVaultState | null>(null);
   const [plugins, setPlugins] = useState<PluginIntegrationItem[]>([]);
   const [pluginOpenRequest, setPluginOpenRequest] = useState<{ id: string; tab?: PluginDetailTab } | null>(null);
@@ -486,24 +499,39 @@ export default function App() {
   const effectiveOrchestrationModelsRef = useRef<any>(effectiveOrchestrationModels);
   effectiveOrchestrationModelsRef.current = effectiveOrchestrationModels;
 
-  // Sync M3 theme, typography & curve attributes on <html> + dynamic window title
+  // Track OS color scheme for System theme mode
   useEffect(() => {
-    const mode = studioState?.settings.themeMode || 'light';
-    const seed = studioState?.settings.colorSeed || 'google-blue';
-    const density = studioState?.settings.density || 'comfortable';
-    const fontScale = studioState?.settings.fontSizeScale || 'default';
-    const curve = studioState?.settings.composerCurve || 'antigravity';
-    document.documentElement.setAttribute('data-theme', mode);
-    document.documentElement.setAttribute('data-seed', seed);
-    document.documentElement.setAttribute('data-density', density);
-    document.documentElement.setAttribute('data-font-scale', fontScale);
-    document.documentElement.setAttribute('data-curve', curve);
+    if (typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mq.matches);
+    if (mq.addEventListener) {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener?.(onChange);
+    return () => mq.removeListener?.(onChange);
+  }, []);
+
+  const resolvedTheme = resolveThemeMode(studioState?.settings.themeMode, systemPrefersDark);
+
+  // Sync M3 theme, typography, contrast, corners & custom colors on <html>
+  useEffect(() => {
+    applyAppearanceToDocument(studioState?.settings, systemPrefersDark);
   }, [
     studioState?.settings.themeMode,
     studioState?.settings.colorSeed,
     studioState?.settings.density,
+    studioState?.settings.contrast,
+    studioState?.settings.fontFamily,
+    studioState?.settings.fontSizePx,
     studioState?.settings.fontSizeScale,
-    studioState?.settings.composerCurve
+    studioState?.settings.cornerStyle,
+    studioState?.settings.composerCurve,
+    studioState?.settings.reducedMotion,
+    studioState?.settings.lightTheme,
+    studioState?.settings.darkTheme,
+    systemPrefersDark
   ]);
 
   useEffect(() => {
@@ -1221,19 +1249,31 @@ export default function App() {
   useEffect(() => {
     window.__gravityAudit = {
       setTheme: (mode, seed) => {
-        document.documentElement.setAttribute('data-theme', mode);
-        document.documentElement.setAttribute('data-seed', seed);
+        const nextResolved = resolveThemeMode(mode, systemPrefersDark);
         setStudioState((prev) => {
           if (!prev) return prev;
-          const next = { ...prev, settings: { ...prev.settings, themeMode: mode, colorSeed: seed } };
+          const nextSettings: StudioSettings = {
+            ...prev.settings,
+            themeMode: mode,
+            colorSeed: seed,
+            lightTheme: nextResolved === 'light' ? { ...DEFAULT_LIGHT_THEME } : prev.settings.lightTheme,
+            darkTheme: nextResolved === 'dark' ? { ...DEFAULT_DARK_THEME } : prev.settings.darkTheme
+          };
+          applyAppearanceToDocument(nextSettings, systemPrefersDark);
+          const next = { ...prev, settings: nextSettings };
           studioStateRef.current = next;
           return next;
         });
+        document.documentElement.setAttribute('data-theme', nextResolved);
+        document.documentElement.setAttribute('data-seed', seed);
       },
       setRightTab: (tab) => setRightTab(tab),
       setNav: (nav) => setActiveNav(nav),
       openModelPicker: (open) => setModelPickerOpen(open),
-      openSettings: (open) => setSettingsOpen(open),
+      openSettings: (open, tab) => {
+        if (open) setSettingsInitialTab(tab || 'appearance');
+        setSettingsOpen(open);
+      },
       openSlashMenu: (open) => setSlashMenuOpen(open),
       setDraft: (text) => setDraftText(text),
       openCommandPalette: (open) => setCommandPaletteOpen(open),
@@ -2731,14 +2771,15 @@ export default function App() {
       { id: 'mode-plan', label: 'Switch to Plan & Build Mode', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'orchestrated', requirePlanApproval: true }) },
       { id: 'mode-team', label: 'Switch to Max Accuracy Team + Deep Effort', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'council', effortLevel: 'deep' }) },
       { id: 'mode-fast', label: 'Switch to Fast Mode', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'fast', effortLevel: 'quick' }) },
-      { id: 'toggle-theme', label: 'Toggle Light / Dark Theme', category: 'Appearance', group: 'settings', run: () => updateSettings({ themeMode: studioState?.settings.themeMode === 'dark' ? 'light' : 'dark' }) },
+      { id: 'toggle-theme', label: 'Toggle Light / Dark Theme', category: 'Appearance', group: 'settings', run: () => updateSettings({ themeMode: resolvedTheme === 'dark' ? 'light' : 'dark' }) },
+      { id: 'appearance-settings', label: 'Open Appearance Settings', category: 'Appearance', group: 'settings', run: () => { setSettingsInitialTab('appearance'); setSettingsOpen(true); } },
       { id: 'tab-browser', label: 'Open Built-In Browser', category: 'Panels', group: 'commands', shortcut: 'Ctrl+B', run: () => { setActiveNav('chats'); setRightTab('browser'); } },
       { id: 'tab-files', label: 'Open Files & Git Diffs', category: 'Panels', group: 'commands', run: () => { setActiveNav('chats'); setRightTab('files'); } },
       { id: 'tab-notepad', label: 'Open Project Notepad', category: 'Panels', group: 'commands', run: () => { setActiveNav('chats'); setRightTab('notepad'); } },
       { id: 'nav-plugins', label: 'Open Plugins & MCP Manager', category: 'Navigation', group: 'commands', run: () => setActiveNav('plugins') },
       { id: 'nav-skills', label: 'Open Skills Library', category: 'Navigation', group: 'commands', run: () => setActiveNav('skills') },
       { id: 'nav-parity', label: 'Open Antigravity Parity Dashboard', category: 'Navigation', group: 'commands', run: () => setActiveNav('parity') },
-      { id: 'settings', label: 'Open Settings & Connected Accounts', category: 'Settings', group: 'settings', run: () => setSettingsOpen(true) },
+      { id: 'settings', label: 'Open Settings', category: 'Settings', group: 'settings', run: () => { setSettingsInitialTab('appearance'); setSettingsOpen(true); } },
       { id: 'shortcuts', label: 'Show Keyboard Shortcuts', category: 'Help', group: 'settings', shortcut: 'Ctrl+/', run: () => setShortcutsOpen(true) }
     ];
 
@@ -2854,7 +2895,7 @@ export default function App() {
         activeNav={activeNav}
         onSelectNav={(nav) => {
           if (nav === 'settings') {
-            setSettingsInitialTab('accounts');
+            setSettingsInitialTab('appearance');
             setSettingsOpen(true);
             return;
           }
@@ -2867,9 +2908,11 @@ export default function App() {
           setActiveNav(nav);
         }}
         themeMode={studioState?.settings.themeMode || 'light'}
+        resolvedTheme={resolvedTheme}
+        seasonalTouches={Boolean(studioState?.settings.seasonalTouches)}
         onToggleTheme={() =>
           updateSettings({
-            themeMode: studioState?.settings.themeMode === 'dark' ? 'light' : 'dark'
+            themeMode: resolvedTheme === 'dark' ? 'light' : 'dark'
           })
         }
         engineReady={status.engine.ok}
@@ -2918,8 +2961,10 @@ export default function App() {
           onReorderSessions={handleReorderSessions}
           onStartSelfEnhance={() => handleStartSelfEnhance()}
           onNavigate={(nav) => {
-            if (nav === 'settings') setSettingsOpen(true);
-            else setActiveNav(nav);
+            if (nav === 'settings') {
+              setSettingsInitialTab('appearance');
+              setSettingsOpen(true);
+            } else setActiveNav(nav);
           }}
           appVersion={appVersion}
           engineVersion={status.engine.version}
@@ -3052,6 +3097,7 @@ export default function App() {
                 setSettingsInitialTab('accounts');
                 setSettingsOpen(true);
               }}
+              conversationSteps={studioState?.settings.conversationSteps || 'default'}
               geminiVault={geminiVault}
               switchingGeminiKey={switchingGeminiKey}
               onSwitchGeminiKey={async (keyId) => {
@@ -3424,6 +3470,10 @@ export default function App() {
                 onRemoveCustomBookmark={handleRemoveCustomBookmark}
                 settings={studioState.settings}
                 onUpdateSettings={updateSettings}
+                onOpenAppearanceSettings={() => {
+                  setSettingsInitialTab('appearance');
+                  setSettingsOpen(true);
+                }}
                 onStartSelfEnhance={handleStartSelfEnhance}
                 onRunQuickPrompt={(prompt) => {
                   setDraftText(prompt);
@@ -3482,6 +3532,7 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsInitialTab}
+        resolvedTheme={resolvedTheme}
         onClose={() => setSettingsOpen(false)}
         status={status}
         onKeyConnected={() => refreshEngineData(activeProject?.path)}

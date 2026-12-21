@@ -17,6 +17,7 @@ import type { ColorSeed, SpiralBackup, StudioSettings } from '../types';
 interface CustomizePanelProps {
   settings: StudioSettings;
   onUpdateSettings: (patch: Partial<StudioSettings>) => void;
+  onOpenAppearanceSettings?: () => void;
   onStartSelfEnhance: (promptText?: string) => void;
   onRunQuickPrompt?: (promptText: string) => void;
   onSendTextToChat?: (text: string) => void;
@@ -48,6 +49,7 @@ const SPIRAL_IDEAS = [
 export const CustomizePanel: React.FC<CustomizePanelProps> = ({
   settings,
   onUpdateSettings,
+  onOpenAppearanceSettings,
   onStartSelfEnhance,
   onRunQuickPrompt,
   onSendTextToChat,
@@ -161,33 +163,45 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflowY: 'auto', padding: 14, gap: 14 }}>
       {/* Appearance & Material Design 3 Seed */}
       <div className="m3-card" style={{ padding: 14 }}>
-        <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10 }}>
-          Material Design 3 Theme
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+          <div style={{ fontWeight: 600, fontSize: 14 }}>
+            Appearance &amp; Theme
+          </div>
+          {onOpenAppearanceSettings && (
+            <button
+              className="m3-btn m3-btn-tonal"
+              style={{ height: 26, padding: '0 10px', fontSize: 11 }}
+              onClick={onOpenAppearanceSettings}
+            >
+              Full Appearance
+            </button>
+          )}
         </div>
 
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-          <button
-            className={`m3-chip ${settings.themeMode === 'light' ? 'active' : ''}`}
-            onClick={() => onUpdateSettings({ themeMode: 'light' })}
-          >
-            Light Mode
-          </button>
-          <button
-            className={`m3-chip ${settings.themeMode === 'dark' ? 'active' : ''}`}
-            onClick={() => onUpdateSettings({ themeMode: 'dark' })}
-          >
-            Dark Mode
-          </button>
-          <button
-            className={`m3-chip ${settings.density === 'compact' ? 'active' : ''}`}
-            onClick={() =>
-              onUpdateSettings({
-                density: settings.density === 'compact' ? 'comfortable' : 'compact'
-              })
-            }
-          >
-            {settings.density === 'compact' ? 'Compact' : 'Comfortable'}
-          </button>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
+          {(['system', 'light', 'dark'] as const).map((tm) => (
+            <button
+              key={tm}
+              className={`m3-chip ${settings.themeMode === tm ? 'active' : ''}`}
+              onClick={() => onUpdateSettings({ themeMode: tm })}
+              style={{ textTransform: 'capitalize' }}
+            >
+              {tm}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+          {(['compact', 'comfortable', 'spacious'] as const).map((d) => (
+            <button
+              key={d}
+              className={`m3-chip ${settings.density === d ? 'active' : ''}`}
+              onClick={() => onUpdateSettings({ density: d })}
+              style={{ height: 26, fontSize: 11, textTransform: 'capitalize' }}
+            >
+              {d}
+            </button>
+          ))}
         </div>
 
         <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Color Palette</div>

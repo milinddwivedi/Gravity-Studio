@@ -174,6 +174,7 @@ interface ChatCanvasProps {
   loadingSession?: boolean;
   onOpenLocalModels?: () => void;
   onOpenSettings?: () => void;
+  conversationSteps?: 'default' | 'verbose';
   onSwitchToLocalModel?: () => string | null | void;
   customAgents?: CustomAgent[];
   onSelectAgentId?: (agentId: string) => void;
@@ -357,11 +358,28 @@ interface TimelineActionItem {
   isImage?: boolean;
   isCommand?: boolean;
   isMcp?: boolean;
+  isExpandable?: boolean;
   commandText?: string;
   outputText?: string;
+  errorText?: string;
   additions?: number;
   deletions?: number;
   status: 'done' | 'running' | 'rejected' | 'cancelled' | 'interrupted' | 'error';
+}
+
+function formatToolError(err: any): string {
+  if (!err) return '';
+  if (typeof err === 'string') return err;
+  if (typeof err === 'object') {
+    if (typeof err.message === 'string' && err.message.trim()) return err.message;
+    if (typeof err.error === 'string' && err.error.trim()) return err.error;
+    try {
+      return JSON.stringify(err, null, 2);
+    } catch {
+      return String(err);
+    }
+  }
+  return String(err);
 }
 
 function normalizeToolStatus(raw?: string): 'done' | 'running' | 'rejected' | 'cancelled' | 'interrupted' | 'error' {
@@ -414,7 +432,18 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
     const rawName = String(t.name || 'tool');
     const name = rawName.toLowerCase();
     const inp = t.state?.input || {};
-    const status = normalizeToolStatus(t.state?.status);
+    let status = normalizeToolStatus(t.state?.status);
+    if (t.state?.metadata?.error === true && status === 'done') {
+      status = 'error';
+    }
+    const errText = formatToolError(t.state?.error);
+    const rawOut =
+      typeof t.state?.output === 'string'
+        ? t.state.output
+        : t.state?.output
+          ? JSON.stringify(t.state.output, null, 2)
+          : '';
+    const detailText = errText || rawOut;
     const rawFilePath = String(inp.filePath || inp.path || '').trim();
     const hasRegexMeta = /[*|?()<>]/.test(rawFilePath);
     const relPath = rawFilePath && !hasRegexMeta ? normalizeTarget(rawFilePath) : '';
@@ -425,21 +454,68 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
       didCommand = true;
       const cmd = String(inp.command || inp.cmd || '');
       const desc = String(inp.description || cmd || 'Run command').slice(0, 72);
-      const out =
-        typeof t.state?.output === 'string'
-          ? t.state.output
-          : t.state?.output
-            ? JSON.stringify(t.state.output, null, 2)
-            : t.state?.error
-              ? String(t.state.error)
-              : '';
       return {
         key,
         verb: 'Ran',
         displayTarget: desc,
         isCommand: true,
+        isExpandable: true,
         commandText: cmd,
-        outputText: out,
+        outputText: detailText,
+        errorText: errText || undefined,
+        status
+      };
+    }
+
+    if (name === 'execute') {
+      didCommand = true;
+      const code = String(inp.code || '');
+      const metaCalls = Array.isArray(t.state?.metadata?.toolCalls) ? t.state.metadata.toolCalls : [];
+      const firstUrl = metaCalls[0]?.input?.url ? String(metaCalls[0].input.url).replace(/^https?:\/\//i, '') : '';
+      const firstLine = code
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l && !l.startsWith('//') && !l.startsWith('#'));
+      const desc = (firstUrl ? `fetch ${firstUrl}` : firstLine || 'Script').slice(0, 72);
+      return {
+        key,
+        verb: 'Ran script',
+        displayTarget: desc,
+        isCommand: true,
+        isExpandable: true,
+        commandText: code,
+        outputText: detailText || (status === 'error' ? 'Script failed inside sandbox.' : ''),
+        errorText: errText || undefined,
+        status
+      };
+    }
+
+    if (/^(webfetch|web_fetch)$/.test(name)) {
+      didExplore = true;
+      const targetUrl = String(inp.url || rawName).replace(/^https?:\/\//i, '').slice(0, 72);
+      return {
+        key,
+        verb: 'Fetched',
+        displayTarget: targetUrl,
+        isExpandable: Boolean(detailText),
+        commandText: inp.url ? String(inp.url) : undefined,
+        outputText: detailText || undefined,
+        errorText: errText || undefined,
+        status
+      };
+    }
+
+    if (/^(websearch|web_search)$/.test(name)) {
+      didExplore = true;
+      const qText = String(inp.query || inp.q || rawName).slice(0, 72);
+      return {
+        key,
+        verb: 'Searched web',
+        displayTarget: qText,
+        isExpandable: Boolean(detailText),
+        commandText: inp.query || inp.q ? String(inp.query || inp.q) : undefined,
+        outputText: detailText || undefined,
+        errorText: errText || undefined,
         status
       };
     }
@@ -498,11 +574,20 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
           return `${map[String(p).toLowerCase()] || p} · `;
         })
         .replace(/_/g, ' ');
+      const targetHint =
+        inp.repo && inp.owner
+          ? `${inp.owner}/${inp.repo}`
+          : inp.repository || inp.repo || inp.path || inp.command || '';
+      const displayMcp = targetHint ? `${friendlyMcp} (${String(targetHint).slice(0, 48)})` : friendlyMcp;
       return {
         key,
         verb: 'Called',
-        displayTarget: friendlyMcp,
+        displayTarget: displayMcp,
         isMcp: true,
+        isExpandable: Boolean(detailText),
+        commandText: Object.keys(inp).length > 0 ? `${rawName} ${JSON.stringify(inp)}` : rawName,
+        outputText: detailText || undefined,
+        errorText: errText || undefined,
         status
       };
     }
@@ -708,6 +793,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   loadingSession = false,
   onOpenLocalModels,
   onOpenSettings,
+  conversationSteps = 'default',
   onSwitchToLocalModel,
   customAgents = [],
   onSelectAgentId,
@@ -2705,7 +2791,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             const textParts = parts.filter((p) => p.type === 'text' && p.text);
             const combinedText = textParts.map((p) => p.text).join('\n\n');
             const activity = summarizeTurnActivity(msg, project?.path);
-            const isTurnOpen = Boolean(expandedTurns[msg.id]);
+            const isTurnOpen = expandedTurns[msg.id] ?? (conversationSteps === 'verbose');
             const isThinkingOpen = Boolean(expandedReason[msg.id]);
             const turnModels = Array.isArray(msg._modelsUsed) && msg._modelsUsed.length > 0
               ? msg._modelsUsed
@@ -2736,7 +2822,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         data-testid="turn-activity-toggle"
                         className="ag-turn-activity-btn"
                         onClick={() =>
-                          setExpandedTurns((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                          setExpandedTurns((prev) => ({
+                            ...prev,
+                            [msg.id]: !(prev[msg.id] ?? (conversationSteps === 'verbose'))
+                          }))
                         }
                       >
                         {!msg.time?.completed && (
@@ -2824,7 +2913,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                 data-testid="timeline-action-row"
                                 className="ag-timeline-row"
                                 onClick={() => {
-                                  if (item.isCommand) {
+                                  if (item.isCommand || item.isExpandable) {
                                     setExpandedCmds((p) => ({ ...p, [item.key]: !p[item.key] }));
                                   } else if (item.isImage && item.targetPath) {
                                     onOpenImageInRightPanel?.(item.targetPath, item.displayTarget);
@@ -2887,14 +2976,14 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                     </span>
                                   )}
                                 </span>
-                                {item.isCommand && (
+                                {(item.isCommand || item.isExpandable) && (
                                   <span style={{ flexShrink: 0, opacity: 0.7 }}>
                                     {isCmdOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                                   </span>
                                 )}
                               </button>
 
-                              {item.isCommand && isCmdOpen && (
+                              {(item.isCommand || item.isExpandable) && isCmdOpen && (
                                 <div className="ag-inline-cmd-box">
                                   <div
                                     style={{
@@ -2910,7 +2999,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                     }}
                                   >
                                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                      $ {item.commandText || item.displayTarget}
+                                      {item.isCommand ? '$ ' : ''}{item.commandText || item.displayTarget}
                                     </span>
                                     {onOpenTaskOutputInRightPanel && (
                                       <button
@@ -2937,7 +3026,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                         fontSize: 11,
                                         maxHeight: 170,
                                         overflowY: 'auto',
-                                        whiteSpace: 'pre-wrap'
+                                        whiteSpace: 'pre-wrap',
+                                        color: item.errorText ? 'var(--md-sys-color-error)' : undefined
                                       }}
                                     >
                                       {item.outputText}
@@ -3407,10 +3497,22 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               <div className="ag-live-progress-bar" />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 12px 10px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
               <button
+                data-testid="live-orchestration-toggle"
                 className="ag-turn-activity-btn"
-                style={{ marginLeft: 0, flexWrap: 'wrap', rowGap: 4 }}
+                style={{
+                  width: '100%',
+                  marginLeft: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  rowGap: 5,
+                  columnGap: 6,
+                  padding: '4px 6px',
+                  lineHeight: 1.35,
+                  minWidth: 0
+                }}
                 onClick={() => setOrchDetailsOpen((v) => !v)}
               >
                 <span className="ag-dot-matrix">
@@ -3469,7 +3571,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     Auto → {orchestration.autoRoutedAgent.name}
                   </span>
                 )}
-                <span style={{ color: 'var(--md-sys-color-on-surface)', fontWeight: 500 }}>
+                <span style={{ color: 'var(--md-sys-color-on-surface)', fontWeight: 500, minWidth: 0, overflowWrap: 'anywhere' }}>
                   {orchestration?.focusText || 'Working'}
                 </span>
                 {modelProgress?.activeState && modelProgress.activeState !== 'preparing' && (

@@ -1191,6 +1191,103 @@ async function runVisualAudit(win) {
         )
       )
     };
+
+    // 21b. Appearance Settings Tab (default tab, AG controls, Monokai Dark, Strong contrast, Reset)
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue'); window.__gravityAudit.openSettings(true);`);
+    await settle(300);
+    const appearLightCheck = await win.webContents.executeJavaScript(`(() => {
+      const root = document.querySelector('[data-testid="appearance-settings-tab"]');
+      const dialog = document.querySelector('.modal-dialog');
+      const activeTab = document.querySelector('[data-testid="settings-tab-appearance"]');
+      return {
+        defaultTabOpen: Boolean(root),
+        tabActive: Boolean(activeTab && activeTab.classList.contains('active')),
+        hasOverflow: dialog ? dialog.scrollWidth > dialog.clientWidth + 4 : true,
+        hasControls: Boolean(
+          document.querySelector('[data-testid="appearance-steps-verbose"]') &&
+          document.querySelector('[data-testid="appearance-theme-system"]') &&
+          document.querySelector('[data-testid="appearance-contrast-strong"]') &&
+          document.querySelector('[data-testid="appearance-font-select"]') &&
+          document.querySelector('[data-testid="appearance-fontsize-select"]') &&
+          document.querySelector('[data-testid="appearance-preset-select"]') &&
+          document.querySelector('[data-testid="appearance-hex-background"]') &&
+          document.querySelector('[data-testid="appearance-live-preview"]')
+        )
+      };
+    })()`);
+    await snap('25-settings-appearance-light.png');
+
+    await win.webContents.executeJavaScript(`(() => {
+      document.querySelector('[data-testid="appearance-theme-dark"]')?.click();
+    })()`);
+    await settle(200);
+    await win.webContents.executeJavaScript(`(() => {
+      const sel = document.querySelector('[data-testid="appearance-preset-select"]');
+      if (sel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, 'monokai');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      document.querySelector('[data-testid="appearance-contrast-strong"]')?.click();
+    })()`);
+    await settle(300);
+    const appearDarkCheck = await win.webContents.executeJavaScript(`(() => {
+      const st = getComputedStyle(document.documentElement);
+      const dialog = document.querySelector('.modal-dialog');
+      return {
+        theme: document.documentElement.getAttribute('data-theme'),
+        contrast: document.documentElement.getAttribute('data-contrast'),
+        surface: st.getPropertyValue('--md-sys-color-surface').trim().toUpperCase(),
+        primary: st.getPropertyValue('--md-sys-color-primary').trim().toUpperCase(),
+        hasOverflow: dialog ? dialog.scrollWidth > dialog.clientWidth + 4 : true
+      };
+    })()`);
+    await snap('26-settings-appearance-monokai-dark.png');
+
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="appearance-reset-btn"]')?.click();`);
+    await settle(250);
+    const appearResetCheck = await win.webContents.executeJavaScript(`({
+      theme: document.documentElement.getAttribute('data-theme'),
+      contrast: document.documentElement.getAttribute('data-contrast')
+    })`);
+    await win.webContents.executeJavaScript(`window.__gravityAudit.openSettings(false);`);
+    await settle(150);
+
+    uiE2eResults.appearanceSettings = {
+      light: appearLightCheck,
+      monokaiDark: appearDarkCheck,
+      reset: appearResetCheck,
+      pass: Boolean(
+        appearLightCheck?.defaultTabOpen &&
+          appearLightCheck?.tabActive &&
+          !appearLightCheck?.hasOverflow &&
+          appearLightCheck?.hasControls &&
+          appearDarkCheck?.theme === 'dark' &&
+          appearDarkCheck?.contrast === 'strong' &&
+          appearDarkCheck?.surface === '#272822' &&
+          appearDarkCheck?.primary === '#F92672' &&
+          !appearDarkCheck?.hasOverflow &&
+          appearResetCheck?.theme === 'light' &&
+          appearResetCheck?.contrast === 'default'
+      )
+    };
+    // 21c. Verify .ag-turn-activity-btn grows cleanly when wrapped (no fixed 24px clipping)
+    const activityWrapCheck = await win.webContents.executeJavaScript(`(() => {
+      const btn = document.createElement('button');
+      btn.className = 'ag-turn-activity-btn';
+      btn.style.cssText = 'width: 260px; flex-wrap: wrap; row-gap: 4px; margin-left: 0;';
+      btn.innerHTML = '<span>READ-ONLY</span><span>Auto → Deploy &amp; Cloud Helper</span><span>Investigate root cause (read-only)...</span><span>Running 1 tool</span><span>7 tools done 1m 0s</span>';
+      document.body.appendChild(btn);
+      const rect = btn.getBoundingClientRect();
+      const clipped = btn.scrollHeight > btn.clientHeight + 2;
+      const computedHeight = getComputedStyle(btn).height;
+      btn.remove();
+      return { height: rect.height, scrollHeight: btn.scrollHeight, computedHeight, clipped };
+    })()`);
+    uiE2eResults.activityWrapNoClip = {
+      ...activityWrapCheck,
+      pass: Boolean(activityWrapCheck && !activityWrapCheck.clipped && activityWrapCheck.height > 28)
+    };
     // 22. Phase 2: Real Localhost Interactive Browser E2E (fill, click, DOM update, screenshot, error badge, load-error) & OCR UI check
     {
       const http = require('http');
@@ -2333,6 +2430,9 @@ app.whenReady().then(async () => {
   await createWindow();
 
   if (!isAuditMode) {
+    try {
+      integrations.ensureMcpDirectToolMode();
+    } catch {}
     bridge.start().then(async () => {
       if (vaultBoot.rawKey) {
         await bridge.connectProviderKey('google', vaultBoot.rawKey, vaultBoot.activeEntry?.label).catch(() => {});

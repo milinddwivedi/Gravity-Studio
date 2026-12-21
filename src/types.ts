@@ -1,4 +1,13 @@
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode = 'system' | 'light' | 'dark';
+export type AppearanceContrast = 'default' | 'strong';
+export type CornerStyle = 'sharp' | 'rounded' | 'pill';
+export type ConversationStepsMode = 'default' | 'verbose';
+export interface ThemeColorConfig {
+  preset: string;
+  background: string;
+  foreground: string;
+  accent: string;
+}
 export type ColorSeed = 'google-blue' | 'emerald' | 'amethyst' | 'terracotta';
 export type NavSection = 'projects' | 'chats' | 'agents' | 'skills' | 'plugins' | 'files' | 'parity' | 'settings';
 export type RightTab = 'team' | 'plan' | 'notepad' | 'browser' | 'files' | 'customize';
@@ -162,7 +171,16 @@ export interface AppUpdateInfo {
 export interface StudioSettings {
   themeMode: ThemeMode;
   colorSeed: ColorSeed;
-  density: 'comfortable' | 'compact';
+  density: 'compact' | 'comfortable' | 'spacious';
+  contrast?: AppearanceContrast;
+  fontFamily?: string;
+  fontSizePx?: number;
+  cornerStyle?: CornerStyle;
+  conversationSteps?: ConversationStepsMode;
+  reducedMotion?: boolean;
+  seasonalTouches?: boolean;
+  lightTheme?: ThemeColorConfig;
+  darkTheme?: ThemeColorConfig;
   autoFailover: boolean;
   autoModelNetworkPreference?: 'offline' | 'online' | 'either';
   intelligenceMode: IntelligenceMode;
@@ -282,7 +300,8 @@ export interface AssistantPart {
     status?: string;
     input?: any;
     output?: any;
-    error?: string;
+    error?: any;
+    metadata?: any;
     title?: string;
   };
 }

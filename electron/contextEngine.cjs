@@ -249,10 +249,39 @@ function gatherRelevantContext({ projectDir, userPrompt = '', modelKey = '', fil
 function buildCompactContextFromGathered(gathered, maxChars = 3800) {
   if (!gathered) return '';
   const parts = [];
-  const rulesText = String(gathered.rulesText || '').trim();
+  const rawRules = String(gathered.rulesText || '').trim();
   const files = Array.isArray(gathered.relevantFiles) ? gathered.relevantFiles.slice(0, 25) : [];
-  if (rulesText) {
-    parts.push(rulesText.length > 1800 ? rulesText.slice(0, 1800) + '\n... [rules condensed]' : rulesText);
+  if (rawRules) {
+    const ruleCap = 1800;
+    if (rawRules.length <= ruleCap) {
+      parts.push(rawRules);
+    } else {
+      // Prioritize workspace/project rules over long global rules so project constraints never get dropped.
+      const blocks = rawRules
+        .split(/\n{2,}(?=\[(?:Global Rule|Project Rule|Scoped Rule|PROJECT_MEMORY\.md):)/)
+        .map((b) => b.trim())
+        .filter(Boolean);
+      const projectFirst = [
+        ...blocks.filter((b) => !b.startsWith('[Global Rule:')),
+        ...blocks.filter((b) => b.startsWith('[Global Rule:'))
+      ];
+      let chosen = '';
+      for (const blk of projectFirst) {
+        const sep = chosen ? '\n\n' : '';
+        if (chosen.length + sep.length + blk.length <= ruleCap) {
+          chosen += sep + blk;
+        } else {
+          const remain = ruleCap - chosen.length - sep.length - 26;
+          if (remain > 80) {
+            chosen += sep + blk.slice(0, remain) + '\n... [rules condensed]';
+          } else if (!chosen) {
+            chosen = blk.slice(0, Math.max(80, ruleCap - 26)) + '\n... [rules condensed]';
+          }
+          break;
+        }
+      }
+      if (chosen) parts.push(chosen);
+    }
   }
   if (files.length > 0) {
     parts.push(`[Workspace Repo Map (${files.length} relevant files)]:\n${files.join('\n')}`);

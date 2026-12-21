@@ -19,6 +19,8 @@ interface NavRailProps {
   activeNav: NavSection;
   onSelectNav: (nav: NavSection) => void;
   themeMode: ThemeMode;
+  resolvedTheme?: 'light' | 'dark';
+  seasonalTouches?: boolean;
   onToggleTheme: () => void;
   engineReady: boolean;
   ollamaReady: boolean;
@@ -43,6 +45,8 @@ export const NavRail: React.FC<NavRailProps> = ({
   activeNav,
   onSelectNav,
   themeMode,
+  resolvedTheme,
+  seasonalTouches = false,
   onToggleTheme,
   engineReady,
   ollamaReady,
@@ -56,6 +60,7 @@ export const NavRail: React.FC<NavRailProps> = ({
       <div
         title="Gravity Studio"
         style={{
+          position: 'relative',
           width: 38,
           height: 38,
           borderRadius: 12,
@@ -72,6 +77,21 @@ export const NavRail: React.FC<NavRailProps> = ({
         }}
       >
         G
+        {seasonalTouches && (
+          <span
+            title="Seasonal touches enabled"
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: -3,
+              right: -3,
+              fontSize: 11,
+              lineHeight: 1
+            }}
+          >
+            ✦
+          </span>
+        )}
       </div>
 
       {NAV_ITEMS.map(({ id, label, Icon }) => {
@@ -166,9 +186,9 @@ export const NavRail: React.FC<NavRailProps> = ({
       <button
         className="m3-icon-btn"
         onClick={onToggleTheme}
-        title={themeMode === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+        title={(resolvedTheme || (themeMode === 'dark' ? 'dark' : 'light')) === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
       >
-        {themeMode === 'light' ? <Moon size={19} /> : <Sun size={19} />}
+        {(resolvedTheme || (themeMode === 'dark' ? 'dark' : 'light')) === 'light' ? <Moon size={19} /> : <Sun size={19} />}
       </button>
     </aside>
   );

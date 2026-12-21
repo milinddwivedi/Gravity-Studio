@@ -270,6 +270,7 @@ interface RightWorkbenchPanelProps {
   onRemoveCustomBookmark: (url: string) => void;
   settings: StudioSettings;
   onUpdateSettings: (patch: Partial<StudioSettings>) => void;
+  onOpenAppearanceSettings?: () => void;
   onStartSelfEnhance: (promptText?: string) => void;
   onRunQuickPrompt?: (promptText: string) => void;
   activeMessages?: SessionMessage[];
@@ -3000,6 +3001,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
           <CustomizePanel
             settings={settings}
             onUpdateSettings={onUpdateSettings}
+            onOpenAppearanceSettings={props.onOpenAppearanceSettings}
             onStartSelfEnhance={onStartSelfEnhance}
             onRunQuickPrompt={onRunQuickPrompt}
             onSendTextToChat={onInsertTextToChat}

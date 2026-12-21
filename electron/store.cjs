@@ -236,6 +236,25 @@ const DEFAULT_STATE = {
     themeMode: 'light',
     colorSeed: 'google-blue',
     density: 'comfortable',
+    contrast: 'default',
+    fontFamily: 'google-sans',
+    fontSizePx: 14,
+    cornerStyle: 'rounded',
+    conversationSteps: 'default',
+    reducedMotion: false,
+    seasonalTouches: false,
+    lightTheme: {
+      preset: 'default',
+      background: '#FFFFFF',
+      foreground: '#1F1F1F',
+      accent: '#1A73E8'
+    },
+    darkTheme: {
+      preset: 'default',
+      background: '#131314',
+      foreground: '#E3E3E3',
+      accent: '#A8C7FA'
+    },
     autoFailover: true,
     autoModelNetworkPreference: 'either',
     intelligenceMode: 'orchestrated',

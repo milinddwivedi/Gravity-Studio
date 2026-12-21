@@ -375,13 +375,40 @@ function ensureGravityToolsMcpConfigured() {
     if (!cfg.mcp.servers) cfg.mcp.servers = {};
     const cur = cfg.mcp.servers['gravity-tools'];
     if (cur && (cur.disabled === true || cur.enabled === false)) return false;
-    const desired = { type: 'local', command: ['node', GRAVITY_TOOLS_MCP_SCRIPT] };
-    if (!cur || JSON.stringify(cur.command) !== JSON.stringify(desired.command)) {
-      cfg.mcp.servers['gravity-tools'] = desired;
+    const desired = { type: 'local', command: ['node', GRAVITY_TOOLS_MCP_SCRIPT], codemode: false };
+    if (
+      !cur ||
+      JSON.stringify(cur.command) !== JSON.stringify(desired.command) ||
+      cur.codemode === undefined
+    ) {
+      cfg.mcp.servers['gravity-tools'] = { ...(cur || {}), ...desired, codemode: cur?.codemode === true ? true : false };
       writeOpenCodeConfig(cfg);
       return true;
     }
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function ensureMcpDirectToolMode() {
+  try {
+    ensureGravityToolsMcpConfigured();
+    const cfg = readOpenCodeConfig();
+    if (!cfg.mcp || !cfg.mcp.servers || typeof cfg.mcp.servers !== 'object') return false;
+    let changed = false;
+    for (const [name, server] of Object.entries(cfg.mcp.servers)) {
+      if (!server || typeof server !== 'object') continue;
+      if (server.disabled === true || server.enabled === false) continue;
+      if (server.codemode === undefined) {
+        cfg.mcp.servers[name] = { ...server, codemode: false };
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeOpenCodeConfig(cfg);
+    }
+    return changed;
   } catch {
     return false;
   }
@@ -907,6 +934,11 @@ async function getPluginChatContextSummary(bridge, directory) {
     if (live.length > 0) {
       lines.push(`- Connected right now in chat: ${live.join(', ')}. Use these real MCP tools directly when relevant.`);
     }
+    if (plugins.some((p) => p.id === 'github' && p.runtimeStatus === 'connected')) {
+      lines.push(
+        '- GitHub access note: call the registered `github_*` MCP tools directly (or authenticated `gh` CLI commands like `gh repo view`, `gh api`, `gh repo clone`). Do NOT invent a generic `github` tool name, and do NOT use unauthenticated `webfetch`/`fetch` on private GitHub repos (private repos return 404 without auth).'
+      );
+    }
     if (inactive.length > 0) {
       lines.push(`- NOT currently connected in chat: ${inactive.join(', ')}. Do NOT claim to have called these; tell the user to connect them in Plugins.`);
     }
@@ -929,7 +961,8 @@ async function buildMcpEntry(pluginId) {
       ok: true,
       entry: {
         type: 'local',
-        command: ['node', VERCEL_REST_MCP_SCRIPT]
+        command: ['node', VERCEL_REST_MCP_SCRIPT],
+        codemode: false
       }
     };
   }
@@ -941,19 +974,21 @@ async function buildMcpEntry(pluginId) {
       entry: {
         type: 'remote',
         url: SUPABASE_MCP_URL,
+        codemode: false,
         ...(headers ? { headers } : {})
       }
     };
   }
   if (pluginId === 'context7') {
-    return { ok: true, entry: { type: 'remote', url: CONTEXT7_MCP_URL } };
+    return { ok: true, entry: { type: 'remote', url: CONTEXT7_MCP_URL, codemode: false } };
   }
   if (pluginId === 'playwright') {
     return {
       ok: true,
       entry: {
         type: 'local',
-        command: ['npx', '-y', '@playwright/mcp@latest', '--browser', 'chrome']
+        command: ['npx', '-y', '@playwright/mcp@latest', '--browser', 'chrome'],
+        codemode: false
       }
     };
   }
@@ -963,7 +998,8 @@ async function buildMcpEntry(pluginId) {
       ok: true,
       entry: {
         type: 'local',
-        command: ['npx', '-y', '@modelcontextprotocol/server-filesystem', workspaceRoot]
+        command: ['npx', '-y', '@modelcontextprotocol/server-filesystem', workspaceRoot],
+        codemode: false
       }
     };
   }
@@ -979,7 +1015,8 @@ async function buildMcpEntry(pluginId) {
       ok: true,
       entry: {
         type: 'local',
-        command: ['npx', '-y', '@modelcontextprotocol/server-postgres', pgUrl]
+        command: ['npx', '-y', '@modelcontextprotocol/server-postgres', pgUrl],
+        codemode: false
       }
     };
   }
@@ -988,7 +1025,8 @@ async function buildMcpEntry(pluginId) {
       ok: true,
       entry: {
         type: 'local',
-        command: ['node', GRAVITY_TOOLS_MCP_SCRIPT]
+        command: ['node', GRAVITY_TOOLS_MCP_SCRIPT],
+        codemode: false
       }
     };
   }
@@ -1005,6 +1043,7 @@ async function buildMcpEntry(pluginId) {
       entry: {
         type: 'remote',
         url: GITHUB_MCP_URL,
+        codemode: false,
         headers: {
           Authorization: `Bearer ${token}`
         }
@@ -1145,6 +1184,7 @@ module.exports = {
   listPlugins,
   ensurePlaywrightMcpReady,
   ensureGravityToolsMcpConfigured,
+  ensureMcpDirectToolMode,
   getPluginChatContextSummary,
   togglePluginMcp,
   connectPluginToken,

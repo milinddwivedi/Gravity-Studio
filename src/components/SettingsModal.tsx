@@ -5,6 +5,7 @@ import {
   ExternalLink,
   FolderOpen,
   KeyRound,
+  Palette,
   Search,
   Server,
   ShieldCheck,
@@ -15,10 +16,14 @@ import {
   X
 } from 'lucide-react';
 import type { EngineStatus, GeminiVaultState, ModelInfo, OrchestrationModels, StudioSettings } from '../types';
+import { AppearanceSettingsTab } from './AppearanceSettingsTab';
+
+export type SettingsTabId = 'appearance' | 'team' | 'workflow' | 'accounts' | 'backup';
 
 interface SettingsModalProps {
   open: boolean;
-  initialTab?: 'team' | 'workflow' | 'accounts' | 'backup';
+  initialTab?: SettingsTabId;
+  resolvedTheme?: 'light' | 'dark';
   onClose: () => void;
   status: EngineStatus;
   onKeyConnected: () => void;
@@ -73,6 +78,7 @@ const PROVIDERS = [
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   initialTab,
+  resolvedTheme = 'light',
   onClose,
   status,
   onKeyConnected,
@@ -91,7 +97,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRemoveGeminiKey,
   onUpdateGeminiPolicy
 }) => {
-  const [tab, setTab] = useState<'team' | 'workflow' | 'accounts' | 'backup'>(initialTab || 'team');
+  const [tab, setTab] = useState<SettingsTabId>(initialTab || 'appearance');
   const [search, setSearch] = useState('');
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState<Record<string, boolean>>({});
@@ -105,8 +111,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [providerKeyStatus, setProviderKeyStatus] = useState<{ openrouter?: boolean; groq?: boolean; google?: boolean }>({});
 
   useEffect(() => {
-    if (open && initialTab) {
-      setTab(initialTab);
+    if (open) {
+      setTab(initialTab || 'appearance');
     }
     if (open && window.gravityAPI.getProviderKeyStatus) {
       window.gravityAPI
@@ -199,10 +205,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         >
           <div>
             <div style={{ fontFamily: 'var(--md-font-display)', fontSize: 18, fontWeight: 600 }}>
-              Global Settings, Models &amp; Cloud Accounts
+              Settings
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-              Configure specialist AI models, composer behavior, free cloud backup keys, and data recovery.
+              Customize appearance, specialist AI models, workflow preferences, cloud keys, and backups.
             </div>
           </div>
           <button className="m3-icon-btn" onClick={onClose}>
@@ -226,6 +232,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {(
               [
+                { id: 'appearance', label: 'Appearance', Icon: Palette },
                 { id: 'team', label: 'Models & Team', Icon: Users },
                 { id: 'workflow', label: 'Workflow & Chat', Icon: Sliders },
                 { id: 'accounts', label: 'Cloud Keys', Icon: KeyRound },
@@ -234,6 +241,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ).map(({ id, label, Icon }) => (
               <button
                 key={id}
+                data-testid={`settings-tab-${id}`}
                 className={`m3-chip ${tab === id ? 'active' : ''}`}
                 style={{ borderRadius: 9999 }}
                 onClick={() => setTab(id)}
@@ -257,6 +265,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px' }}>
+          {(tab === 'appearance' || q) && settings && onUpdateSettings && (
+            <AppearanceSettingsTab
+              settings={settings}
+              resolvedTheme={resolvedTheme}
+              onUpdateSettings={onUpdateSettings}
+              searchQuery={q}
+              onNotify={onNotify}
+            />
+          )}
           {(tab === 'team' || q) && (
             <>
               <div
