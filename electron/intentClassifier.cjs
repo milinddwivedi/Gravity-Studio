@@ -22,10 +22,10 @@ const PLAN_REQUEST_RX =
   /\b(?:propose\s+(?:a|an|the)?\s*(?:plan|architecture|design|approach|improvements?)|design\s+(?:a|an)\s+(?:plan|architecture)|create\s+(?:a|an)\s+(?:plan|roadmap|spec)|plan\s+(?:how\s+to|before\s+editing|first)|interview\s+me|before\s+(?:making|writing)\s+(?:any\s+)?(?:edits?|changes?|code))\b/i;
 
 const REVIEW_RX =
-  /\b(?:review\s+(?:(?:my|the|this|all|our|uncommitted|staged|recent|current|latest)\s+)*(?:code|changes?|diff|pr|pull\s+request|project|app|files?|ui)|code\s+review|audit\s+(?:(?:my|the|this|all|our|uncommitted|staged|recent|current|latest)\s+)*(?:code|project|repo|security|app|changes?)|inspect\s+(?:(?:my|the|this|all|our|uncommitted|staged|recent|current|latest)\s+)*(?:code|diff|changes?)\s+for\s+(?:bugs?|issues?|security|edge\s+cases?))\b/i;
+  /\b(?:review\s+(?:(?:my|the|this|all|our|uncommitted|staged|recent|current|latest)\s+)*(?:code|changes?|diff|pr|pull\s+request|project|app|files?|ui)|code\s+review|audit\s+(?:of\s+)?(?:(?:my|the|this|all|our|uncommitted|staged|recent|current|latest)\s+)*(?:code|project|repo|repository|security|app|changes?|architecture|product)|product\s+architecture\s+audit|codebase\s+discovery|deep\s+audit|inspect\s+(?:(?:my|the|this|all|our|uncommitted|staged|recent|current|latest)\s+)*(?:code|diff|changes?|repo|repository)\s+for\s+(?:bugs?|issues?|security|edge\s+cases?))\b/i;
 
 const INVESTIGATE_RX =
-  /\b(?:find\s+(?:out\s+)?why|investigate|diagnose|trace\s+(?:why|where|how)|root\s+cause|figure\s+out\s+why|check\s+why|debug\s+why|look\s+into\s+why)\b|^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:find|locate|research|trace)\s+(?:the\s+|where\s+|how\s+|why\s+|all\s+)?(?:[\w\s-]{0,40}\b(?:bug|bugs|issue|issues|error|errors|crash|problem|cause|works?|implemented|defined|used)\b|how\s+)/i;
+  /\b(?:find\s+(?:out\s+)?why|investigate|diagnose|trace\s+(?:why|where|how)|root\s+cause|figure\s+out\s+why|check\s+why|debug\s+why|look\s+into\s+why|are\s+you\s+(?:not\s+)?able\s+to\s+access|can\s+you\s+access\s+(?:the\s+|my\s+)?private\s+repo)\b|^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:find|locate|research|trace)\s+(?:the\s+|where\s+|how\s+|why\s+|all\s+)?(?:[\w\s-]{0,40}\b(?:bug|bugs|issue|issues|error|errors|crash|problem|cause|works?|implemented|defined|used)\b|how\s+)/i;
 
 const ACTION_FIX_OR_BUILD_RX =
   /\b(?:fix|build|create|add|edit|update|change|modify|implement|refactor|wire|upgrade|enhance|install|write|design|replicate|solve|resolve|apply|replace|rename|move|setup|configure|connect|polish|optimize|swap|switch|tweak|adjust|relabel|reword|restyle|convert|push|commit|publish|run|execute|package|export|generate|test|open|navigate|should\s+say|should\s+be|and\s+fix|then\s+fix|also\s+fix|fix\s+(?:it|them|this|that|the\s+bug|the\s+issue|any\s+errors?))\b/i;
@@ -64,8 +64,22 @@ function stripReadOnlyClauses(text) {
     .trim();
 }
 
+function unwrapContinuationPrompt(raw) {
+  const s = String(raw || '').trim();
+  if (!/^Continue this unfinished task safely\b/i.test(s)) return s;
+  const idx = s.lastIndexOf('\nOriginal request:\n');
+  if (idx !== -1) {
+    const inner = s.slice(idx + '\nOriginal request:\n'.length).trim();
+    if (inner) return inner;
+  }
+  return s;
+}
+
+const FOLLOWUP_PROCEED_RX =
+  /^(?:please\s+|okay\s+|ok\s+|yes\s+|sure\s+)?(?:you\s+can\s+access(?:\s+it)?(?:\s+and\s+(?:then\s+)?proceed)?|go\s+ahead|continue|proceed|try\s+again|check\s+again|retry|resume|access\s+(?:it\s+)?and\s+proceed)[.!\s]*$/i;
+
 function classifyIntent(userPrompt, opts = {}) {
-  const raw = String(userPrompt || '').trim();
+  const raw = unwrapContinuationPrompt(userPrompt);
   if (!raw) {
     return {
       intent: 'explain',
@@ -281,6 +295,28 @@ function classifyIntent(userPrompt, opts = {}) {
     };
   }
 
+  // Preserve read-only continuity for short follow-up replies ("go ahead", "you can access and proceed", etc.)
+  const hasExplicitCodeEditVerb =
+    /\b(?:fix|build|create|add|edit|update|change|modify|implement|refactor|wire|upgrade|enhance|install|write|replace|rename|move|delete|remove|push|commit|publish|deploy|package|export|generate)\b/i.test(
+      strippedLower
+    );
+  if (
+    opts.previousTurnReadOnly &&
+    !hasExplicitCodeEditVerb &&
+    (FOLLOWUP_PROCEED_RX.test(strippedLower) ||
+      /\b(?:private\s+repo|access\s+(?:the\s+|my\s+)?(?:private\s+)?repo|and\s+(?:then\s+)?proceed)\b/i.test(strippedLower))
+  ) {
+    return {
+      intent: 'investigate',
+      readOnly: true,
+      requiresConfirmation: false,
+      confirmationKind: null,
+      confirmationSummary: '',
+      suggestedComplexity: 'quick',
+      reason: 'Follow-up to previous read-only investigation — keeping read-only mode'
+    };
+  }
+
   // Pure questions ending with '?' with no actionable edit verb
   const isPoliteActionQuestion =
     /^\s*(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:fix|add|build|create|edit|update|change|modify|implement|refactor|remove|delete|rename|write|polish|optimize|setup|configure|push|commit|publish|run|execute|package|export|generate|test|open|navigate|check\s+[\s\S]{0,40}\band\s+(?:push|commit|publish|fix|run))\b/i.test(
@@ -417,5 +453,6 @@ module.exports = {
   classifyIntent,
   isExplicitReadOnlyPrompt,
   extractCleanUserPrompt,
+  unwrapContinuationPrompt,
   INTERNAL_WRAPPER_RX
 };

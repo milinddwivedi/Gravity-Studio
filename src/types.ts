@@ -471,6 +471,9 @@ export interface ModelProgress {
   activeToolCount: number;
   completedToolCount?: number;
   activeState?: string;
+  activeToolName?: string;
+  activeToolLabel?: string;
+  didEditFiles?: boolean;
   ollamaActiveModel?: string | null;
   maxWaitMs: number;
   idleWaitMs: number;

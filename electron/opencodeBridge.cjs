@@ -135,6 +135,67 @@ function fingerprintMessages(messages, existingIds) {
     .join('\n');
 }
 
+function formatActiveToolProgress(part) {
+  const rawName = String(part?.name || part?.tool || 'tool').trim();
+  const name = rawName.toLowerCase();
+  const inp = part?.state?.input && typeof part.state.input === 'object' ? part.state.input : {};
+  const rawPath = String(inp.filePath || inp.path || '').trim();
+  const baseName = rawPath ? path.basename(rawPath.replace(/\\/g, '/')) : '';
+
+  if (/^(edit|write|patch|create|delete|apply_patch|multiedit)/.test(name)) {
+    return {
+      name: rawName,
+      label: baseName ? `Editing ${baseName}...` : 'Editing file...',
+      isEdit: true
+    };
+  }
+  if (/^read/.test(name)) {
+    return {
+      name: rawName,
+      label: baseName ? `Reading ${baseName}...` : 'Reading file...',
+      isEdit: false
+    };
+  }
+  if (/^(grep|glob|find|search|ls|list)/.test(name)) {
+    return { name: rawName, label: 'Searching codebase...', isEdit: false };
+  }
+  if (/^(bash|shell|run|terminal)/.test(name)) {
+    return { name: rawName, label: 'Running command...', isEdit: false };
+  }
+  if (name === 'execute') {
+    return { name: rawName, label: 'Running sandbox script...', isEdit: false };
+  }
+  if (/^(webfetch|web_fetch)$/.test(name)) {
+    return { name: rawName, label: 'Fetching web page...', isEdit: false };
+  }
+  if (/^(websearch|web_search)$/.test(name)) {
+    return { name: rawName, label: 'Searching the web...', isEdit: false };
+  }
+  const mcpMatch = name.match(/^(github|vercel|supabase|context7|playwright|browser|gravity-tools)[_-](.+)$/);
+  if (mcpMatch) {
+    const server = mcpMatch[1];
+    const action = mcpMatch[2].replace(/[_-]+/g, ' ').trim();
+    const serverLabel =
+      server === 'github'
+        ? 'Querying GitHub MCP'
+        : server === 'vercel'
+          ? 'Checking Vercel MCP'
+          : server === 'supabase'
+            ? 'Querying Supabase MCP'
+            : server === 'playwright' || server === 'browser'
+              ? 'Using Browser MCP'
+              : server === 'gravity-tools'
+                ? 'Running Gravity tool'
+                : 'Querying Context7 MCP';
+    return {
+      name: rawName,
+      label: action ? `${serverLabel} (${action})...` : `${serverLabel}...`,
+      isEdit: false
+    };
+  }
+  return { name: rawName, label: `Running ${rawName}...`, isEdit: false };
+}
+
 function describeToolActivity(message, part, index = 0) {
   const state = part?.state || {};
   const input = state.input && typeof state.input === 'object' ? state.input : {};
@@ -1284,6 +1345,7 @@ class OpencodeBridge {
     let lastProgressAt = start;
     let lastFingerprint = '';
     let lastProgressEventAt = 0;
+    let lastProgressSig = '';
     let lastOllamaPsPollAt = 0;
     let ollamaActiveModel = null;
     let finalCompletedAt = null;
@@ -1457,12 +1519,20 @@ class OpencodeBridge {
           }
         }
       }
-      const activeToolCount = newAssistants.reduce(
-        (count, msg) => count + (msg.content || []).filter((part) =>
-          part.type === 'tool' && ['running', 'streaming'].includes(String(part.state?.status || '').toLowerCase())
-        ).length,
-        0
-      );
+      const activeToolParts = [];
+      let didEditFiles = false;
+      for (const msg of newAssistants) {
+        for (const part of msg.content || []) {
+          if (part.type !== 'tool') continue;
+          const info = formatActiveToolProgress(part);
+          if (info.isEdit) didEditFiles = true;
+          if (['running', 'streaming'].includes(String(part.state?.status || '').toLowerCase())) {
+            activeToolParts.push(info);
+          }
+        }
+      }
+      const activeToolCount = activeToolParts.length;
+      const currentActiveTool = activeToolParts[activeToolParts.length - 1] || null;
 
       // For local Ollama models, verify whether Ollama /api/ps is actively running the model
       if (isLocalModel && Date.now() - lastProgressAt >= 15_000 && Date.now() - lastOllamaPsPollAt >= 15_000) {
@@ -1477,19 +1547,23 @@ class OpencodeBridge {
         ollamaActiveModel = null;
       }
 
-      if (Date.now() - lastProgressEventAt >= 5_000) {
+      const activeState = retryErr
+        ? 'retrying'
+        : activeToolCount > 0
+          ? 'running_tools'
+          : hasTextOutput
+            ? 'streaming'
+            : ollamaActiveModel
+              ? 'local_generating'
+              : hasReasoning
+                ? 'thinking'
+                : 'preparing';
+      const activeToolName = currentActiveTool?.name || '';
+      const activeToolLabel = currentActiveTool?.label || '';
+      const progressSig = `${activeState}|${activeToolName}|${activeToolCount}|${didEditFiles ? 1 : 0}`;
+      if (progressSig !== lastProgressSig || Date.now() - lastProgressEventAt >= 3_000) {
+        lastProgressSig = progressSig;
         lastProgressEventAt = Date.now();
-        const activeState = retryErr
-          ? 'retrying'
-          : activeToolCount > 0
-            ? 'running_tools'
-            : hasTextOutput
-              ? 'streaming'
-              : ollamaActiveModel
-                ? 'local_generating'
-                : hasReasoning
-                  ? 'thinking'
-                  : 'preparing';
         const progress = {
           type: 'model-progress',
           sessionID,
@@ -1502,6 +1576,9 @@ class OpencodeBridge {
           activeToolCount,
           completedToolCount: completedToolIds.size,
           activeState,
+          activeToolName: activeToolName || undefined,
+          activeToolLabel: activeToolLabel || undefined,
+          didEditFiles,
           ollamaActiveModel,
           maxWaitMs: timeoutMs,
           idleWaitMs
@@ -2437,6 +2514,7 @@ module.exports = {
   isRetiredModelError,
   isProfileFailedForFailover,
   isInternalChildSession,
+  formatActiveToolProgress,
   getCooldownForError,
   getModelWaitPolicy,
   classifyModelCategory,

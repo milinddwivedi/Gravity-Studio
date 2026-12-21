@@ -126,7 +126,7 @@ interface ChatCanvasProps {
   onRespondPlanApproval: (approved: boolean, feedback?: string) => void;
   isBusy: boolean;
   failoverBanner: string | null;
-  onSend: (text: string, overrideModelKey?: string) => void;
+  onSend: (text: string, overrideModelKey?: string, displayPromptOverride?: string) => void;
   onInterrupt: () => void;
   quickPrompts: QuickPrompt[];
   skills: SkillItem[];
@@ -3587,7 +3587,27 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     }}
                   >
                     {modelProgress.activeState === 'running_tools'
-                      ? `Running ${modelProgress.activeToolCount || 1} tool${(modelProgress.activeToolCount || 1) === 1 ? '' : 's'}`
+                      ? modelProgress.activeToolName
+                        ? /^github_/i.test(modelProgress.activeToolName)
+                          ? 'GitHub MCP'
+                          : /^vercel_/i.test(modelProgress.activeToolName)
+                            ? 'Vercel MCP'
+                            : /^supabase_/i.test(modelProgress.activeToolName)
+                              ? 'Supabase MCP'
+                              : /^(playwright|browser)_/i.test(modelProgress.activeToolName)
+                                ? 'Browser MCP'
+                                : /^(edit|write|patch|apply_patch|multiedit)/i.test(modelProgress.activeToolName)
+                                  ? 'Editing file'
+                                  : /^read/i.test(modelProgress.activeToolName)
+                                    ? 'Reading file'
+                                    : /^(grep|glob|find|search|ls|list)/i.test(modelProgress.activeToolName)
+                                      ? 'Searching'
+                                      : /^(bash|shell|run|terminal)/i.test(modelProgress.activeToolName)
+                                        ? 'Running command'
+                                        : modelProgress.activeToolName.toLowerCase() === 'execute'
+                                          ? 'Running script'
+                                          : `Running ${modelProgress.activeToolName}`
+                        : `Running ${modelProgress.activeToolCount || 1} tool${(modelProgress.activeToolCount || 1) === 1 ? '' : 's'}`
                       : modelProgress.activeState === 'streaming'
                         ? 'Streaming'
                         : modelProgress.activeState === 'thinking'
@@ -3693,7 +3713,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 {modelProgress?.activeState === 'local_generating' && modelProgress.ollamaActiveModel
                   ? `Your PC is actively generating with ${modelProgress.ollamaActiveModel}. Large local models take several minutes — Gravity Studio is monitoring it and will keep waiting.`
                   : (modelProgress?.activeToolCount || 0) > 0
-                    ? `Gravity Studio is running ${modelProgress!.activeToolCount} project tool${modelProgress!.activeToolCount === 1 ? '' : 's'} now. Results will appear as each finishes.`
+                    ? modelProgress?.activeToolLabel
+                      ? `${modelProgress.activeToolLabel} Results will appear as each finishes.`
+                      : `Gravity Studio is running ${modelProgress!.activeToolCount} project tool${modelProgress!.activeToolCount === 1 ? '' : 's'} now. Results will appear as each finishes.`
                     : modelProgress?.activeState === 'thinking'
                       ? 'The model is reasoning through the task before writing its response or calling tools.'
                       : modelProgress?.activeState === 'retrying'
@@ -3944,7 +3966,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 <button
                   className="m3-chip"
                   style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
-                  onClick={() => onSend(`Continue this unfinished task safely. First inspect the saved run status and current project changes. Do not repeat completed work; continue from the first incomplete step and tell me what you find.\n\nOriginal request:\n${orchestration.userPrompt}`)}
+                  onClick={() =>
+                    onSend(
+                      `Continue this unfinished task safely. First inspect the saved run status and current project changes. Do not repeat completed work; continue from the first incomplete step and tell me what you find.\n\nOriginal request:\n${orchestration.userPrompt}`,
+                      undefined,
+                      `Continue: ${(orchestration.userPrompt || 'previous task').replace(/\s+/g, ' ').slice(0, 90)}`
+                    )
+                  }
                 >
                   <RotateCcw size={11} /> Continue from saved work
                 </button>

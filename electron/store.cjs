@@ -825,12 +825,32 @@ class StudioStore {
         if (negHits > 0) score -= negHits * 6;
       }
 
-      const slugParts = slugHay.split(/[-_]+/).filter((p) => p.length >= 4 && !STOP_WORDS.has(p));
+      const GENERIC_SKILL_TOKENS = new Set([
+        'access', 'private', 'repo', 'repository', 'proceed', 'continue', 'github', 'protected', 'public'
+      ]);
+      const isGithubOnlyUrlPrompt =
+        /https?:\/\/(?:api\.)?github\.com\//i.test(text) &&
+        !/\b(?:scrape|crawl|explore\s+(?:the\s+|this\s+)?website|deepbrowse|website|landing\s+page|browser)\b/i.test(text);
+      if (slugHay === 'deepbrowse' && isGithubOnlyUrlPrompt) {
+        continue;
+      }
+
+      const slugParts = slugHay
+        .split(/[-_]+/)
+        .filter((p) => p.length >= 4 && !STOP_WORDS.has(p) && !GENERIC_SKILL_TOKENS.has(p));
       const directPluginHit =
-        tokens.includes(slugHay) ||
+        (!GENERIC_SKILL_TOKENS.has(slugHay) && tokens.includes(slugHay)) ||
         slugParts.some((p) => tokens.includes(p)) ||
         text.includes(slugHay.replace(/-/g, ' '));
-      const minScore = sk.scope === 'plugin' ? (directPluginHit ? 10 : 16) : 6;
+      const hasDistinctiveHit = tokens.some(
+        (t) =>
+          !GENERIC_SKILL_TOKENS.has(t) &&
+          (slugHay.includes(t) || nameHay.includes(t))
+      );
+      if (sk.scope === 'plugin' && !hasDistinctiveHit) {
+        continue;
+      }
+      const minScore = sk.scope === 'plugin' ? (directPluginHit ? 10 : 16) : (slugParts.length > 0 && !hasDistinctiveHit ? 12 : 6);
       const minTokens = sk.scope === 'plugin' ? (directPluginHit ? 2 : 3) : 1;
       if (score >= minScore && matchedTokenCount >= minTokens) {
         scored.push({

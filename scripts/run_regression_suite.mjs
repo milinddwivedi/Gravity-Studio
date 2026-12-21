@@ -3263,6 +3263,75 @@ async function main() {
     })
   );
 
+  tests.push(
+    await runCase('T-29', 'Truthful Live Progress, Read-Only Audit Continuity, GitHub MCP Exact Names & Skill Guard', async () => {
+      const { classifyIntent, unwrapContinuationPrompt } = require('../electron/intentClassifier.cjs');
+      const { formatActiveToolProgress } = require('../electron/opencodeBridge.cjs');
+      const integrations = require('../electron/integrations.cjs');
+
+      // 1. Repository audit phrases must classify as read-only review
+      const auditCls = classifyIntent('I asked for an audit of the repository.');
+      if (!auditCls.readOnly || auditCls.intent !== 'review') {
+        throw new Error(`Expected read-only review for repo audit, got: ${JSON.stringify(auditCls)}`);
+      }
+
+      // 2. Continuation wrapper + private-repo follow-up preserves read-only continuity
+      const wrapped = `Continue this unfinished task safely. First inspect the saved run status and current project changes. Do not repeat completed work; continue from the first incomplete step and tell me what you find.\n\nOriginal request:\nhttps://github.com/milinddwivedi/Dozy-2.0\n\nAre you not able to access Private repo, Antigravity can do that.\n\nYou can access and then proceed`;
+      const unwrapped = unwrapContinuationPrompt(wrapped);
+      if (!unwrapped.includes('Are you not able to access Private repo')) {
+        throw new Error(`Continuation unwrap failed: ${unwrapped}`);
+      }
+      const contCls = classifyIntent(wrapped, { previousTurnReadOnly: true });
+      if (!contCls.readOnly) {
+        throw new Error(`Continuation follow-up should stay read-only, got: ${JSON.stringify(contCls)}`);
+      }
+      const shortProceed = classifyIntent('You can access and then proceed', { previousTurnReadOnly: true });
+      if (!shortProceed.readOnly || shortProceed.intent !== 'investigate') {
+        throw new Error(`Short read-only follow-up should stay read-only investigate, got: ${JSON.stringify(shortProceed)}`);
+      }
+
+      // 3. Exact GitHub MCP tool guidance & private-repo warning
+      const fakeBridge = {
+        started: true,
+        listMcpServers: async () => [{ name: 'github', status: { status: 'connected' } }]
+      };
+      const summary = await integrations.getPluginChatContextSummary(fakeBridge, appRoot);
+      if (!summary.includes('github_get_file_contents') || !/private repos return 404/i.test(summary)) {
+        throw new Error(`MCP summary missing exact GitHub tool guidance: ${summary}`);
+      }
+
+      // 4. False auto-skill pollution guard for private GitHub repo prompts
+      const pollutedSkills = store.matchAutoSkills(
+        'https://github.com/milinddwivedi/Dozy-2.0 Are you not able to access Private repo, you can access and then proceed',
+        appRoot,
+        2,
+        [
+          { id: 'sk-v', slug: 'access-protected-vercel-deployment', scope: 'plugin', name: 'access-protected-vercel-deployment', description: 'Access protected Vercel deployments', instructions: 'x' },
+          { id: 'sk-d', slug: 'deepbrowse', scope: 'global', name: 'deepbrowse', description: 'Explore a website given a URL and extract JSON', instructions: 'y' }
+        ]
+      );
+      if (pollutedSkills.some((s) => s.slug === 'access-protected-vercel-deployment' || s.slug === 'deepbrowse')) {
+        throw new Error(`False auto-skills attached to GitHub private repo prompt: ${JSON.stringify(pollutedSkills.map((s) => s.slug))}`);
+      }
+
+      // 5. Truthful active tool progress labels
+      const ghProg = formatActiveToolProgress({ name: 'github_get_file_contents', state: { input: { owner: 'a', repo: 'b', path: '' } } });
+      const rdProg = formatActiveToolProgress({ name: 'read', state: { input: { path: 'src/App.tsx' } } });
+      const edProg = formatActiveToolProgress({ name: 'edit', state: { input: { path: 'src/App.tsx' } } });
+      if (ghProg.isEdit || !ghProg.label.includes('GitHub MCP')) {
+        throw new Error(`Bad GitHub MCP progress label: ${JSON.stringify(ghProg)}`);
+      }
+      if (rdProg.isEdit || !rdProg.label.includes('Reading App.tsx')) {
+        throw new Error(`Bad read progress label: ${JSON.stringify(rdProg)}`);
+      }
+      if (!edProg.isEdit || !edProg.label.includes('Editing App.tsx')) {
+        throw new Error(`Bad edit progress label: ${JSON.stringify(edProg)}`);
+      }
+
+      return `auditRO=ok, contRO=ok, ghToolNames=ok, skillGuard=ok, toolProgress=ok`;
+    })
+  );
+
   const passedCount = tests.filter((t) => t.status === 'pass').length;
   const failedCount = tests.filter((t) => t.status === 'fail').length;
   const skippedCount = tests.filter((t) => t.status === 'skipped').length;

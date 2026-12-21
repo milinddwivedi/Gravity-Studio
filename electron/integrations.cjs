@@ -282,7 +282,18 @@ function tokenizeCommand(rawCmd) {
   return tokens;
 }
 
-function getGitHubCliStatus() {
+let ghCliStatusCache = null;
+const GH_CLI_STATUS_TTL_MS = 60_000;
+
+function invalidateGitHubCliStatusCache() {
+  ghCliStatusCache = null;
+}
+
+function getGitHubCliStatus(opts = {}) {
+  const forceRefresh = Boolean(opts && opts.forceRefresh);
+  if (!forceRefresh && ghCliStatusCache && Date.now() - ghCliStatusCache.at < GH_CLI_STATUS_TTL_MS) {
+    return Promise.resolve(ghCliStatusCache.value);
+  }
   return new Promise((resolve) => {
     execFile(
       'gh',
@@ -291,17 +302,21 @@ function getGitHubCliStatus() {
       (err, stdout, stderr) => {
         const text = `${stdout || ''}\n${stderr || ''}`.trim();
         if (err && /not found|ENOENT/i.test(err.message)) {
-          resolve({ installed: false, loggedIn: false, username: '', summary: 'GitHub CLI not installed' });
+          const val = { installed: false, loggedIn: false, username: '', summary: 'GitHub CLI not installed' };
+          ghCliStatusCache = { at: Date.now(), value: val };
+          resolve(val);
           return;
         }
         const userMatch = text.match(/Logged in to github\.com(?:\s+account|\s+as)\s+([^\s(]+)/i);
         const loggedIn = Boolean(userMatch) && !err;
-        resolve({
+        const val = {
           installed: true,
           loggedIn,
           username: userMatch ? userMatch[1] : '',
           summary: loggedIn ? `Signed in as @${userMatch[1]}` : 'Not signed in yet'
-        });
+        };
+        ghCliStatusCache = { at: Date.now(), value: val };
+        resolve(val);
       }
     );
   });
@@ -322,6 +337,7 @@ function getGitHubCliToken() {
 }
 
 function launchGitHubBrowserLogin() {
+  invalidateGitHubCliStatusCache();
   return new Promise((resolve) => {
     try {
       if (process.platform === 'win32') {
@@ -936,8 +952,17 @@ async function getPluginChatContextSummary(bridge, directory) {
     }
     if (plugins.some((p) => p.id === 'github' && p.runtimeStatus === 'connected')) {
       lines.push(
-        '- GitHub access note: call the registered `github_*` MCP tools directly (or authenticated `gh` CLI commands like `gh repo view`, `gh api`, `gh repo clone`). Do NOT invent a generic `github` tool name, and do NOT use unauthenticated `webfetch`/`fetch` on private GitHub repos (private repos return 404 without auth).'
+        '- GitHub MCP (private repos ALREADY authenticated with your connected GitHub account): use the EXACT registered tool names: `github_get_file_contents` (pass `owner`, `repo`, and `path: ""` to list the root directory, or a file path to read it), `github_list_branches`, `github_list_commits`, `github_search_code`, `github_search_repositories`, `github_get_me`, `github_list_issues`, `github_list_pull_requests`. Or use authenticated `gh` CLI (`gh repo view`, `gh api`, `gh repo clone`).'
       );
+      lines.push(
+        '- NEVER invent `github` or `github_list_repositories` — those tool names do not exist. NEVER use unauthenticated `webfetch`/`fetch` on `github.com` or `api.github.com` (private repos return 404 without auth).'
+      );
+    }
+    if (plugins.some((p) => p.id === 'vercel' && p.runtimeStatus === 'connected')) {
+      lines.push('- Vercel MCP is connected: call registered `vercel_*` tools directly.');
+    }
+    if (plugins.some((p) => p.id === 'supabase' && p.runtimeStatus === 'connected')) {
+      lines.push('- Supabase MCP is connected: call registered `supabase_*` tools directly.');
     }
     if (inactive.length > 0) {
       lines.push(`- NOT currently connected in chat: ${inactive.join(', ')}. Do NOT claim to have called these; tell the user to connect them in Plugins.`);
@@ -1105,6 +1130,7 @@ async function connectPluginToken(pluginId, token, store, options = {}) {
   await store.saveWindowsEnvVar(envName, clean);
   process.env[envName] = clean;
   regEnvCache.set(envName, clean);
+  if (pluginId === 'github') invalidateGitHubCliStatusCache();
   return togglePluginMcp(pluginId, true, options);
 }
 

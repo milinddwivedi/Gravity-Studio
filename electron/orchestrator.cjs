@@ -78,10 +78,11 @@ const DESTRUCTIVE_PATTERN =
 
 const ANTIGRAVITY_STYLE_GUIDE = [
   `[Antigravity Response Style — Follow Carefully]:`,
-  `- Be warm, supportive, transparent, and easy to understand for a non-technical creator.`,
-  `- Lead with a crisp 1-2 sentence summary of the outcome or answer, then concise bullet points with exact file names in backticks.`,
-  `- Clearly separate what is verified with real tool/command outputs vs. any remaining limits or next steps.`,
-  `- Never fabricate command results or claim completion unless verified.`
+  `- Be warm, clear, transparent, and easy to understand for a non-technical creator.`,
+  `- Lead with a crisp 1-2 sentence executive summary of the verified outcome or answer.`,
+  `- Organize details into clean, scannable Markdown headings and concise bullet points with exact file/repo names in backticks.`,
+  `- Clearly separate: (1) Verified findings backed by real tool outputs, (2) Unknowns / items not accessible, and (3) Recommended next steps.`,
+  `- Never fabricate command outputs, claim code edits when no files were edited, or report checks/builds that did not actually run.`
 ].join('\n');
 
 const AUTONOMOUS_EXECUTION_MANDATE = [
@@ -1031,6 +1032,7 @@ class GravityOrchestrator {
     sessionID,
     projectDir,
     userPrompt,
+    displayPrompt = null,
     agent,
     model,
     mode = 'orchestrated',
@@ -1067,14 +1069,25 @@ class GravityOrchestrator {
     this.activeRuns.set(runId, earlyRunState);
     const allAgents = this.store.getState().customAgents || [];
     const isAutoAgent = !agent || agent.id === 'auto';
+    const visibleUserPrompt =
+      typeof displayPrompt === 'string' && displayPrompt.trim() ? displayPrompt.trim() : userPrompt;
+    const prevRunForSession = (this.runHistory || []).find(
+      (r) => r && r.sessionID === sessionID && r.runId !== runId && r.stage !== 'running'
+    );
+    const previousTurnReadOnly = Boolean(
+      prevRunForSession &&
+        (prevRunForSession.executionPattern === 'read_only' ||
+          ['review', 'investigate', 'explain', 'plan'].includes(prevRunForSession.intent))
+    );
     const intentInfo = classifyIntent(userPrompt, {
       grillOnly,
       hasScreenshot: Boolean(screenshotPreview || (Array.isArray(files) && files.length > 0)),
-      isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim())
+      isSelfEnhance: /^\/enhance\b/i.test(String(userPrompt || '').trim()),
+      previousTurnReadOnly
     });
     const mcpContextBlock = await Promise.race([
       integrations.getPluginChatContextSummary(this.bridge, projectDir),
-      new Promise((r) => setTimeout(() => r(''), 1500))
+      new Promise((r) => setTimeout(() => r(''), 3500))
     ]).catch(() => '');
     if (earlyRunState.cancelled) {
       this.activeRuns.delete(runId);
@@ -1452,6 +1465,22 @@ class GravityOrchestrator {
           autoFailover,
           ...bridgePolicyOpts,
           isCancelled: () => runState.cancelled,
+          onProgress: (prog) => {
+            if (!prog || runState.cancelled) return;
+            const liveLabel =
+              prog.activeState === 'running_tools' && prog.activeToolLabel
+                ? prog.activeToolLabel
+                : prog.activeState === 'streaming'
+                  ? 'Writing response...'
+                  : prog.activeState === 'thinking'
+                    ? 'Reasoning through findings...'
+                    : prog.activeState === 'retrying'
+                      ? 'Provider busy — retrying or switching backup...'
+                      : '';
+            if (liveLabel && liveLabel !== runState.focusText) {
+              emitStatus(intentInfo.intent === 'review' ? 'reviewing' : 'investigating', liveLabel, steps);
+            }
+          },
           onModelChange: ({ model: activeM }) =>
             syncStepModel(
               steps[0],
@@ -1461,7 +1490,7 @@ class GravityOrchestrator {
               steps
             ),
           metadata: {
-            displayPrompt: userPrompt,
+            displayPrompt: visibleUserPrompt,
             agentId: readAgentId,
             agentName: readAgentName,
             autoRoutedReason: autoPick.reason || intentInfo.reason,
@@ -1553,13 +1582,13 @@ class GravityOrchestrator {
       // FAST / QUICK / SAME-MODEL DIRECT EXECUTION PATH
       if (effectiveMode === 'fast') {
         const steps = [
-          { id: 'exec', title: 'Editing code & running tools', status: 'in_progress', model: model || models.builder },
-          { id: 'verify', title: 'Auto-Check (build & tests)', status: 'pending', model: 'verifier' }
+          { id: 'exec', title: 'Working on your request', status: 'in_progress', model: model || models.builder }
         ];
+        let didEditInTurn = false;
         const fastFocus = autoSelectedFast
-          ? `Fast mode (auto-selected for quick task) — working with ${resolvedAgent?.name || 'Everyday Coder'}...`
+          ? `Fast mode (auto-selected) — working with ${resolvedAgent?.name || 'Everyday Coder'}...`
           : `Working on your request (${resolvedAgent?.name || 'Everyday Coder'})...`;
-        emitStatus('building', fastFocus, steps);
+        emitStatus('working', fastFocus, steps);
 
         let turnBaseline = null;
         if (!explicitReadOnly && projectDir) {
@@ -1605,16 +1634,37 @@ class GravityOrchestrator {
           safetyGuard: safetyGuardOpt,
           ...bridgePolicyOpts,
           isCancelled: () => runState.cancelled,
+          onProgress: (prog) => {
+            if (!prog || runState.cancelled) return;
+            if (prog.didEditFiles && !didEditInTurn) {
+              didEditInTurn = true;
+              steps[0].title = 'Editing code & running tools';
+            }
+            const stageNow = didEditInTurn ? 'building' : 'working';
+            const liveLabel =
+              prog.activeState === 'running_tools' && prog.activeToolLabel
+                ? prog.activeToolLabel
+                : prog.activeState === 'streaming'
+                  ? 'Writing response...'
+                  : prog.activeState === 'thinking'
+                    ? 'Reasoning through the task...'
+                    : prog.activeState === 'retrying'
+                      ? 'Provider busy — retrying or switching backup...'
+                      : fastFocus;
+            if (liveLabel !== runState.focusText || (prog.didEditFiles && runState.stage !== 'building')) {
+              emitStatus(stageNow, liveLabel, steps);
+            }
+          },
           onModelChange: ({ model: activeM }) => {
             if (!activeM) return;
             modelsUsedSet.add(activeM);
             if (steps[0].model !== activeM) {
               steps[0].model = activeM;
-              emitStatus('building', fastFocus, steps);
+              emitStatus(didEditInTurn ? 'building' : 'working', runState.focusText || fastFocus, steps);
             }
           },
           metadata: {
-            displayPrompt: userPrompt,
+            displayPrompt: visibleUserPrompt,
             agentId: resolvedAgent?.id,
             agentName: resolvedAgent?.name,
             autoRoutedReason: autoPick.reason || undefined,
@@ -1646,7 +1696,7 @@ class GravityOrchestrator {
           !hasToolParts(res.assistant) &&
           looksLikeManualDelegation(firstText)
         ) {
-          emitStatus('building', 'Executing task directly with workspace tools...', steps);
+          emitStatus('working', 'Executing task directly with workspace tools...', steps);
           const enforceRes = await this.bridge.sendPromptAndWait({
             sessionID,
             text: `You replied with manual instructions instead of executing the task. Invoke your real workspace tools RIGHT NOW in ${projectDir} to actually perform the user's request, then summarize what you changed.\n\n${SAFE_EDIT_MANDATE}\n\nOriginal request:\n${userPrompt}`,
@@ -1661,7 +1711,7 @@ class GravityOrchestrator {
           metadata: {
             isFailoverRetry: true,
             isInternalTurn: true,
-            displayPrompt: userPrompt,
+            displayPrompt: visibleUserPrompt,
             agentId: resolvedAgent?.id,
             agentName: resolvedAgent?.name,
             screenshotPreview,
@@ -1683,14 +1733,56 @@ class GravityOrchestrator {
 
         if (!res.ok && !res.truncationInterrupted) {
           steps[0].status = 'error';
-          steps[1].status = 'error';
           emitStatus('error', res.error || 'Model could not finish this step', steps);
           return { ok: false, runId, messages: res.messages, activeSkills: activeSkillChips };
         }
 
+        const didEditWorkspace = Boolean(
+          didEditInTurn ||
+            aggMetrics.filesModified.size > 0 ||
+            res.truncationInterrupted
+        );
+
+        if (!didEditWorkspace) {
+          steps[0].status = 'done';
+          const skippedVerification = {
+            ok: true,
+            skipped: true,
+            summary: 'No local files modified — build check not required.',
+            checks: [],
+            gitDiff: { isGit: false, changedFiles: [], diffStat: '' },
+            timestamp: Date.now()
+          };
+          runState.verificationSummary = {
+            ok: true,
+            summary: skippedVerification.summary,
+            checks: [],
+            changedFiles: [],
+            timestamp: skippedVerification.timestamp
+          };
+          emitStatus('done', 'Completed (no local files modified)', steps);
+          this.store.recordTelemetry({
+            totalRuns: 1,
+            successfulRuns: res.ok ? 1 : 0,
+            failedRuns: res.ok ? 0 : 1,
+            failovers: res.failedOverFrom ? 1 : 0
+          });
+          return {
+            ok: Boolean(res.ok),
+            runId,
+            intent: intentInfo.intent,
+            executionPattern: runState.executionPattern,
+            metrics: getMetricsSnapshot(),
+            messages: res.messages,
+            activeSkills: activeSkillChips,
+            verification: skippedVerification
+          };
+        }
+
+        steps[0].title = 'Editing code & running tools';
         steps[0].status = res.truncationInterrupted ? 'error' : 'done';
-        steps[1].status = 'in_progress';
-        emitStatus('verifying', 'Running Auto-Check (build & tests)...', steps);
+        steps.push({ id: 'verify', title: 'Verifying changes (build & tests)', status: 'in_progress', model: 'verifier' });
+        emitStatus('verifying', 'Verifying changes (build & tests)...', steps);
 
         let verification = await verifier.runVerificationGate(projectDir, effort, {
           baseline: turnBaseline,
@@ -1837,13 +1929,13 @@ class GravityOrchestrator {
         ? [
             { id: 'research', title: 'Investigate codebase', status: 'in_progress', model: models.researcher },
             { id: 'plan', title: 'Plan changes', status: 'pending', model: models.planner },
-            { id: 'build', title: 'Edit code & run tools', status: 'pending', model: models.builder },
+            { id: 'build', title: 'Implement changes & run tools', status: 'pending', model: models.builder },
             { id: 'verify', title: 'Auto-Check (build & tests)', status: 'pending', model: 'verifier' },
             { id: 'review', title: 'Independent review', status: 'pending', model: models.reviewer }
           ]
         : [
             { id: 'plan', title: 'Plan changes', status: 'in_progress', model: models.planner },
-            { id: 'build', title: 'Edit code & run tools', status: 'pending', model: models.builder },
+            { id: 'build', title: 'Implement changes & run tools', status: 'pending', model: models.builder },
             { id: 'verify', title: 'Auto-Check (build & tests)', status: 'pending', model: 'verifier' },
             { id: 'review', title: 'Independent review', status: 'pending', model: models.reviewer }
           ];
@@ -2111,8 +2203,9 @@ class GravityOrchestrator {
       }
 
       // STAGE 2: BUILDER
+      let buildDidEdit = false;
       steps[buildIdx].status = 'in_progress';
-      emitStatus('building', 'Editing code & running tools...', steps);
+      emitStatus('working', 'Working on your request...', steps);
 
       const executionDirective = explicitReadOnly
         ? `[STRICT READ-ONLY CONSTRAINT]: Inspect and read workspace files ONLY. Do NOT edit, write, save, or modify any file.`
@@ -2151,16 +2244,34 @@ class GravityOrchestrator {
         safetyGuard: safetyGuardOpt,
         ...bridgePolicyOpts,
         isCancelled: () => runState.cancelled,
+        onProgress: (prog) => {
+          if (!prog || runState.cancelled) return;
+          if (prog.didEditFiles && !buildDidEdit) {
+            buildDidEdit = true;
+            if (steps[buildIdx]) steps[buildIdx].title = 'Editing code & running tools';
+          }
+          const liveLabel =
+            prog.activeState === 'running_tools' && prog.activeToolLabel
+              ? prog.activeToolLabel
+              : prog.activeState === 'streaming'
+                ? 'Writing response...'
+                : prog.activeState === 'thinking'
+                  ? 'Reasoning through the task...'
+                  : 'Working on your request...';
+          if (liveLabel !== runState.focusText) {
+            emitStatus(buildDidEdit ? 'building' : 'working', liveLabel, steps);
+          }
+        },
         onModelChange: ({ model: activeM }) => {
           if (!activeM) return;
           modelsUsedSet.add(activeM);
           if (steps[buildIdx] && steps[buildIdx].model !== activeM) {
             steps[buildIdx].model = activeM;
-            emitStatus('building', 'Editing code & running tools...', steps);
+            emitStatus(buildDidEdit ? 'building' : 'working', runState.focusText || 'Working on your request...', steps);
           }
         },
         metadata: {
-          displayPrompt: userPrompt,
+          displayPrompt: visibleUserPrompt,
           agentId: resolvedAgent?.id,
           agentName: resolvedAgent?.name,
           autoRoutedReason: autoPick.reason || undefined,

@@ -2020,7 +2020,11 @@ export default function App() {
     await updateSettings({ sessionTitles: { ...cur, [sessionId]: title } });
   };
 
-  const handleSend = async (rawText: string, overrideModelKey?: string) => {
+  const handleSend = async (
+    rawText: string,
+    overrideModelKey?: string,
+    displayPromptOverride?: string
+  ) => {
     if (!activeProject || sendLockRef.current || (activeSessionId && busySessions[activeSessionId])) return;
     const userPrompt = rawText.trim() || (pendingAttachment ? 'Please analyze this screenshot.' : '');
     if (!userPrompt) return;
@@ -2110,12 +2114,13 @@ export default function App() {
 
       setPendingAttachment(null);
 
+      const visiblePrompt = (displayPromptOverride && displayPromptOverride.trim()) || cleanPrompt;
       const optimisticMsg: SessionMessage = {
         id: 'temp-' + Date.now(),
         type: 'user',
         text: effectivePrompt,
         metadata: {
-          displayPrompt: cleanPrompt,
+          displayPrompt: visiblePrompt,
           screenshotPreview: previewShot
         }
       };
@@ -2165,6 +2170,7 @@ export default function App() {
         sessionID: sessionId,
         projectDir: targetProjectDir,
         userPrompt: effectivePrompt,
+        displayPrompt: visiblePrompt !== effectivePrompt ? visiblePrompt : undefined,
         agent: resolvedAgent,
         model: requestModelKey,
         mode,
