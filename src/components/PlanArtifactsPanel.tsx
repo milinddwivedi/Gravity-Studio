@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Circle,
+  Clapperboard,
   Copy,
   Download,
   FileText,
@@ -32,6 +33,8 @@ interface PlanArtifactsPanelProps {
   onDeleteArtifact: (artifactId: string) => void;
   onSendArtifactToChat: (artifact: ArtifactItem) => void;
   onSendTextToChat?: (text: string) => void;
+  hasPendingPlanApproval?: boolean;
+  onProducePlan?: (artifact: ArtifactItem) => void;
   onOpenReviewTab?: () => void;
   onRefreshArtifacts?: () => void;
   onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
@@ -48,6 +51,8 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
   onDeleteArtifact,
   onSendArtifactToChat,
   onSendTextToChat,
+  hasPendingPlanApproval = false,
+  onProducePlan,
   onOpenReviewTab,
   onRefreshArtifacts,
   onNotify
@@ -87,168 +92,9 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
   const selectedArtifact =
     filteredArtifacts.find((a) => a.id === selectedId) || filteredArtifacts[0] || null;
 
-  const steps = orchestration?.steps || [];
-  const doneCount = steps.filter((s) => s.status === 'done').length;
-  const pct = steps.length > 0 ? Math.round((doneCount / steps.length) * 100) : 0;
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 10, gap: 8 }}>
-      {/* Live Orchestration Checklist (only shown when a run is active or has finished state) */}
-      {orchestration && (
-      <div className="m3-card" style={{ padding: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13.5 }}>
-            <Sparkles size={15} color="var(--md-sys-color-primary)" />
-            Live Orchestration Progress
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            {orchestration && (
-              <span
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 600,
-                  padding: '2px 7px',
-                  borderRadius: 9999,
-                  background:
-                    orchestration.stage === 'done'
-                      ? 'var(--md-sys-color-tertiary-container)'
-                      : orchestration.stage === 'cancelled' || orchestration.stage === 'error'
-                        ? 'var(--md-sys-color-error-container)'
-                        : 'var(--md-sys-color-primary-container)',
-                  color:
-                    orchestration.stage === 'done'
-                      ? 'var(--md-sys-color-on-tertiary-container)'
-                      : orchestration.stage === 'cancelled' || orchestration.stage === 'error'
-                        ? 'var(--md-sys-color-on-error-container)'
-                        : 'var(--md-sys-color-on-primary-container)'
-                }}
-              >
-                {orchestration.stage === 'done'
-                  ? 'Done'
-                  : orchestration.stage === 'cancelled'
-                    ? 'Stopped'
-                    : orchestration.stage === 'error'
-                      ? 'Error'
-                      : isBusy
-                        ? 'Running'
-                        : 'Paused'}
-              </span>
-            )}
-            {steps.length > 0 && (
-              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--md-sys-color-primary)' }}>
-                {pct}%
-              </span>
-            )}
-            {orchestration && !isBusy && onClearOrchestration && (
-              <button
-                className="m3-chip"
-                style={{ height: 22, fontSize: 10.5, padding: '0 7px' }}
-                onClick={onClearOrchestration}
-              >
-                Clear
-              </button>
-            )}
-          </div>
-        </div>
-
-        {orchestration ? (
-          <>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              {orchestration?.autoRoutedAgent && (
-                <span
-                  title={`${orchestration.autoRoutedAgent.reason}${
-                    orchestration.autoRoutedAgent.consideredCount
-                      ? ` (${orchestration.autoRoutedAgent.consideredCount} agents evaluated)`
-                      : ''
-                  }`}
-                  style={{
-                    fontSize: 10.5,
-                    fontWeight: 500,
-                    padding: '1px 7px',
-                    borderRadius: 9999,
-                    background: 'var(--md-sys-color-surface-container-high)',
-                    color: 'var(--md-sys-color-on-surface-variant)',
-                    maxWidth: 140,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap'
-                  }}
-                >
-                  Auto → {orchestration.autoRoutedAgent.name}
-                </span>
-              )}
-              <span style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                {orchestration.focusText}
-              </span>
-            </div>
-
-            {steps.length > 0 && (
-              <div
-                style={{
-                  height: 6,
-                  borderRadius: 9999,
-                  background: 'var(--md-sys-color-surface-container-highest)',
-                  overflow: 'hidden',
-                  marginBottom: 10
-                }}
-              >
-                <div
-                  style={{
-                    width: `${pct}%`,
-                    height: '100%',
-                    background: 'var(--md-sys-color-primary)',
-                    transition: 'width 240ms ease'
-                  }}
-                />
-              </div>
-            )}
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {steps.map((st) => (
-                <div
-                  key={st.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    fontSize: 12
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                    {st.status === 'done' ? (
-                      <CheckCircle2 size={14} color="var(--md-sys-color-tertiary)" />
-                    ) : st.status === 'in_progress' &&
-                      isBusy &&
-                      orchestration.stage !== 'cancelled' &&
-                      orchestration.stage !== 'error' ? (
-                      <Loader2 size={14} className="pulse-dot" color="var(--md-sys-color-primary)" />
-                    ) : st.status === 'error' ||
-                      (st.status === 'in_progress' &&
-                        (orchestration.stage === 'cancelled' || orchestration.stage === 'error')) ? (
-                      <XCircle size={14} color="var(--md-sys-color-error)" />
-                    ) : (
-                      <Circle size={14} color="var(--md-sys-color-outline)" />
-                    )}
-                    <span style={{ fontWeight: st.status === 'in_progress' ? 600 : 400 }}>
-                      {st.title}
-                    </span>
-                  </div>
-                  <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                    {st.model.split('/').pop()}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </>
-        ) : (
-          <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', lineHeight: 1.45 }}>
-            Send any task in <strong>Plan &amp; Build</strong> or <strong>Max Team</strong> mode to
-            watch Planner, Builder, Verification Gate, and Full-Diff Review live here.
-          </div>
-        )}
-      </div>
-      )}
+      {/* Live progress is now anchored cleanly inline inside the active chat turn (TurnProgressTimeline). */}
 
       {/* Ground-Truth Auto-Check Card */}
       <div className="m3-card" style={{ padding: 10 }}>
@@ -550,6 +396,34 @@ export const PlanArtifactsPanel: React.FC<PlanArtifactsPanelProps> = ({
                   >
                     <Download size={12} />
                   </button>
+                  {(selectedArtifact.kind === 'plan' ||
+                    /video\s*plan|storyboard|shot\s*plan|plan/i.test(selectedArtifact.title)) &&
+                    (onProducePlan || onSendTextToChat) && (
+                      <button
+                        type="button"
+                        data-testid="produce-this-plan-btn"
+                        className="m3-btn m3-btn-filled"
+                        style={{ height: 25, padding: '0 9px', fontSize: 11, gap: 4 }}
+                        disabled={isBusy && !hasPendingPlanApproval}
+                        title={
+                          hasPendingPlanApproval
+                            ? 'Approve the active plan and start production now'
+                            : 'Approve and send a follow-up to produce this plan now'
+                        }
+                        onClick={() => {
+                          if (onProducePlan) {
+                            onProducePlan(selectedArtifact);
+                          } else {
+                            onSendTextToChat?.(
+                              `Approve and produce this plan now (${selectedArtifact.title}):\n\n${selectedArtifact.content.slice(0, 3500)}`
+                            );
+                          }
+                        }}
+                      >
+                        <Clapperboard size={11} />
+                        Produce This Plan
+                      </button>
+                    )}
                   <button
                     className="m3-btn m3-btn-tonal"
                     style={{ height: 25, padding: '0 8px', fontSize: 11 }}

@@ -1,6 +1,13 @@
 const { execFile, execFileSync, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const videoEngine = require('./videoEngine.cjs');
+const googleDriveAuth = require('./googleDriveAuth.cjs');
+
+const APP_ROOT = path.resolve(__dirname, '..');
+const ATTACHMENTS_DIR = path.join(APP_ROOT, 'data', 'attachments');
+const QUICK_CHATS_DIR = path.join(APP_ROOT, 'data', 'quick-chats');
+const STATE_JSON_PATH = path.join(APP_ROOT, 'data', 'studio-state.json');
 
 const OPENCODE_CONFIG_PATH = path.join(
   process.env.USERPROFILE || '',
@@ -15,6 +22,7 @@ const SUPABASE_MCP_URL = 'https://mcp.supabase.com/mcp';
 const CONTEXT7_MCP_URL = 'https://mcp.context7.com/mcp';
 const VERCEL_REST_MCP_SCRIPT = path.resolve(__dirname, 'vercelRestMcp.cjs');
 const GRAVITY_TOOLS_MCP_SCRIPT = path.resolve(__dirname, 'gravityToolsMcp.cjs');
+const GOOGLE_DRIVE_MCP_SCRIPT = path.resolve(__dirname, 'googleDriveMcp.cjs');
 
 const BUILTIN_PLUGINS = [
   {
@@ -204,6 +212,34 @@ const BUILTIN_PLUGINS = [
       write: 'Create/export OCR text, searchable PDFs, styled PDF/XLSX/DOCX files, ZIP archives, and batch edits.'
     },
     docsUrl: 'https://github.com/milinddwivedi/Gravity-Studio'
+  },
+  {
+    id: 'google-drive',
+    name: 'Google Drive',
+    category: 'cloud',
+    description:
+      'Browse, organize, upload, download, and sync Colab notebooks, Blender scenes, and rendered videos with Google Drive via Gravity Studio\'s local REST MCP bridge.',
+    mcpServerName: 'google-drive',
+    mcpUrl: 'https://www.googleapis.com/drive/v3',
+    transportLabel: 'Local REST MCP Bridge',
+    authType: 'google-oauth',
+    authNote:
+      'Uses official Google OAuth 2.0 (PKCE + local loopback) or a direct access token. Credentials stay strictly in data/google-drive.vault.json (gitignored, never written to opencode.json).',
+    domains: ['www.googleapis.com', 'accounts.google.com', 'oauth2.googleapis.com'],
+    quickPrompts: [
+      'Check my Google Drive storage quota and list top-level folders',
+      'List files inside VideoProductionStudio/outbox and download the latest cloud render',
+      'Upload hero_turbine_blade.blend to VideoProductionStudio/inbox for Colab Pro GPU rendering',
+      'Audit loose files in my Google Drive root and suggest a clean folder structure'
+    ],
+    skillPluginNames: ['gdrive'],
+    permissionsSummary: {
+      read: 'Inspect Drive quota, list/search folders, read metadata, and download files.',
+      write: 'Create folders, upload/update files, move, and rename items (no permanent delete or empty-trash tools exposed).'
+    },
+    docsUrl: 'https://console.cloud.google.com/apis/credentials',
+    tokenUrl: 'https://developers.google.com/oauthplayground/',
+    tokenPlaceholder: 'Paste Google OAuth Access Token (ya29...) OR OAuth Client JSON...'
   }
 ];
 
@@ -250,6 +286,9 @@ function sanitizeErrorText(raw) {
   return String(raw)
     .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, 'Bearer ***')
     .replace(/(gho_|ghp_|sbp_|vcp_|sk-or-|AIza)[A-Za-z0-9_\-]+/gi, '$1***')
+    .replace(/ya29\.[A-Za-z0-9._\-]+/gi, 'ya29.***')
+    .replace(/GOCSPX-[A-Za-z0-9._\-]+/gi, 'GOCSPX-***')
+    .replace(/1\/\/[A-Za-z0-9._\-]+/gi, '1//***')
     .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://***')
     .trim();
 }
@@ -374,6 +413,20 @@ function isLocalGravityToolsBridgeCfg(serverCfg) {
   return serverCfg.command.some((arg) => String(arg || '').toLowerCase().includes('gravitytoolsmcp.cjs'));
 }
 
+function isLocalGoogleDriveBridgeCfg(serverCfg) {
+  if (!serverCfg || serverCfg.type !== 'local' || !Array.isArray(serverCfg.command)) return false;
+  return serverCfg.command.some((arg) => String(arg || '').toLowerCase().includes('googledrivemcp.cjs'));
+}
+
+function getLocalGoogleDriveTools() {
+  try {
+    const mod = require('./googleDriveMcp.cjs');
+    return (mod.getGoogleDriveMcpTools() || []).map((t) => t.name);
+  } catch {
+    return [];
+  }
+}
+
 function getLocalGravityTools() {
   try {
     const mod = require('./gravityToolsMcp.cjs');
@@ -383,7 +436,44 @@ function getLocalGravityTools() {
   }
 }
 
-function ensureGravityToolsMcpConfigured() {
+function collectAuthorizedWorkspaceRoots(extraRoots = []) {
+  const roots = [];
+  const seen = new Set();
+  const push = (p) => {
+    if (!p) return;
+    try {
+      const abs = path.resolve(String(p));
+      const key = abs.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        roots.push(abs);
+      }
+    } catch {}
+  };
+  let registeredDirs = [];
+  try {
+    if (fs.existsSync(STATE_JSON_PATH)) {
+      const st = JSON.parse(fs.readFileSync(STATE_JSON_PATH, 'utf8'));
+      registeredDirs = (st?.projects || []).map((p) => p?.path).filter(Boolean);
+    }
+  } catch {}
+  for (const d of registeredDirs) push(d);
+  for (const d of Array.isArray(extraRoots) ? extraRoots : []) push(d);
+  const studioDir = videoEngine.resolveStudioDir('', registeredDirs);
+  if (studioDir) push(studioDir);
+  push(ATTACHMENTS_DIR);
+  push(QUICK_CHATS_DIR);
+  return roots;
+}
+
+function buildGravityToolsEnv(extraRoots = []) {
+  const authorizedRoots = collectAuthorizedWorkspaceRoots(extraRoots);
+  return {
+    GRAVITY_AUTHORIZED_WORKSPACES: JSON.stringify(authorizedRoots)
+  };
+}
+
+function ensureGravityToolsMcpConfigured({ authorizedRoots = [] } = {}) {
   try {
     if (!fs.existsSync(GRAVITY_TOOLS_MCP_SCRIPT)) return false;
     const cfg = readOpenCodeConfig();
@@ -391,11 +481,20 @@ function ensureGravityToolsMcpConfigured() {
     if (!cfg.mcp.servers) cfg.mcp.servers = {};
     const cur = cfg.mcp.servers['gravity-tools'];
     if (cur && (cur.disabled === true || cur.enabled === false)) return false;
-    const desired = { type: 'local', command: ['node', GRAVITY_TOOLS_MCP_SCRIPT], codemode: false };
+    const envBlock = buildGravityToolsEnv(authorizedRoots);
+    const desired = {
+      type: 'local',
+      command: ['node', GRAVITY_TOOLS_MCP_SCRIPT],
+      environment: { ...(cur?.environment || {}), ...envBlock },
+      env: { ...(cur?.env || {}), ...envBlock },
+      codemode: false
+    };
     if (
       !cur ||
       JSON.stringify(cur.command) !== JSON.stringify(desired.command) ||
-      cur.codemode === undefined
+      cur.codemode === undefined ||
+      cur?.environment?.GRAVITY_AUTHORIZED_WORKSPACES !== envBlock.GRAVITY_AUTHORIZED_WORKSPACES ||
+      cur?.env?.GRAVITY_AUTHORIZED_WORKSPACES !== envBlock.GRAVITY_AUTHORIZED_WORKSPACES
     ) {
       cfg.mcp.servers['gravity-tools'] = { ...(cur || {}), ...desired, codemode: cur?.codemode === true ? true : false };
       writeOpenCodeConfig(cfg);
@@ -686,6 +785,7 @@ async function listPlugins(options = {}) {
       expectedServers: expectedEnabledLocal
     })
   ]);
+  const gdSummary = googleDriveAuth.getPublicDriveAuthSummary();
   const checkedAt = liveProbe || liveMcp.available ? Date.now() : undefined;
 
   // Optional direct probes when user clicks "Test Live Connections"
@@ -773,6 +873,31 @@ async function listPlugins(options = {}) {
           : { ok: false, status: 'error', error: 'Local gravityToolsMcp.cjs script missing.' }
       };
     }
+    // Google Drive Local REST MCP Bridge
+    const gdCfg = servers['google-drive'];
+    if (gdSummary.hasTokens || gdCfg) {
+      tasks.push(
+        (gdSummary.hasTokens
+          ? googleDriveAuth.probeDriveAbout()
+          : Promise.resolve({ ok: false, status: 'missing', detail: '' })
+        ).then((rest) => {
+          const localTools = getLocalGoogleDriveTools();
+          const scriptExists = fs.existsSync(GOOGLE_DRIVE_MCP_SCRIPT);
+          const syntheticMcp = !scriptExists
+            ? { ok: false, status: 'error', error: 'Local googleDriveMcp.cjs script missing.' }
+            : rest.status === 'ok'
+              ? { ok: true, status: 'connected', toolCount: localTools.length, tools: localTools }
+              : rest.status === 'unauthorized' || rest.status === 'missing'
+                ? {
+                    ok: false,
+                    status: 'needs_auth',
+                    error: rest.detail || 'Sign in with Google or paste an access token in Accounts.'
+                  }
+                : { ok: false, status: 'error', error: rest.detail || 'Google Drive API check failed.' };
+          probeResults['google-drive'] = { rest, mcp: syntheticMcp };
+        })
+      );
+    }
     await Promise.all(tasks);
   }
 
@@ -796,6 +921,15 @@ async function listPlugins(options = {}) {
     } else if (meta.id === 'postgres') {
       hasToken = Boolean(readWindowsUserEnv('POSTGRES_URL'));
       accountLabel = hasToken ? 'URL saved' : '';
+    } else if (meta.id === 'google-drive') {
+      hasToken = Boolean(gdSummary.hasTokens || gdSummary.hasClient);
+      accountLabel = gdSummary.email
+        ? gdSummary.email
+        : gdSummary.hasTokens
+          ? 'Token saved'
+          : gdSummary.hasClient
+            ? 'OAuth client ready'
+            : '';
     } else if (meta.category === 'custom') {
       accountLabel = serverCfg?.type === 'remote' ? 'Remote MCP' : 'Local MCP';
     }
@@ -815,6 +949,11 @@ async function listPlugins(options = {}) {
       tools = getLocalGravityTools();
       toolCount = tools.length;
     }
+    const gdriveIsLocal = meta.id === 'google-drive' && (isLocalGoogleDriveBridgeCfg(serverCfg) || !serverCfg);
+    if (gdriveIsLocal && !tools) {
+      tools = getLocalGoogleDriveTools();
+      toolCount = tools.length;
+    }
 
     if (!mcpEnabled) {
       if (meta.id === 'github' && (gh.loggedIn || hasToken)) {
@@ -830,6 +969,10 @@ async function listPlugins(options = {}) {
         if (vercelIsLocal && probe?.rest && probe.rest.status === 'unauthorized') {
           runtimeStatus = 'needs_auth';
           runtimeError = probe.rest.detail || 'VERCEL_TOKEN was rejected by Vercel REST API.';
+        }
+        if (meta.id === 'google-drive' && probe?.rest && probe.rest.status === 'unauthorized') {
+          runtimeStatus = 'needs_auth';
+          runtimeError = probe.rest.detail || 'Google Drive token expired or was rejected.';
         }
       } else if (liveEntry.status === 'needs_auth') {
         runtimeStatus = 'needs_auth';
@@ -896,7 +1039,8 @@ async function listPlugins(options = {}) {
       toolCount,
       tools,
       transportLabel,
-      checkedAt
+      checkedAt,
+      ...(meta.id === 'google-drive' ? { googleDriveAuth: googleDriveAuth.getPublicDriveAuthSummary() } : {})
     };
   };
 
@@ -943,7 +1087,7 @@ async function getPluginChatContextSummary(bridge, directory) {
     const plugins = res?.plugins || [];
     const live = plugins.filter((p) => p.runtimeStatus === 'connected').map((p) => p.name);
     const inactive = plugins
-      .filter((p) => ['github', 'vercel', 'supabase'].includes(p.id) && p.runtimeStatus !== 'connected')
+      .filter((p) => ['github', 'vercel', 'supabase', 'google-drive'].includes(p.id) && p.runtimeStatus !== 'connected')
       .map((p) => `${p.name} (${p.runtimeStatus})`);
     if (live.length === 0 && inactive.length === 0) return '';
     const lines = ['[Live Connected MCP Integrations]:'];
@@ -963,6 +1107,11 @@ async function getPluginChatContextSummary(bridge, directory) {
     }
     if (plugins.some((p) => p.id === 'supabase' && p.runtimeStatus === 'connected')) {
       lines.push('- Supabase MCP is connected: call registered `supabase_*` tools directly.');
+    }
+    if (plugins.some((p) => p.id === 'google-drive' && p.runtimeStatus === 'connected')) {
+      lines.push(
+        '- Google Drive MCP is connected: use registered `gdrive_about`, `gdrive_list_files`, `gdrive_search_files`, `gdrive_get_file_info`, `gdrive_create_folder`, `gdrive_upload_file`, `gdrive_download_file`, `gdrive_move_file`, `gdrive_rename_file`, and `gdrive_update_file_content` tools directly.'
+      );
     }
     if (inactive.length > 0) {
       lines.push(`- NOT currently connected in chat: ${inactive.join(', ')}. Do NOT claim to have called these; tell the user to connect them in Plugins.`);
@@ -1046,11 +1195,32 @@ async function buildMcpEntry(pluginId) {
     };
   }
   if (pluginId === 'gravity-tools') {
+    const envBlock = buildGravityToolsEnv();
     return {
       ok: true,
       entry: {
         type: 'local',
         command: ['node', GRAVITY_TOOLS_MCP_SCRIPT],
+        environment: envBlock,
+        env: envBlock,
+        codemode: false
+      }
+    };
+  }
+  if (pluginId === 'google-drive') {
+    const summary = googleDriveAuth.getPublicDriveAuthSummary();
+    const envTok = readWindowsUserEnv('GOOGLE_DRIVE_ACCESS_TOKEN');
+    if (!summary.hasTokens && !envTok) {
+      return {
+        ok: false,
+        error: 'Sign in with Google or paste a Google Drive access token in Accounts first.'
+      };
+    }
+    return {
+      ok: true,
+      entry: {
+        type: 'local',
+        command: ['node', GOOGLE_DRIVE_MCP_SCRIPT],
         codemode: false
       }
     };
@@ -1117,6 +1287,17 @@ async function togglePluginMcp(pluginId, enabled, options = {}) {
 async function connectPluginToken(pluginId, token, store, options = {}) {
   const clean = String(token || '').trim();
   if (!clean) throw new Error('Token cannot be empty');
+
+  if (pluginId === 'google-drive') {
+    if (clean.startsWith('{')) {
+      return saveGoogleDriveOAuthClient(clean, options);
+    }
+    googleDriveAuth.saveDirectAccessToken(clean);
+    await store.saveWindowsEnvVar('GOOGLE_DRIVE_ACCESS_TOKEN', clean);
+    process.env.GOOGLE_DRIVE_ACCESS_TOKEN = clean;
+    regEnvCache.set('GOOGLE_DRIVE_ACCESS_TOKEN', clean);
+    return togglePluginMcp('google-drive', true, options);
+  }
 
   const envMap = {
     github: 'GITHUB_PERSONAL_ACCESS_TOKEN',
@@ -1204,12 +1385,44 @@ function getRedactedConfigPreview() {
   return JSON.stringify(clone, null, 2);
 }
 
+async function saveGoogleDriveOAuthClient(rawJson, options = {}) {
+  const summary = googleDriveAuth.saveOAuthClient(rawJson);
+  return { ok: true, savedOAuthClient: true, googleDriveAuth: summary, ...(await listPlugins(options)) };
+}
+
+async function launchGoogleDriveBrowserLogin(options = {}) {
+  const { openExternal, ...listOpts } = options || {};
+  const res = await googleDriveAuth.launchGoogleOAuthBrowserFlow({ openExternal });
+  if (!res?.ok) {
+    return { ok: false, error: res?.error || 'Google Drive sign-in failed.', ...(await listPlugins(listOpts)) };
+  }
+  const toggled = await togglePluginMcp('google-drive', true, { ...listOpts, liveProbe: true });
+  return {
+    ...toggled,
+    ok: true,
+    email: res.email || '',
+    displayName: res.displayName || '',
+    googleDriveAuth: res.summary
+  };
+}
+
+async function disconnectGoogleDrive(options = {}) {
+  googleDriveAuth.clearDriveAuthState();
+  delete process.env.GOOGLE_DRIVE_ACCESS_TOKEN;
+  regEnvCache.delete('GOOGLE_DRIVE_ACCESS_TOKEN');
+  return togglePluginMcp('google-drive', false, options);
+}
+
 module.exports = {
   getGitHubCliStatus,
   launchGitHubBrowserLogin,
+  saveGoogleDriveOAuthClient,
+  launchGoogleDriveBrowserLogin,
+  disconnectGoogleDrive,
   listPlugins,
   ensurePlaywrightMcpReady,
   ensureGravityToolsMcpConfigured,
+  collectAuthorizedWorkspaceRoots,
   ensureMcpDirectToolMode,
   getPluginChatContextSummary,
   togglePluginMcp,
@@ -1221,5 +1434,6 @@ module.exports = {
   sanitizeErrorText,
   normalizeLiveMcpItems,
   VERCEL_REST_MCP_SCRIPT,
-  GRAVITY_TOOLS_MCP_SCRIPT
+  GRAVITY_TOOLS_MCP_SCRIPT,
+  GOOGLE_DRIVE_MCP_SCRIPT
 };

@@ -1,0 +1,105 @@
+{
+  "timestamp": "2026-12-24T17:36:37.318Z",
+  "allowPaidModels": false,
+  "totalElapsedMs": 340156,
+  "projectSkillsDiscovered": [
+    "3d-visual-effects",
+    "cinematography",
+    "creative-director",
+    "motion-design",
+    "sound-engineering",
+    "storytelling-direction",
+    "video-editing",
+    "video-qa"
+  ],
+  "summary": {
+    "total": 2,
+    "passed": 1,
+    "failed": 1
+  },
+  "results": [
+    {
+      "id": "G1",
+      "pass": false,
+      "elapsedMs": 113251,
+      "checks": {
+        "ok": true,
+        "planAndBuildPattern": false,
+        "routedVideoDirector": true,
+        "skillsDiscovered": true,
+        "fileExists": true,
+        "durationNear10s": true,
+        "hasAudio": true,
+        "notBlankOrFrozen": true
+      },
+      "routedAgent": "video-director",
+      "outputPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\gravity-studio-10s-test.mp4",
+      "contactSheetPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\gravity-studio-10s-test-cs.jpg",
+      "probe": {
+        "type": "result",
+        "ok": true,
+        "inputPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\gravity-studio-10s-test.mp4",
+        "sizeBytes": 1622903,
+        "bitrateKbps": 1293,
+        "aspectRatio": "16:9",
+        "width": 1280,
+        "height": 720,
+        "fps": 24,
+        "frameCount": 241,
+        "durationSec": 10.04,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "hasAudio": true,
+        "meanVolumeDb": -19.8,
+        "maxVolumeDb": -0.5,
+        "meanBrightness": 33.56,
+        "meanContrast": 22.95,
+        "motionDelta": 10.187,
+        "isBlank": false,
+        "isFrozen": false,
+        "isBlankOrFrozen": false,
+        "contactSheetPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\gravity-studio-10s-test-cs.jpg"
+      }
+    },
+    {
+      "id": "G2",
+      "pass": true,
+      "elapsedMs": 225744,
+      "checks": {
+        "ok": true,
+        "fileExists": true,
+        "durationNear10s": true,
+        "hasAudio": true,
+        "notBlankOrFrozen": true,
+        "originalUntouched": true
+      },
+      "outputPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\gravity-studio-polished-10s.mp4",
+      "contactSheetPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\gravity-studio-polished-10s-cs.jpg",
+      "probe": {
+        "type": "result",
+        "ok": true,
+        "inputPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\gravity-studio-polished-10s.mp4",
+        "sizeBytes": 9115759,
+        "bitrateKbps": 7293,
+        "aspectRatio": "9:16",
+        "width": 1080,
+        "height": 1920,
+        "fps": 30,
+        "frameCount": 300,
+        "durationSec": 10,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "hasAudio": true,
+        "meanVolumeDb": -18.6,
+        "maxVolumeDb": -3.1,
+        "meanBrightness": 56.65,
+        "meanContrast": 73.37,
+        "motionDelta": 16.421,
+        "isBlank": false,
+        "isFrozen": false,
+        "isBlankOrFrozen": false,
+        "contactSheetPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\gravity-studio-polished-10s-cs.jpg"
+      }
+    }
+  ]
+}

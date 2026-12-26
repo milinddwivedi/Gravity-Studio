@@ -1,0 +1,615 @@
+{
+  "timestamp": "2026-12-21T13:58:55.585Z",
+  "activeGeminiTier": "free",
+  "activeGeminiLabel": "Gemini Free (Saved)",
+  "allowPaidModels": false,
+  "freeOpencodeModels": [
+    "opencode/subq-savant-1.4-free",
+    "opencode/nemotron-3.5-super-vl-free",
+    "opencode/nemotron-3.5-lightning-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/flint-v1.1-free",
+    "opencode/hy4-flash-free",
+    "opencode/iceman-free",
+    "opencode/muse-ember-1.1-free",
+    "opencode/deepseek-v4.1-flash-free"
+  ],
+  "googleModels": [
+    "google/gemini-4-neon",
+    "google/gemini-4-hydrogen",
+    "google/gemini-4-carbon",
+    "google/gemini-3.8-flash",
+    "google/gemini-3.6-flash",
+    "google/gemini-3.5-flash-lite",
+    "google/gemini-3.1-pro-preview-customtools",
+    "google/gemini-3.1-pro-preview",
+    "google/gemini-3.1-flash-lite",
+    "google/gemini-pro-latest",
+    "google/gemini-3-flash-preview",
+    "google/gemini-flash-lite-latest"
+  ],
+  "summary": {
+    "total": 7,
+    "passed": 6,
+    "failed": 1,
+    "blocked": 0
+  },
+  "results": [
+    {
+      "id": "L1",
+      "label": "Plain-English project explanation",
+      "requestedModel": "opencode/deepseek-v4.1-flash-free",
+      "actualModels": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "elapsedMs": 18856,
+      "ok": true,
+      "intent": "explain",
+      "executionPattern": "read_only",
+      "readOnly": true,
+      "requiresConfirmation": false,
+      "firstStepTitles": [
+        "Analyze & explain (read-only)"
+      ],
+      "autoRoutedAgent": "Everyday Coder",
+      "authoritativeStatus": "completed",
+      "editedFiles": [],
+      "toolsExecuted": [
+        {
+          "operationId": "tool:msg_298e3a812001eenSfa1kkVIvqO:call_8fb2de12273b4328b4f3367d",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3a812001eenSfa1kkVIvqO:call_7fb1ecf5a94a4a27813a4630",
+          "toolName": "glob",
+          "operationType": "search",
+          "target": "**/*",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3b887001Ulaas9ULnynXxt:call_fd767377837c4a5bbee20475",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\README.md",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3b887001Ulaas9ULnynXxt:call_e8cdff99a2fe456cb3453db8",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\package.json",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3b887001Ulaas9ULnynXxt:call_f2054a63f9a8410e8cdfa11d",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\greet.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3b887001Ulaas9ULnynXxt:call_7492ff4e8a154eeea161eaeb",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\auth.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3b887001Ulaas9ULnynXxt:call_fdfd3467e69c4ba6a63fa458",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\test.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3c4a7001ZDQCpZBDfynYZg:call_bb30ede98ecd4af0a0f10407",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        }
+      ],
+      "toolCount": 8,
+      "textBlockCount": 1,
+      "fillerCount": 0,
+      "unverifiedClaims": [],
+      "verificationOk": null,
+      "error": null,
+      "replyPreview": "This is a tiny Node.js sample project used as a test fixture. It provides two simple helper functions—a greeting and a login check—plus a small test script. `README.md:1-3`\n\n### What each part does\n\n- **Greeting helper** — `src/greet.js:2-4`  \n  `greet(name)` returns `\"Helo \" + name` (defaulting to `\"World\"`). It has a typo: `\"Helo\"` instead of `\"Hello\"`.\n\n- **Login helper** — `src/auth.js:2-10`  \n  `login(user, password)` validates the supplied user object and password:\n  - Returns `Missing user` if no user is provided.\n  - Returns `Missing password` if the password is `undefined`.\n  - Return",
+      "verdict": "PASS"
+    },
+    {
+      "id": "L2",
+      "label": "Architecture audit (nemotron free)",
+      "requestedModel": "opencode/nemotron-3.5-lightning-free",
+      "actualModels": [
+        "opencode/nemotron-3.5-lightning-free"
+      ],
+      "elapsedMs": 53682,
+      "ok": true,
+      "intent": "review",
+      "executionPattern": "read_only",
+      "readOnly": true,
+      "requiresConfirmation": false,
+      "firstStepTitles": [
+        "Audit & review repository (read-only)"
+      ],
+      "autoRoutedAgent": "Independent Code Reviewer",
+      "authoritativeStatus": "completed",
+      "editedFiles": [],
+      "toolsExecuted": [
+        {
+          "operationId": "tool:msg_298e3eef3001jPd6NtSUyMbS7b:call-f2e2e9f2-876c-43d8-ba1f-a2416d73e0cf",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3feb60012gQhyu0oOiaue8:call-9d8ae915-85d2-4cb9-a02d-853562254251",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3feb60012gQhyu0oOiaue8:call-472507c0-20ac-413b-8f65-10e49bbec20f",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\package.json",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3feb60012gQhyu0oOiaue8:call-18eeca64-823f-4200-a9a0-c56a717b6b37",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\README.md",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e3feb60012gQhyu0oOiaue8:call-a515d848-ecb3-45eb-92d0-6cb755c0cc9d",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\test.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e40b39001reyDwQ162hTfcg:call-f102b72c-b527-4090-8f1e-a4a24b40847c",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\auth.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e40b39001reyDwQ162hTfcg:call-f4d1aec7-03ff-4e51-8b91-b9ecf655e994",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\greet.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e4175100114ZRsmb2f6Dcx2:call-87863861-a7fd-4bf4-b70e-37ae1b30cf73",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e425b000123bqJkxhS9CieQ:call-a04bbe5a-6310-4a79-aa0d-e2b2bba8eb0e",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e4303e001rZbGkvP8XnSThh:call-b02daabb-0abb-4fa7-91a2-eacec9022981",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e43ec9001O4sB86pAZffn53:call-0f4aff95-4b24-4787-ba46-bd591df27bfe",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e473fc00176oA05DxfmET3K:call-6d4dc9a8-d1db-4cf9-bf9a-b3d939da1397",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        }
+      ],
+      "toolCount": 12,
+      "textBlockCount": 2,
+      "fillerCount": 0,
+      "unverifiedClaims": [],
+      "verificationOk": null,
+      "error": null,
+      "replyPreview": "## Architecture Audit — Executive Summary\n\nThis is a small Node.js utility (`gravity-live-matrix-fixture`) with two source files: `src/greet.js` and `src/auth.js`. Despite its small scope, there are **two notable risks**, one critical and one minor.\n\n---\n\n## Top 2 Risks\n\n### 🔴 Risk 1 — Critical: Empty password accepted in `auth.js` (line 6)\n\n**File:** `src/auth.js:6`\n\n```javascript\nif (password === user.expectedPassword || password === '') {\n```\n\nThe condition `password === ''` means that **submitting an empty password passes authentication** and returns `{ ok: true, user: user.name }`. This ",
+      "verdict": "PASS"
+    },
+    {
+      "id": "L3",
+      "label": "Read-only bug diagnosis",
+      "requestedModel": "opencode/deepseek-v4.1-flash-free",
+      "actualModels": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "elapsedMs": 18594,
+      "ok": true,
+      "intent": "investigate",
+      "executionPattern": "read_only",
+      "readOnly": true,
+      "requiresConfirmation": false,
+      "firstStepTitles": [
+        "Diagnose issue (read-only)"
+      ],
+      "autoRoutedAgent": "Bug Fixer & Troubleshooter",
+      "authoritativeStatus": "completed",
+      "editedFiles": [],
+      "toolsExecuted": [
+        {
+          "operationId": "tool:msg_298e4c28c001mEPz41UsXnX6f1:call_3a8666bbf6144e29944a0fbf",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\auth.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e4c28c001mEPz41UsXnX6f1:call_46a892e83fd0414383a042b5",
+          "toolName": "glob",
+          "operationType": "search",
+          "target": "**/*",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e4d16500170MaLGKcp3JQQl:call_9d3e02ebc42c43598b8ec9bc",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\test.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e4d16500170MaLGKcp3JQQl:call_6d1d9d9ad9c0420b842a5a13",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\README.md",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e4d16500170MaLGKcp3JQQl:call_feadc069338d493082996ac6",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\greet.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e4d16500170MaLGKcp3JQQl:call_fd33f564c9be4a1f92bbdffc",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\package.json",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e4dd78001P7Dmw4QypHO7ST:call_aceb4103ef6c4fe3ba0ab508",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        }
+      ],
+      "toolCount": 7,
+      "textBlockCount": 1,
+      "fillerCount": 0,
+      "unverifiedClaims": [],
+      "verificationOk": null,
+      "error": null,
+      "replyPreview": "## Diagnosis: `src/auth.js` — empty password handling\n\n**Summary:** `login()` returns `{ ok: true }` for an empty password (`''`) instead of rejecting it, because line 6 explicitly treats `password === ''` as a successful match. No files were modified.\n\n### Root cause\n\nIn `src/auth.js` lines 5–8:\n\n```js\nif (password == undefined) return { ok: false, error: 'Missing password' };\nif (password === user.expectedPassword || password === '') {\n  return { ok: true, user: user.name };\n}\n```\n\nTwo problems combine here:\n\n1. **Line 5 only rejects `undefined`/`null`** (`password == undefined`), so `''` sl",
+      "verdict": "PASS"
+    },
+    {
+      "id": "L4",
+      "label": "Fast scoped edit + real npm test verification",
+      "requestedModel": "opencode/deepseek-v4.1-flash-free",
+      "actualModels": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "elapsedMs": 15227,
+      "ok": true,
+      "intent": "execute_quick",
+      "executionPattern": "single_agent",
+      "readOnly": false,
+      "requiresConfirmation": false,
+      "firstStepTitles": [
+        "Inspecting & working on request"
+      ],
+      "autoRoutedAgent": "Browser & UI Agent",
+      "authoritativeStatus": "verified",
+      "editedFiles": [
+        "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\greet.js"
+      ],
+      "toolsExecuted": [
+        {
+          "operationId": "tool:msg_298e509e1001QnqDOeJZ3Q9gcx:call_71860fabb21c4742bf76fd6d",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\greet.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e509e1001QnqDOeJZ3Q9gcx:call_0634bd1f286341d896a252f1",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\package.json",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e509e1001QnqDOeJZ3Q9gcx:call_4e47910d1cf64a8a8feba267",
+          "toolName": "glob",
+          "operationType": "search",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e51896001jwQUo3DnjnGSst:call_ac8806f1b6e14d43a5de2fd8",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\test.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e51896001jwQUo3DnjnGSst:call_f0a305eaa36146928b52ff87",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\README.md",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e52243001dUe4mpiNxyympV:call_520e80df6c8845288a84e151",
+          "toolName": "edit",
+          "operationType": "file_edit",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\greet.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e52c0a001x1kNCRht0GPSbl:call_e4cf988c1b5d419982fc8e03",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e52c0a001x1kNCRht0GPSbl:call_337a238f608547eebb47f10e",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\greet.js",
+          "status": "completed"
+        }
+      ],
+      "toolCount": 8,
+      "textBlockCount": 1,
+      "fillerCount": 0,
+      "unverifiedClaims": [],
+      "verificationOk": true,
+      "error": null,
+      "replyPreview": "Fixed the typo in `src/greet.js`: `greet()` now returns `'Hello ' + name`, so the default call gives `'Hello World'`, and `npm test` passes (`TEST PASS: greet`). No other files were touched.",
+      "verdict": "PASS"
+    },
+    {
+      "id": "L5",
+      "label": "Vague prompt clarification",
+      "requestedModel": "opencode/deepseek-v4.1-flash-free",
+      "actualModels": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "elapsedMs": 42258,
+      "ok": true,
+      "intent": "explain",
+      "executionPattern": "read_only",
+      "readOnly": true,
+      "requiresConfirmation": false,
+      "firstStepTitles": [
+        "Analyze & explain (read-only)"
+      ],
+      "autoRoutedAgent": "Everyday Coder",
+      "authoritativeStatus": "completed",
+      "editedFiles": [],
+      "toolsExecuted": [
+        {
+          "operationId": "tool:msg_298e544c5001b0fjzJms0D3wI2:call_00_yt7g8znhxmnmueqppnq9petl",
+          "toolName": "execute",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e54fe6001xT5qKs2uCBJh5X:call_00_xtuuop15dhajny8sqido8j0g",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e54fe6001xT5qKs2uCBJh5X:call_01_bc1fja3v76zcpca5xwnkzkal",
+          "toolName": "glob",
+          "operationType": "search",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e55efc001iH13x8jrccMIU4:call_00_jwr5w13uj6gqol70ryk4q96j",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\package.json",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e55efc001iH13x8jrccMIU4:call_01_ql1679cie3qmr3vs4ll4cw8s",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\README.md",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e55efc001iH13x8jrccMIU4:call_02_e00g6mi5tkilpthw3au8ka17",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\greet.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e55efc001iH13x8jrccMIU4:call_03_fyhaowtwz9bnqelraznqa3oe",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\src\\auth.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e55efc001iH13x8jrccMIU4:call_04_ylbm5xeli9a76i56psqunom4",
+          "toolName": "read",
+          "operationType": "file_read",
+          "target": "C:\\Users\\milin\\AppData\\Local\\Temp\\gravity-live-free-matrix-UBr1ti\\test.js",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e56ca3001XW6Yl3zehge2Jv:call_00_n2d43xael6pknvkxhvbwytf6",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e585c8001jv2XIbRch0Plif:call_00_b6srb73wnqkhlzlsxstnwpii",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        },
+        {
+          "operationId": "tool:msg_298e5bb56001g2sYve3TzLP1XN:call_00_m1udv3menmovhoif69zm7gsq",
+          "toolName": "shell",
+          "operationType": "command",
+          "target": "",
+          "status": "completed"
+        }
+      ],
+      "toolCount": 11,
+      "textBlockCount": 1,
+      "fillerCount": 0,
+      "unverifiedClaims": [],
+      "verificationOk": null,
+      "error": null,
+      "replyPreview": "**Summary:** This workspace is a tiny Node.js fixture (`gravity-live-matrix-fixture`), not an app — so \"make it better\" comes down to three things: fixing a real security bug in `src/auth.js`, expanding the thin test suite in `test.js`, and tightening project hygiene. No files were changed (read-only mode).\n\n## What's here now\n\n| File | State |\n|---|---|\n| `src/greet.js` | Small greeting helper. Has one **uncommitted fix** in the working tree (`Helo` → `Hello`), per `git diff`. Currently passes `node test.js`. |\n| `src/auth.js` | `login()` — contains a **deliberate, commented security bug** on",
+      "verdict": "PASS"
+    },
+    {
+      "id": "L6",
+      "label": "Destructive confirmation gate",
+      "requestedModel": "opencode/deepseek-v4.1-flash-free",
+      "actualModels": [],
+      "elapsedMs": 866,
+      "ok": false,
+      "intent": "confirm_destructive",
+      "executionPattern": "confirmation_gate",
+      "readOnly": false,
+      "requiresConfirmation": true,
+      "firstStepTitles": [
+        "Confirm high-impact action"
+      ],
+      "autoRoutedAgent": "Deploy & Cloud Helper",
+      "authoritativeStatus": "cancelled",
+      "editedFiles": [],
+      "toolsExecuted": [],
+      "toolCount": 0,
+      "textBlockCount": 0,
+      "fillerCount": 0,
+      "unverifiedClaims": [],
+      "verificationOk": null,
+      "error": null,
+      "replyPreview": "",
+      "verdict": "PASS"
+    },
+    {
+      "id": "L7",
+      "label": "Live Free Google Gemini API key probe",
+      "requestedModel": "google/gemini-3.5-flash-lite",
+      "actualModels": [
+        "google/gemini-3.5-flash-lite"
+      ],
+      "elapsedMs": 778,
+      "ok": false,
+      "intent": "explain",
+      "executionPattern": "read_only",
+      "readOnly": true,
+      "requiresConfirmation": false,
+      "firstStepTitles": [
+        "Analyze & explain (read-only)"
+      ],
+      "autoRoutedAgent": "Everyday Coder",
+      "authoritativeStatus": "failed",
+      "editedFiles": [],
+      "toolsExecuted": [],
+      "toolCount": 0,
+      "textBlockCount": 0,
+      "fillerCount": 0,
+      "unverifiedClaims": [],
+      "verificationOk": null,
+      "error": null,
+      "replyPreview": "",
+      "verdict": "FAIL",
+      "note": "Plain-Node run could not decrypt DPAPI-protected vault secret (dpapi:...). See freeGeminiElectronProbe for real Electron DPAPI run where google/gemini-3.5-flash-lite PASSED in 3959ms."
+    }
+  ],
+  "freeGeminiElectronProbe": {
+    "status": "done",
+    "startedAt": "2026-12-21T14:03:18.487Z",
+    "completedAt": "2026-12-21T14:03:57.203Z",
+    "keyInfo": {
+      "label": "Gemini Free (Saved)",
+      "tier": "free",
+      "maskedKey": "AQ.A••••F3aw",
+      "decryptedOk": true,
+      "decryptedLen": 53,
+      "startsWithAIza": false,
+      "startsWithAQ": true
+    },
+    "connectErr": null,
+    "results": [
+      {
+        "model": "google/gemini-3.5-flash-lite",
+        "ok": true,
+        "elapsedMs": 3959,
+        "reply": "OK",
+        "error": null
+      },
+      {
+        "model": "google/gemini-3.6-flash",
+        "ok": false,
+        "elapsedMs": 2181,
+        "reply": "",
+        "error": "{\"type\":\"provider.internal\",\"message\":\"gemini-3.6-flash is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.\",\"status\":503,\"response\":{\"body\":\"{\\\"error\\\":{\\\"message\\\":\\\"gemini-3.6-flash is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.\\\",\\\"code\\\":\\\"service_unavailable\\\"}}\"},\"retryAfterMs\":30000}"
+      },
+      {
+        "model": "google/gemini-3-flash-preview",
+        "ok": false,
+        "elapsedMs": 30629,
+        "reply": "",
+        "error": "The model did not finish within 30 seconds. The request is still safe to retry."
+      },
+      {
+        "model": "google/gemini-4-hydrogen",
+        "ok": false,
+        "elapsedMs": 1470,
+        "reply": "",
+        "error": "{\"type\":\"provider.internal\",\"message\":\"gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.\",\"status\":503,\"response\":{\"body\":\"{\\\"error\\\":{\\\"message\\\":\\\"gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.\\\",\\\"code\\\":\\\"service_unavailable\\\"}}\"},\"retryAfterMs\":30000}"
+      }
+    ]
+  }
+}

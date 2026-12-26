@@ -161,97 +161,22 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflowY: 'auto', padding: 14, gap: 14 }}>
-      {/* Appearance & Material Design 3 Seed */}
-      <div className="m3-card" style={{ padding: 14 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-          <div style={{ fontWeight: 600, fontSize: 14 }}>
-            Appearance &amp; Theme
-          </div>
+      {/* Appearance & Theme — Single Source of Truth lives in Settings -> Appearance */}
+      <div className="m3-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ fontWeight: 600, fontSize: 14 }}>Appearance &amp; Theme</div>
           {onOpenAppearanceSettings && (
             <button
-              className="m3-btn m3-btn-tonal"
-              style={{ height: 26, padding: '0 10px', fontSize: 11 }}
+              className="m3-btn m3-btn-filled"
+              style={{ height: 28, padding: '0 12px', fontSize: 11.5 }}
               onClick={onOpenAppearanceSettings}
             >
-              Full Appearance
+              Open Appearance Settings
             </button>
           )}
         </div>
-
-        <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
-          {(['system', 'light', 'dark'] as const).map((tm) => (
-            <button
-              key={tm}
-              className={`m3-chip ${settings.themeMode === tm ? 'active' : ''}`}
-              onClick={() => onUpdateSettings({ themeMode: tm })}
-              style={{ textTransform: 'capitalize' }}
-            >
-              {tm}
-            </button>
-          ))}
-        </div>
-
-        <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
-          {(['compact', 'comfortable', 'spacious'] as const).map((d) => (
-            <button
-              key={d}
-              className={`m3-chip ${settings.density === d ? 'active' : ''}`}
-              onClick={() => onUpdateSettings({ density: d })}
-              style={{ height: 26, fontSize: 11, textTransform: 'capitalize' }}
-            >
-              {d}
-            </button>
-          ))}
-        </div>
-
-        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Color Palette</div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {SEEDS.map((s) => {
-            const active = settings.colorSeed === s.id;
-            return (
-              <button
-                key={s.id}
-                onClick={() => onUpdateSettings({ colorSeed: s.id })}
-                className={`m3-chip ${active ? 'active' : ''}`}
-                style={{ borderRadius: 9999 }}
-              >
-            <span
-              style={{
-                width: 12,
-                height: 12,
-                borderRadius: '50%',
-                background: s.color
-              }}
-            />
-            {s.label}
-            {active && <Check size={12} />}
-          </button>
-        );
-      })}
-        </div>
-
-        <div style={{ fontSize: 12, fontWeight: 600, marginTop: 12, marginBottom: 6 }}>Font Size &amp; Curves</div>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {(['small', 'default', 'large'] as const).map((fs) => (
-            <button
-              key={fs}
-              className={`m3-chip ${(settings.fontSizeScale || 'default') === fs ? 'active' : ''}`}
-              style={{ height: 26, fontSize: 11, textTransform: 'capitalize' }}
-              onClick={() => onUpdateSettings({ fontSizeScale: fs })}
-            >
-              Font: {fs}
-            </button>
-          ))}
-          {(['crisp', 'antigravity', 'expressive'] as const).map((cv) => (
-            <button
-              key={cv}
-              className={`m3-chip ${(settings.composerCurve || 'antigravity') === cv ? 'active' : ''}`}
-              style={{ height: 26, fontSize: 11, textTransform: 'capitalize' }}
-              onClick={() => onUpdateSettings({ composerCurve: cv })}
-            >
-              Curve: {cv}
-            </button>
-          ))}
+        <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', lineHeight: 1.45 }}>
+          Customize Light/Dark/System mode, contrast, fonts, presets, custom HEX colors, density, corner style, and live preview in one place under <strong>Settings → Appearance</strong>.
         </div>
       </div>
 
@@ -400,20 +325,20 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
         </div>
       </div>
 
-      {/* Spiral Self-Enhancement Loop */}
-      <div
+      {/* Spiral Self-Enhancement Loop (collapsed by default to keep panel clean) */}
+      <details
         className="m3-card"
         style={{
-          padding: 14,
-          background: 'var(--md-sys-color-primary-container)',
-          color: 'var(--md-sys-color-on-primary-container)'
+          padding: 12,
+          background: 'var(--md-sys-color-surface-container-low)',
+          color: 'var(--md-sys-color-on-surface)'
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
-          <Sparkles size={16} />
-          Spiral Loop: Enhance This App
-        </div>
-        <div style={{ fontSize: 12, opacity: 0.9, marginBottom: 10, lineHeight: 1.45 }}>
+        <summary style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 650, fontSize: 13, cursor: 'pointer' }}>
+          <Sparkles size={14} color="var(--md-sys-color-primary)" />
+          Developer Tools: Self-Enhance App
+        </summary>
+        <div style={{ fontSize: 12, opacity: 0.9, margin: '8px 0 10px', lineHeight: 1.45 }}>
           1. Pick or ask for an upgrade → 2. AI updates Gravity Studio → 3. Click{' '}
           <strong>Rebuild &amp; Reload</strong> to see it live!
         </div>
@@ -586,7 +511,7 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
             </div>
           </div>
         )}
-      </div>
+      </details>
     </div>
   );
 };

@@ -545,32 +545,257 @@ def cmd_xlsx_create(args):
     })
 
 
+def _compute_sheet_summary(ws, max_unique=25):
+    """Compute full-sheet header & column summaries across ALL rows (never truncated)."""
+    rows_raw = list(ws.iter_rows(values_only=True))
+    if not rows_raw:
+        return {"headers": [], "columnSummaries": [], "totalRows": 0}
+    header_row = rows_raw[0]
+    headers = [str(v).strip() if v is not None else f"Col{i+1}" for i, v in enumerate(header_row)]
+    data_rows = rows_raw[1:]
+    col_summaries = []
+    for c_idx in range(min(len(headers), 30)):
+        col_name = headers[c_idx]
+        non_empty = []
+        numeric_vals = []
+        seen = {}
+        for r in data_rows:
+            if c_idx >= len(r):
+                continue
+            v = r[c_idx]
+            if v is None or (isinstance(v, str) and not v.strip()):
+                continue
+            non_empty.append(v)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                numeric_vals.append(float(v))
+            s = str(v).strip()
+            if len(seen) <= max_unique + 5:
+                seen[s] = seen.get(s, 0) + 1
+        entry = {"column": col_name, "nonEmpty": len(non_empty), "distinct": len(seen)}
+        if numeric_vals and len(numeric_vals) >= max(1, int(len(non_empty) * 0.7)):
+            entry["type"] = "number"
+            entry["min"] = round(min(numeric_vals), 4)
+            entry["max"] = round(max(numeric_vals), 4)
+            entry["sum"] = round(sum(numeric_vals), 4)
+        elif 0 < len(seen) <= max_unique:
+            entry["type"] = "categorical"
+            top = sorted(seen.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+            entry["topValues"] = [{"value": k[:80], "count": cnt} for k, cnt in top]
+        else:
+            entry["type"] = "text"
+            entry["sampleValues"] = [str(x)[:80] for x in list(seen.keys())[:5]]
+        col_summaries.append(entry)
+    return {"headers": headers, "columnSummaries": col_summaries, "totalRows": len(rows_raw)}
+
+
 def cmd_xlsx_read(args):
     from openpyxl import load_workbook
     p = Path(args.input).resolve()
     if not p.exists():
         emit({"type": "result", "ok": False, "error": f"XLSX not found: {p}"})
         return
-    wb = load_workbook(str(p), data_only=False)
+    max_rows = max(10, min(2000, int(getattr(args, "max_rows", 350) or 350)))
+    query_terms = []
+    raw_query = getattr(args, "query", "") or ""
+    if raw_query:
+        try:
+            parsed_q = json.loads(raw_query)
+            if isinstance(parsed_q, list):
+                query_terms = [str(t).strip().lower() for t in parsed_q if str(t).strip()][:20]
+        except Exception:
+            query_terms = [t.strip().lower() for t in raw_query.split(",") if t.strip()][:20]
+
+    wb_f = load_workbook(str(p), data_only=False)
+    wb_v = None
+    try:
+        wb_v = load_workbook(str(p), data_only=True)
+    except Exception:
+        wb_v = None
+
     sheets = []
     formula_count = 0
-    for name in wb.sheetnames:
-        ws = wb[name]
-        rows = []
-        for r in ws.iter_rows(values_only=True):
-            row_list = [None if v is None else (v if isinstance(v, (int, float, bool)) else str(v)) for v in r]
-            for v in row_list:
-                if isinstance(v, str) and v.startswith("="):
+    total_rows_all = 0
+    for name in wb_f.sheetnames:
+        ws = wb_f[name]
+        ws_v = wb_v[name] if (wb_v is not None and name in wb_v.sheetnames) else None
+        raw_rows = list(ws.iter_rows(values_only=True))
+        val_rows = list(ws_v.iter_rows(values_only=True)) if ws_v is not None else None
+        summary = _compute_sheet_summary(ws)
+        total_rows_all += len(raw_rows)
+        sample_rows = []
+        matched_rows = []
+        sheet_formulas = 0
+
+        for r_idx, r in enumerate(raw_rows):
+            vr = val_rows[r_idx] if (val_rows is not None and r_idx < len(val_rows)) else None
+            row_list = []
+            for c_idx, v in enumerate(r):
+                if v is None:
+                    row_list.append(None)
+                elif isinstance(v, str) and v.startswith("="):
                     formula_count += 1
-            rows.append(row_list)
-        sheets.append({"name": name, "rowCount": ws.max_row, "colCount": ws.max_column, "rows": rows[:200]})
+                    sheet_formulas += 1
+                    cached = vr[c_idx] if (vr is not None and c_idx < len(vr)) else None
+                    if cached is not None and str(cached) != v:
+                        row_list.append(f"{v} ({cached})")
+                    else:
+                        row_list.append(v)
+                elif isinstance(v, (int, float, bool)):
+                    row_list.append(v)
+                else:
+                    row_list.append(str(v))
+
+            if r_idx < max_rows:
+                sample_rows.append(row_list)
+            if query_terms and r_idx > 0 and len(matched_rows) < 40:
+                hay = " ".join(str(x) for x in row_list if x is not None).lower()
+                if any(qt in hay for qt in query_terms):
+                    matched_rows.append({"excelRow": r_idx + 1, "values": row_list})
+
+        sheets.append({
+            "name": name,
+            "rowCount": len(raw_rows),
+            "colCount": ws.max_column or 0,
+            "formulaCount": sheet_formulas,
+            "headers": summary["headers"],
+            "columnSummaries": summary["columnSummaries"],
+            "matchedRows": matched_rows,
+            "rows": sample_rows,
+            "truncated": len(raw_rows) > max_rows,
+        })
+    wb_f.close()
+    if wb_v is not None:
+        wb_v.close()
     emit({
         "type": "result",
         "ok": True,
         "inputPath": str(p),
-        "sheetNames": wb.sheetnames,
+        "sheetNames": [s["name"] for s in sheets],
+        "totalRows": total_rows_all,
         "formulaCount": formula_count,
         "sheets": sheets,
+    })
+
+
+def cmd_xlsx_edit(args):
+    from openpyxl import load_workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+
+    in_p = Path(args.input).resolve()
+    if not in_p.exists():
+        emit({"type": "result", "ok": False, "error": f"XLSX not found: {in_p}"})
+        return
+    out_p = Path(args.output or args.input).resolve()
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+
+    wb = load_workbook(str(in_p), data_only=False)
+    thin = Side(border_style="thin", color="C4C7C5")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    header_fill = PatternFill(start_color="0B57D0", end_color="0B57D0", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True, size=11)
+
+    changes = {"cellsUpdated": 0, "rowsAppended": 0, "sheetsAdded": 0, "sheetsDeleted": 0}
+
+    for sname in spec.get("deleteSheets") or []:
+        if sname in wb.sheetnames and len(wb.sheetnames) > 1:
+            del wb[sname]
+            changes["sheetsDeleted"] += 1
+
+    for u in spec.get("updateCells") or []:
+        sname = str(u.get("sheet") or wb.sheetnames[0])
+        if sname not in wb.sheetnames:
+            continue
+        ws = wb[sname]
+        cell = ws[str(u["cell"])]
+        cell.value = u.get("value")
+        if u.get("numberFormat"):
+            cell.number_format = str(u["numberFormat"])
+        if isinstance(cell.value, str) and cell.value.startswith("="):
+            cell.font = Font(bold=True, color="0B57D0")
+        changes["cellsUpdated"] += 1
+
+    for app in spec.get("appendRows") or []:
+        sname = str(app.get("sheet") or wb.sheetnames[0])
+        if sname not in wb.sheetnames:
+            continue
+        ws = wb[sname]
+        for row_vals in app.get("rows") or []:
+            ws.append(row_vals)
+            changes["rowsAppended"] += 1
+
+    for sh_spec in spec.get("addSheets") or []:
+        title = str(sh_spec.get("name") or "NewSheet")[:31]
+        if title in wb.sheetnames:
+            if sh_spec.get("replace"):
+                del wb[title]
+            else:
+                title = f"{title[:27]}_new"
+        ws = wb.create_sheet(title=title)
+        headers = sh_spec.get("headers") or []
+        row_offset = 1
+        if headers:
+            ws.append(headers)
+            for col_idx in range(1, len(headers) + 1):
+                cell = ws.cell(row=1, column=col_idx)
+                cell.fill = header_fill
+                cell.font = header_font
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+                cell.border = border
+            row_offset = 2
+        for r_idx, row_vals in enumerate(sh_spec.get("rows") or [], start=row_offset):
+            ws.append(row_vals)
+            for c_idx in range(1, len(row_vals) + 1):
+                cell = ws.cell(row=r_idx, column=c_idx)
+                cell.border = border
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.font = Font(bold=True, color="0B57D0")
+        for fspec in sh_spec.get("formulas") or []:
+            cell = ws[str(fspec["cell"])]
+            cell.value = str(fspec["formula"])
+            cell.font = Font(bold=True, color="0B57D0")
+            cell.border = border
+            if fspec.get("numberFormat"):
+                cell.number_format = str(fspec["numberFormat"])
+        for col_key, fmt in (sh_spec.get("columnFormats") or {}).items():
+            for row_num in range(row_offset, ws.max_row + 1):
+                ws[f"{col_key}{row_num}"].number_format = str(fmt)
+        for col_idx in range(1, ws.max_column + 1):
+            letter_col = get_column_letter(col_idx)
+            max_len = 10
+            for r in range(1, ws.max_row + 1):
+                v = ws.cell(row=r, column=col_idx).value
+                if v is not None:
+                    max_len = max(max_len, min(42, len(str(v)) + 3))
+            ws.column_dimensions[letter_col].width = max_len
+        changes["sheetsAdded"] += 1
+
+    wb.save(str(out_p))
+    wb.close()
+
+    # Reopen & validate
+    check = load_workbook(str(out_p), data_only=False)
+    formula_count = 0
+    row_counts = {}
+    for name in check.sheetnames:
+        ws = check[name]
+        row_counts[name] = ws.max_row
+        for row in ws.iter_rows(values_only=True):
+            for val in row:
+                if isinstance(val, str) and val.startswith("="):
+                    formula_count += 1
+    sheets_out = list(check.sheetnames)
+    check.close()
+    emit({
+        "type": "result",
+        "ok": True,
+        "outputPath": str(out_p),
+        "sizeBytes": out_p.stat().st_size,
+        "sheets": sheets_out,
+        "rowCounts": row_counts,
+        "formulaCount": formula_count,
+        "changes": changes,
     })
 
 
@@ -657,24 +882,416 @@ def cmd_docx_edit(args):
     })
 
 
+def cmd_pdf_inspect(args):
+    """Deep PDF inspection: selectable text + embedded image count + rendered visual pages + offline OCR on visual/scanned pages."""
+    import base64
+    from pypdf import PdfReader
+    import pypdfium2 as pdfium
+
+    p = Path(args.input).resolve()
+    if not p.exists():
+        emit({"type": "result", "ok": False, "error": f"PDF not found: {p}"})
+        return
+
+    max_visual = max(0, min(8, int(args.max_visual_pages if args.max_visual_pages is not None else 4)))
+    dpi = max(100, min(240, int(args.dpi or 150)))
+    ocr_visual = str(args.ocr_visual or "1").strip().lower() not in ("0", "false", "no")
+
+    reader = PdfReader(str(p))
+    total_pages = len(reader.pages)
+    if total_pages == 0:
+        emit({"type": "result", "ok": False, "error": "PDF contains 0 pages."})
+        return
+
+    pages = []
+    empty_pages = 0
+    total_images = 0
+    visual_candidates = []
+
+    for idx, page in enumerate(reader.pages):
+        page_num = idx + 1
+        try:
+            txt = (page.extract_text() or "").strip()
+        except Exception:
+            txt = ""
+        try:
+            img_count = len(page.images)
+        except Exception:
+            img_count = 0
+        total_images += img_count
+        if len(txt) < 20:
+            empty_pages += 1
+        has_visual = img_count > 0 or len(txt) < 60
+        if has_visual:
+            reason = "embedded_image" if img_count > 0 else "scanned_or_low_text"
+            visual_candidates.append((0 if img_count > 0 else 1, page_num, reason))
+        pages.append({
+            "page": page_num,
+            "text": txt,
+            "charCount": len(txt),
+            "imageCount": img_count,
+            "hasVisualContent": has_visual,
+            "ocrText": "",
+            "ocrConfidence": None,
+        })
+
+    visual_candidates.sort(key=lambda t: (t[0], t[1]))
+    chosen_visual = visual_candidates[:max_visual]
+    # Also include page 1 preview thumbnail if no visual pages detected and max_visual > 0
+    if not chosen_visual and max_visual > 0 and total_pages > 0:
+        chosen_visual = [(2, 1, "preview")]
+
+    visual_pages = []
+    ocr_engine = None
+    if chosen_visual:
+        pdf = pdfium.PdfDocument(str(p))
+        scale = dpi / 72.0
+        for _prio, page_num, reason in chosen_visual:
+            idx = page_num - 1
+            if idx < 0 or idx >= len(pdf):
+                continue
+            pg_obj = pdf[idx]
+            bitmap = pg_obj.render(scale=scale)
+            pil_img = bitmap.to_pil().convert("RGB")
+            # Cap width cleanly so vision models & IPC payloads remain crisp and fast
+            max_w = 1400
+            if pil_img.width > max_w:
+                from PIL import Image as PILImage
+                ratio = max_w / float(pil_img.width)
+                pil_img = pil_img.resize((max_w, max(1, int(pil_img.height * ratio))), PILImage.Resampling.LANCZOS)
+
+            if ocr_visual and reason in ("embedded_image", "scanned_or_low_text"):
+                try:
+                    if ocr_engine is None:
+                        from rapidocr_onnxruntime import RapidOCR
+                        ocr_engine = RapidOCR()
+                    ocr_res = _ocr_single_pil_image(ocr_engine, pil_img, threshold=0.68)
+                    pages[idx]["ocrText"] = ocr_res.get("text", "")
+                    pages[idx]["ocrConfidence"] = ocr_res.get("averageConfidence", 0.0)
+                except Exception:
+                    pass
+
+            buf = io.BytesIO()
+            pil_img.save(buf, format="JPEG", quality=85)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            visual_pages.append({
+                "page": page_num,
+                "reason": reason,
+                "mime": "image/jpeg",
+                "width": pil_img.width,
+                "height": pil_img.height,
+                "dataUrl": f"data:image/jpeg;base64,{b64}",
+            })
+            pg_obj.close()
+        pdf.close()
+
+    blocks = []
+    for pg in pages:
+        parts = [f"=== Page {pg['page']} (images: {pg['imageCount']}) ==="]
+        if pg["text"]:
+            parts.append(pg["text"])
+        if pg["ocrText"]:
+            # Append OCR text from embedded images / scanned regions clearly separated
+            existing_norm = pg["text"].lower()
+            extra_lines = [
+                ln.strip()
+                for ln in pg["ocrText"].splitlines()
+                if ln.strip() and ln.strip().lower() not in existing_norm
+            ]
+            if extra_lines:
+                conf_pct = int(round((pg["ocrConfidence"] or 0.0) * 100))
+                parts.append(f"[Text detected inside page visual / image via offline OCR ({conf_pct}% confidence)]:\n" + "\n".join(extra_lines))
+        blocks.append("\n".join(parts))
+
+    combined = "\n\n".join(blocks).strip()
+    likely_scanned = total_pages > 0 and empty_pages == total_pages
+    emit({
+        "type": "result",
+        "ok": True,
+        "inputPath": str(p),
+        "pageCount": total_pages,
+        "emptyPages": empty_pages,
+        "totalEmbeddedImages": total_images,
+        "likelyScanned": likely_scanned,
+        "pages": pages,
+        "visualPages": visual_pages,
+        "text": combined,
+    })
+
+
+def _md_table_from_matrix(matrix):
+    if not matrix:
+        return ""
+    def esc_cell(c):
+        return str(c or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+    header = [esc_cell(c) for c in matrix[0]]
+    sep = ["---"] * len(header)
+    lines = ["| " + " | ".join(header) + " |", "| " + " | ".join(sep) + " |"]
+    for row in matrix[1:]:
+        padded = [esc_cell(row[i] if i < len(row) else "") for i in range(len(header))]
+        lines.append("| " + " | ".join(padded) + " |")
+    return "\n".join(lines)
+
+
 def cmd_docx_read(args):
+    import base64
     from docx import Document
+    from docx.text.paragraph import Paragraph
+    from docx.table import Table
+    from docx.oxml.ns import qn
     p = Path(args.input).resolve()
     if not p.exists():
         emit({"type": "result", "ok": False, "error": f"DOCX not found: {p}"})
         return
     doc = Document(str(p))
-    paragraphs = [pg.text for pg in doc.paragraphs if pg.text.strip()]
+    paragraphs = []
+    headings = []
     tables = []
-    for tbl in doc.tables:
-        tables.append([[c.text for c in row.cells] for row in tbl.rows])
+    md_parts = []
+
+    hf_texts = []
+    seen_hf = set()
+    for sec in doc.sections:
+        for hf in (sec.header, sec.footer):
+            try:
+                txt = " ".join(pg.text.strip() for pg in hf.paragraphs if pg.text.strip()).strip()
+                if txt and txt not in seen_hf:
+                    seen_hf.add(txt)
+                    hf_texts.append(txt)
+            except Exception:
+                pass
+
+    for child in doc.element.body.iterchildren():
+        if child.tag == qn("w:p"):
+            pg = Paragraph(child, doc)
+            txt = pg.text.strip()
+            if not txt:
+                continue
+            paragraphs.append(txt)
+            style_name = str(getattr(pg.style, "name", "") or "").lower()
+            if "heading 1" in style_name or style_name == "title":
+                headings.append({"level": 1, "text": txt})
+                md_parts.append(f"# {txt}")
+            elif "heading 2" in style_name or style_name == "subtitle":
+                headings.append({"level": 2, "text": txt})
+                md_parts.append(f"## {txt}")
+            elif "heading 3" in style_name:
+                headings.append({"level": 3, "text": txt})
+                md_parts.append(f"### {txt}")
+            elif "heading" in style_name:
+                headings.append({"level": 4, "text": txt})
+                md_parts.append(f"#### {txt}")
+            elif "list" in style_name:
+                md_parts.append(f"- {txt}")
+            else:
+                md_parts.append(txt)
+        elif child.tag == qn("w:tbl"):
+            tbl = Table(child, doc)
+            matrix = [[c.text.strip() for c in row.cells] for row in tbl.rows]
+            tables.append(matrix)
+            if matrix:
+                md_parts.append(_md_table_from_matrix(matrix))
+
+    embedded_images = []
+    extract_imgs = bool(getattr(args, "extract_images", False) or getattr(args, "ocr_images", False))
+    ocr_imgs = bool(getattr(args, "ocr_images", False))
+    if extract_imgs:
+        ocr_engine = None
+        try:
+            with zipfile.ZipFile(str(p), "r") as zf:
+                media = [
+                    n for n in zf.namelist()
+                    if n.lower().startswith("word/media/") and n.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp"))
+                ][:4]
+                for mname in media:
+                    raw = zf.read(mname)
+                    if len(raw) > 4 * 1024 * 1024:
+                        continue
+                    ext = Path(mname).suffix.lower()
+                    mime = "image/png" if ext == ".png" else "image/webp" if ext == ".webp" else "image/bmp" if ext == ".bmp" else "image/jpeg"
+                    item = {"name": Path(mname).name, "mime": mime}
+                    if getattr(args, "extract_images", False):
+                        b64 = base64.b64encode(raw).decode("ascii")
+                        item["dataUrl"] = f"data:{mime};base64,{b64}"
+                    if ocr_imgs:
+                        try:
+                            from PIL import Image as PILImage
+                            if ocr_engine is None:
+                                from rapidocr_onnxruntime import RapidOCR
+                                ocr_engine = RapidOCR()
+                            im = PILImage.open(io.BytesIO(raw)).convert("RGB")
+                            ocr_res = _ocr_single_pil_image(ocr_engine, im, threshold=0.68)
+                            item["ocrText"] = ocr_res.get("text", "")
+                            item["ocrConfidence"] = ocr_res.get("averageConfidence", 0.0)
+                        except Exception:
+                            item["ocrText"] = ""
+                    embedded_images.append(item)
+        except Exception:
+            pass
+    ordered_md = "\n\n".join(md_parts).strip()
+    if hf_texts:
+        ordered_md = f"[Document Headers/Footers: {' | '.join(hf_texts[:4])}]\n\n" + ordered_md
     emit({
         "type": "result",
         "ok": True,
         "inputPath": str(p),
         "text": "\n".join(paragraphs),
+        "orderedMarkdown": ordered_md,
+        "headings": headings,
+        "headersFooters": hf_texts,
         "paragraphCount": len(paragraphs),
         "tables": tables,
+        "embeddedImages": embedded_images,
+    })
+
+
+def cmd_pptx_read(args):
+    """Read PowerPoint (.pptx) slides, tables, speaker notes, and optional embedded media via stdlib XML."""
+    import base64
+    import re
+    import xml.etree.ElementTree as ET
+
+    p = Path(args.input).resolve()
+    if not p.exists():
+        emit({"type": "result", "ok": False, "error": f"PPTX not found: {p}"})
+        return
+
+    A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    slides = []
+    embedded_images = []
+    try:
+        with zipfile.ZipFile(str(p), "r") as zf:
+            names = zf.namelist()
+            slide_files = sorted(
+                [n for n in names if re.match(r"^ppt/slides/slide\d+\.xml$", n)],
+                key=lambda n: int(re.search(r"slide(\d+)\.xml$", n).group(1))
+            )
+            notes_map = {}
+            for nf in [n for n in names if re.match(r"^ppt/notesSlides/notesSlide\d+\.xml$", n)]:
+                num = int(re.search(r"notesSlide(\d+)\.xml$", nf).group(1))
+                try:
+                    nroot = ET.fromstring(zf.read(nf))
+                    ntexts = [el.text.strip() for el in nroot.iter(f"{A_NS}t") if el.text and el.text.strip()]
+                    if ntexts:
+                        notes_map[num] = " ".join(ntexts)
+                except Exception:
+                    pass
+
+            for sf in slide_files:
+                snum = int(re.search(r"slide(\d+)\.xml$", sf).group(1))
+                root = ET.fromstring(zf.read(sf))
+                lines = []
+                for para in root.iter(f"{A_NS}p"):
+                    runs = [el.text for el in para.iter(f"{A_NS}t") if el.text]
+                    joined = "".join(runs).strip()
+                    if joined:
+                        lines.append(joined)
+                tables = []
+                for tbl in root.iter(f"{A_NS}tbl"):
+                    matrix = []
+                    for tr in tbl.iter(f"{A_NS}tr"):
+                        row_cells = []
+                        for tc in tr.iter(f"{A_NS}tc"):
+                            ct = " ".join(el.text.strip() for el in tc.iter(f"{A_NS}t") if el.text and el.text.strip())
+                            row_cells.append(ct)
+                        if row_cells:
+                            matrix.append(row_cells)
+                    if matrix:
+                        tables.append(matrix)
+                note = notes_map.get(snum, "")
+                slides.append({
+                    "slide": snum,
+                    "text": "\n".join(lines),
+                    "tables": tables,
+                    "notes": note,
+                })
+
+            extract_imgs = bool(getattr(args, "extract_images", False) or getattr(args, "ocr_images", False))
+            ocr_imgs = bool(getattr(args, "ocr_images", False))
+            if extract_imgs:
+                ocr_engine = None
+                media = [
+                    n for n in names
+                    if n.lower().startswith("ppt/media/") and n.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp"))
+                ][:4]
+                for mname in media:
+                    raw = zf.read(mname)
+                    if len(raw) > 4 * 1024 * 1024:
+                        continue
+                    ext = Path(mname).suffix.lower()
+                    mime = "image/png" if ext == ".png" else "image/webp" if ext == ".webp" else "image/bmp" if ext == ".bmp" else "image/jpeg"
+                    item = {"name": Path(mname).name, "mime": mime}
+                    if getattr(args, "extract_images", False):
+                        b64 = base64.b64encode(raw).decode("ascii")
+                        item["dataUrl"] = f"data:{mime};base64,{b64}"
+                    if ocr_imgs:
+                        try:
+                            from PIL import Image as PILImage
+                            if ocr_engine is None:
+                                from rapidocr_onnxruntime import RapidOCR
+                                ocr_engine = RapidOCR()
+                            im = PILImage.open(io.BytesIO(raw)).convert("RGB")
+                            ocr_res = _ocr_single_pil_image(ocr_engine, im, threshold=0.68)
+                            item["ocrText"] = ocr_res.get("text", "")
+                            item["ocrConfidence"] = ocr_res.get("averageConfidence", 0.0)
+                        except Exception:
+                            item["ocrText"] = ""
+                    embedded_images.append(item)
+    except Exception as exc:
+        emit({"type": "result", "ok": False, "error": f"Could not read PPTX: {exc}"})
+        return
+
+    parts = []
+    for sl in slides:
+        block = [f"=== Slide {sl['slide']} ==="]
+        if sl["text"]:
+            block.append(sl["text"])
+        for tbl in sl["tables"]:
+            block.append(_md_table_from_matrix(tbl))
+        if sl["notes"]:
+            block.append(f"[Speaker Notes]: {sl['notes']}")
+        parts.append("\n".join(block))
+    emit({
+        "type": "result",
+        "ok": True,
+        "inputPath": str(p),
+        "slideCount": len(slides),
+        "slides": slides,
+        "text": "\n\n".join(parts).strip(),
+        "embeddedImages": embedded_images,
+    })
+
+
+def cmd_zip_inspect(args):
+    in_p = Path(args.input).resolve()
+    if not in_p.exists():
+        emit({"type": "result", "ok": False, "error": f"ZIP not found: {in_p}"})
+        return
+    entries = []
+    unsafe = []
+    total_size = 0
+    with zipfile.ZipFile(str(in_p), "r") as zf:
+        for info in zf.infolist():
+            fn = info.filename
+            is_unsafe = fn.startswith("/") or fn.startswith("\\") or ".." in fn.replace("\\", "/").split("/")
+            if is_unsafe:
+                unsafe.append(fn)
+            if not info.is_dir():
+                total_size += info.file_size
+            entries.append({
+                "name": fn,
+                "size": info.file_size,
+                "compressedSize": info.compress_size,
+                "isDir": info.is_dir(),
+            })
+    emit({
+        "type": "result",
+        "ok": True,
+        "inputPath": str(in_p),
+        "entryCount": len(entries),
+        "totalUncompressedBytes": total_size,
+        "entries": entries[:200],
+        "unsafeEntries": unsafe,
     })
 
 
@@ -803,6 +1420,12 @@ def main():
     p_pe = sub.add_parser("pdf-extract")
     p_pe.add_argument("--input", required=True)
 
+    p_pi = sub.add_parser("pdf-inspect")
+    p_pi.add_argument("--input", required=True)
+    p_pi.add_argument("--max-visual-pages", type=int, default=4)
+    p_pi.add_argument("--dpi", type=int, default=150)
+    p_pi.add_argument("--ocr-visual", default="1")
+
     p_pc = sub.add_parser("pdf-create")
     p_pc.add_argument("--spec", required=True)
     p_pc.add_argument("--output", required=True)
@@ -813,6 +1436,13 @@ def main():
 
     p_xr = sub.add_parser("xlsx-read")
     p_xr.add_argument("--input", required=True)
+    p_xr.add_argument("--max-rows", type=int, default=350)
+    p_xr.add_argument("--query", default="")
+
+    p_xe = sub.add_parser("xlsx-edit")
+    p_xe.add_argument("--input", required=True)
+    p_xe.add_argument("--spec", required=True)
+    p_xe.add_argument("--output", default="")
 
     p_dc = sub.add_parser("docx-create")
     p_dc.add_argument("--spec", required=True)
@@ -825,6 +1455,13 @@ def main():
 
     p_dr = sub.add_parser("docx-read")
     p_dr.add_argument("--input", required=True)
+    p_dr.add_argument("--extract-images", action="store_true")
+    p_dr.add_argument("--ocr-images", action="store_true")
+
+    p_pr = sub.add_parser("pptx-read")
+    p_pr.add_argument("--input", required=True)
+    p_pr.add_argument("--extract-images", action="store_true")
+    p_pr.add_argument("--ocr-images", action="store_true")
 
     p_zc = sub.add_parser("zip-create")
     p_zc.add_argument("--spec", required=True)
@@ -834,6 +1471,9 @@ def main():
     p_ze.add_argument("--input", required=True)
     p_ze.add_argument("--output", required=True)
 
+    p_zi = sub.add_parser("zip-inspect")
+    p_zi.add_argument("--input", required=True)
+
     p_ba = sub.add_parser("batch")
     p_ba.add_argument("--spec", required=True)
 
@@ -842,14 +1482,18 @@ def main():
         "health": cmd_health,
         "ocr": cmd_ocr,
         "pdf-extract": cmd_pdf_extract,
+        "pdf-inspect": cmd_pdf_inspect,
         "pdf-create": cmd_pdf_create,
         "xlsx-create": cmd_xlsx_create,
         "xlsx-read": cmd_xlsx_read,
+        "xlsx-edit": cmd_xlsx_edit,
         "docx-create": cmd_docx_create,
         "docx-edit": cmd_docx_edit,
         "docx-read": cmd_docx_read,
+        "pptx-read": cmd_pptx_read,
         "zip-create": cmd_zip_create,
         "zip-extract": cmd_zip_extract,
+        "zip-inspect": cmd_zip_inspect,
         "batch": cmd_batch,
     }
     try:

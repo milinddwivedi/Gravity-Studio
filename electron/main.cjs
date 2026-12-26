@@ -1,13 +1,15 @@
-const { app, BrowserWindow, dialog, ipcMain, session, shell, webContents } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, protocol, session, shell, webContents } = require('electron');
 if (!app.isPackaged) {
   process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
 }
 const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { Readable } = require('stream');
 const { OpencodeBridge } = require('./opencodeBridge.cjs');
 const { GravityOrchestrator } = require('./orchestrator.cjs');
-const { StudioStore, APP_ROOT } = require('./store.cjs');
+const { StudioStore, APP_ROOT, ATTACHMENTS_DIR, QUICK_CHATS_DIR, QUICK_CHATS_OUTPUTS_DIR } = require('./store.cjs');
+const attachmentProcessor = require('./attachmentProcessor.cjs');
 const verifier = require('./verifier.cjs');
 const integrations = require('./integrations.cjs');
 const terminal = require('./terminal.cjs');
@@ -16,6 +18,62 @@ const ollamaManager = require('./ollamaManager.cjs');
 const { GeminiKeyVault } = require('./geminiKeyVault.cjs');
 const { isSensitivePath } = require('./permissionPolicy.cjs');
 const docEngine = require('./docEngine.cjs');
+const videoEngine = require('./videoEngine.cjs');
+const { renderHtmlSceneToMp4 } = require('./htmlVideoRenderer.cjs');
+const { LearnEngine } = require('./learnEngine.cjs');
+const { SwarmEngine } = require('./swarmEngine.cjs');
+const { SchedulerEngine } = require('./schedulerEngine.cjs');
+
+try {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: 'gravity-media',
+      privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true }
+    }
+  ]);
+} catch {}
+
+function resolveAuthorizedWorkspaces(primaryDir = '', requestedWorkspaces = []) {
+  const registered = (store?.getState?.()?.projects || []).filter((p) => p && p.path);
+  const byReal = new Map();
+  for (const p of registered) {
+    try {
+      const abs = path.resolve(String(p.path));
+      const real = fs.existsSync(abs) ? fs.realpathSync(abs) : abs;
+      byReal.set(real.toLowerCase(), { ...p, realPath: real, absPath: abs });
+    } catch {}
+  }
+  const primaryReal = (() => {
+    try {
+      if (!primaryDir) return '';
+      const abs = path.resolve(String(primaryDir));
+      return (fs.existsSync(abs) ? fs.realpathSync(abs) : abs).toLowerCase();
+    } catch {
+      return '';
+    }
+  })();
+  const out = [];
+  const seen = new Set();
+  for (const w of Array.isArray(requestedWorkspaces) ? requestedWorkspaces : []) {
+    const rawPath = typeof w === 'string' ? w : w?.path;
+    if (!rawPath) continue;
+    try {
+      const abs = path.resolve(String(rawPath));
+      const real = (fs.existsSync(abs) ? fs.realpathSync(abs) : abs).toLowerCase();
+      if (real === primaryReal || seen.has(real)) continue;
+      const match = byReal.get(real);
+      if (!match) continue;
+      seen.add(real);
+      out.push({
+        id: match.id,
+        name: match.name || path.basename(match.absPath),
+        path: match.absPath,
+        access: w?.access === 'read-only' || w?.readOnly === true ? 'read-only' : 'read-write'
+      });
+    } catch {}
+  }
+  return out;
+}
 
 function assertSafeWorkspaceFileAccess(filePath, { allowReadOnlyArtifact = true } = {}) {
   const raw = String(filePath || '').trim();
@@ -24,16 +82,21 @@ function assertSafeWorkspaceFileAccess(filePath, { allowReadOnlyArtifact = true 
   if (isSensitivePath(abs)) {
     throw new Error(`Blocked access to sensitive path: ${path.basename(abs)}`);
   }
+  const registeredDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+  const studioDir = videoEngine.resolveStudioDir('', registeredDirs);
   const projectRoots = [
-    ...((store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean)),
+    ...registeredDirs,
+    ...(studioDir ? [studioDir] : []),
     APP_ROOT,
-    path.resolve(APP_ROOT, '..')
+    ...(allowReadOnlyArtifact ? [ATTACHMENTS_DIR, QUICK_CHATS_DIR] : [QUICK_CHATS_OUTPUTS_DIR])
   ];
   const insideAny = projectRoots.some((root) => {
     try {
       const resolvedRoot = path.resolve(String(root));
-      const rel = path.relative(resolvedRoot, abs);
-      if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+      const realRoot = fs.existsSync(resolvedRoot) ? fs.realpathSync(resolvedRoot) : resolvedRoot;
+      const realAbs = fs.existsSync(abs) ? fs.realpathSync(abs) : abs;
+      const rel = path.relative(realRoot, realAbs);
+      if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
         return false;
       }
       if (!allowReadOnlyArtifact && rel.replace(/\\/g, '/').startsWith('.gravity-artifacts/')) {
@@ -54,6 +117,9 @@ let mainWindow = null;
 let bridge = null;
 let store = null;
 let orchestrator = null;
+let learnEngine = null;
+let swarmEngine = null;
+let schedulerEngine = null;
 let geminiVault = null;
 
 async function applyActiveGeminiKey(entry, rawKey, { restartBridge = true } = {}) {
@@ -419,14 +485,17 @@ async function runVisualAudit(win) {
       const gh = document.querySelector('[data-testid="plugin-card-github"]');
       const vc = document.querySelector('[data-testid="plugin-card-vercel"]');
       const sb = document.querySelector('[data-testid="plugin-card-supabase"]');
+      const gd = document.querySelector('[data-testid="plugin-card-google-drive"]');
       return {
         present: Boolean(root),
         hasGitHub: Boolean(gh),
         hasVercel: Boolean(vc),
         hasSupabase: Boolean(sb),
+        hasGoogleDrive: Boolean(gd),
         githubStatus: gh?.getAttribute('data-runtime-status') || null,
         vercelStatus: vc?.getAttribute('data-runtime-status') || null,
-        supabaseStatus: sb?.getAttribute('data-runtime-status') || null
+        supabaseStatus: sb?.getAttribute('data-runtime-status') || null,
+        googleDriveStatus: gd?.getAttribute('data-runtime-status') || null
       };
     })()`);
     await snap('06-plugins-integrations.png');
@@ -458,6 +527,7 @@ async function runVisualAudit(win) {
           pluginsCheck?.hasGitHub &&
           pluginsCheck?.hasVercel &&
           pluginsCheck?.hasSupabase &&
+          pluginsCheck?.hasGoogleDrive &&
           pluginDetailOpen
       )
     };
@@ -696,7 +766,7 @@ async function runVisualAudit(win) {
           r.right <= rightBound + 1 &&
           r.top >= 0 &&
           r.bottom <= window.innerHeight,
-        hasSections: txt.includes('Workflow Mode') && txt.includes('Effort Depth') && txt.includes('Permissions') && txt.includes('Specialist Agent')
+        hasSections: txt.includes('Smart Workflow') && txt.includes('Auto (Recommended)') && txt.includes('Auto-Backup (Failover)') && txt.includes('Advanced overrides')
       };
     })()`);
     await snap('13-run-controls-and-telemetry.png');
@@ -1418,6 +1488,133 @@ async function runVisualAudit(win) {
         server.close();
       }
     }
+    // 23. Multimodal Multi-File Attachments, Enlarged Image Lightbox & Quick Chat UI Audit
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue'); window.__gravityAudit.verifyMultimodalAndQuickChat && window.__gravityAudit.verifyMultimodalAndQuickChat();`);
+    await settle(350);
+    const mmLight = await win.webContents.executeJavaScript(`(() => ({
+      quickBadge: Boolean(document.querySelector('[data-testid="quick-chat-badge"]')),
+      quickBtn: Boolean(document.querySelector('[data-testid="new-quick-chat-btn"]')),
+      composerThumbs: document.querySelectorAll('[data-testid="composer-image-thumb"]').length,
+      msgThumbs: document.querySelectorAll('[data-testid="message-image-thumb"]').length,
+      msgFileChips: document.querySelectorAll('[data-testid="message-file-chip"]').length
+    }))()`);
+    await snap('27-multimodal-attachments-light.png');
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="message-image-thumb"]')?.click();`);
+    await settle(250);
+    const lightboxOpenCheck = await win.webContents.executeJavaScript(`(() => ({
+      modalOpen: Boolean(document.querySelector('[data-testid="image-lightbox-modal"]')),
+      counterBefore: document.querySelector('[data-testid="lightbox-counter"]')?.textContent?.trim() || ''
+    }))()`);
+    await snap('28-image-lightbox.png');
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="lightbox-next-btn"]')?.click();`);
+    await settle(150);
+    const counterAfter = await win.webContents.executeJavaScript(`document.querySelector('[data-testid="lightbox-counter"]')?.textContent?.trim() || ''`);
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="lightbox-close-btn"]')?.click();`);
+    await settle(150);
+    const lightboxClosed = await win.webContents.executeJavaScript(`!document.querySelector('[data-testid="image-lightbox-modal"]')`);
+    await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'google-blue');`);
+    await settle(250);
+    await snap('29-quick-chat-dark.png');
+    uiE2eResults.multimodalAndQuickChat = {
+      ...mmLight,
+      ...lightboxOpenCheck,
+      counterAfter,
+      lightboxClosed,
+      pass: Boolean(
+        mmLight.quickBadge &&
+          mmLight.quickBtn &&
+          mmLight.composerThumbs === 2 &&
+          mmLight.msgThumbs === 2 &&
+          mmLight.msgFileChips === 1 &&
+          lightboxOpenCheck.modalOpen &&
+          lightboxOpenCheck.counterBefore === '1 / 2' &&
+          counterAfter === '2 / 2' &&
+          lightboxClosed
+      )
+    };
+
+    // 24. New Surfaces Audit: Multi-Project Popover, Inline Turn Timeline, Video Studio & Mission Control
+    {
+      // 24a. Multi-project header pill + popover (ensure project mode, not quick chat from check #23)
+      await win.webContents.executeJavaScript(`(() => {
+        window.__gravityAudit && window.__gravityAudit.verifyAntigravityWorkbench && window.__gravityAudit.verifyAntigravityWorkbench();
+        const navBtn = Array.from(document.querySelectorAll('.nav-rail button')).find((b) => /Chats/i.test(b.innerText || ''));
+        if (navBtn) navBtn.click();
+      })()`);
+      await settle(300);
+      await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue');`);
+      await settle(150);
+      const wsTriggerFound = await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-testid="conversation-workspaces-trigger"]'))`);
+      await win.webContents.executeJavaScript(`document.querySelector('[data-testid="conversation-workspaces-trigger"]')?.click();`);
+      await settle(200);
+      const wsPopoverOpen = await win.webContents.executeJavaScript(`(() => {
+        const pop = document.querySelector('[data-testid="conversation-workspaces-popover"]');
+        if (!pop) return false;
+        const r = pop.getBoundingClientRect();
+        let p = pop.parentElement;
+        while (p && p.tagName !== 'MAIN' && p !== document.body) {
+          const ov = getComputedStyle(p).overflow;
+          if (ov === 'hidden' || ov === 'clip') return false;
+          p = p.parentElement;
+        }
+        return r.height > 80 && r.width > 180 && r.top >= 0 && r.bottom <= window.innerHeight;
+      })()`);
+      await snap('30-multi-project-popover.png');
+      await win.webContents.executeJavaScript(`document.querySelector('[data-testid="conversation-workspaces-trigger"]')?.click();`);
+      await settle(120);
+
+      // 24b. Inline TurnProgressTimeline expand/collapse check
+      await win.webContents.executeJavaScript(`window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness && window.__gravityAudit.verifyTurnGroupingAndPromptCleanliness();`);
+      await settle(250);
+      const beforeExp = await win.webContents.executeJavaScript(`document.querySelector('[data-testid="turn-activity-toggle"]')?.getAttribute('aria-expanded') || ''`);
+      await win.webContents.executeJavaScript(`document.querySelector('[data-testid="turn-activity-toggle"]')?.click();`);
+      await settle(200);
+      const afterExp = await win.webContents.executeJavaScript(`document.querySelector('[data-testid="turn-activity-toggle"]')?.getAttribute('aria-expanded') || ''`);
+
+      // 24c. Video Studio view (Light & Dark)
+      await win.webContents.executeJavaScript(`(() => {
+        const navBtn = Array.from(document.querySelectorAll('.nav-rail button')).find((b) => /Studio/i.test(b.innerText || ''));
+        if (navBtn) navBtn.click();
+      })()`);
+      await settle(500);
+      const vsLightFound = await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-testid="video-studio-view"]'))`);
+      await snap('27-video-studio-light.png');
+      await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('dark', 'emerald');`);
+      await settle(300);
+      const vsDarkFound = await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-testid="video-studio-view"]'))`);
+      await snap('28-video-studio-dark.png');
+
+      // 24d. Mission Control & Scheduled Tasks inside Agents view
+      await win.webContents.executeJavaScript(`window.__gravityAudit.setTheme('light', 'google-blue'); (() => {
+        const navBtn = Array.from(document.querySelectorAll('.nav-rail button')).find((b) => /Agents/i.test(b.innerText || ''));
+        if (navBtn) navBtn.click();
+      })()`);
+      await settle(300);
+      await win.webContents.executeJavaScript(`(() => {
+        const btn = Array.from(document.querySelectorAll('button')).find((b) => /Mission Control/i.test(b.innerText || ''));
+        if (btn) btn.click();
+      })()`);
+      await settle(250);
+      const mcFound = await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-testid="mission-control-section"]'))`);
+      await snap('29-mission-control-light.png');
+      await win.webContents.executeJavaScript(`(() => {
+        const btn = Array.from(document.querySelectorAll('button')).find((b) => /Scheduled Tasks/i.test(b.innerText || ''));
+        if (btn) btn.click();
+      })()`);
+      await settle(250);
+      const schedFound = await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-testid="scheduled-tasks-section"]'))`);
+
+      uiE2eResults.newSurfacesAudit = {
+        wsTriggerFound,
+        wsPopoverOpen,
+        timelineToggleWorked: beforeExp !== afterExp && afterExp === 'true',
+        vsLightFound,
+        vsDarkFound,
+        mcFound,
+        schedFound,
+        pass: Boolean(wsTriggerFound && wsPopoverOpen && beforeExp !== afterExp && vsLightFound && vsDarkFound && mcFound && schedFound)
+      };
+    }
   } catch (err) {
     consoleLogs.push({ level: 3, message: 'Audit error: ' + err.message });
     uiE2eResults.error = err.message;
@@ -1557,8 +1754,11 @@ function registerIpc() {
       profiles,
       prompt: payload.prompt,
       preference: payload.preference,
+      effort: payload.effort || 'standard',
       activeGeminiTier: activeTier,
-      hasImage: Boolean(payload.hasImage)
+      hasImage: Boolean(payload.hasImage),
+      hasDocuments: Boolean(payload.hasDocuments),
+      allowOcrFallback: Boolean(payload.allowOcrFallback)
     });
   });
   ipcMain.handle('engine:mcp', async (_e, directory) => {
@@ -1590,11 +1790,101 @@ function registerIpc() {
   ipcMain.handle('chat:interrupt', async (_e, sessionID) => bridge.interruptSession(sessionID));
   ipcMain.handle('chat:send-prompt', async (_e, payload) => bridge.sendPromptAndWait(payload));
 
-  // Orchestrator, Side Agents & Artifacts
-  ipcMain.handle('orchestrator:run', async (_e, payload) => {
+  ipcMain.handle('chat:fork-session', async (_e, payload = {}) => {
     try {
-      return await orchestrator.runTask(payload);
-} catch (err) {
+      if (!bridge || !bridge.started) return { ok: false, error: 'Engine not ready.' };
+      const { sourceSessionId, upToMessageId, projectDir, title, linkedWorkspaces = [] } = payload;
+      const messages = sourceSessionId ? await bridge.getMessages(sourceSessionId).catch(() => []) : [];
+      let sliced = Array.isArray(messages) ? messages : [];
+      if (upToMessageId) {
+        const idx = sliced.findIndex((m) => m.id === upToMessageId);
+        if (idx >= 0) sliced = sliced.slice(0, idx + 1);
+      }
+      const summaryLines = sliced.slice(-16).map((m) => {
+        const role = m.type === 'user' ? 'User' : 'Assistant';
+        const txt = Array.isArray(m.content)
+          ? m.content.filter((p) => p?.type === 'text' && p.text).map((p) => p.text).join('\n')
+          : String(m.text || m.metadata?.displayPrompt || '');
+        const clean = txt.replace(/\s+/g, ' ').trim().slice(0, 320);
+        return clean ? `- **${role}:** ${clean}` : '';
+      }).filter(Boolean);
+      const newSession = await bridge.createSession({
+        title: title || `Forked chat (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+        directory: projectDir || APP_ROOT
+      });
+      if (newSession?.id && store && Array.isArray(linkedWorkspaces) && linkedWorkspaces.length > 0) {
+        const curSettings = store.getState().settings || {};
+        const map = { ...(curSettings.sessionLinkedProjectsBySession || {}) };
+        map[newSession.id] = linkedWorkspaces;
+        store.updateState({ settings: { ...curSettings, sessionLinkedProjectsBySession: map } });
+      }
+      const handoffContext = summaryLines.length > 0
+        ? `[Forked conversation context from previous thread (${sliced.length} messages)]:\n${summaryLines.join('\n')}`
+        : '';
+      return { ok: true, session: newSession, forkedMessageCount: sliced.length, handoffContext };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not fork session.' };
+    }
+  });
+
+  ipcMain.handle('chat:compact-session', async (_e, payload = {}) => {
+    try {
+      if (!bridge || !bridge.started) return { ok: false, error: 'Engine not ready.' };
+      const { sessionID, projectDir } = payload;
+      const messages = sessionID ? await bridge.getMessages(sessionID).catch(() => []) : [];
+      const arr = Array.isArray(messages) ? messages : [];
+      if (arr.length === 0) {
+        return { ok: true, summary: 'Conversation is empty — nothing to compact.', messageCount: 0, estimatedTokensSaved: 0 };
+      }
+      const userGoals = [];
+      const touchedFiles = new Set();
+      let rawChars = 0;
+      for (const m of arr) {
+        const txt = Array.isArray(m.content)
+          ? m.content.filter((p) => p?.type === 'text' && p.text).map((p) => p.text).join('\n')
+          : String(m.text || m.metadata?.displayPrompt || '');
+        rawChars += txt.length;
+        if (m.type === 'user') {
+          const clean = String(m.metadata?.displayPrompt || txt).replace(/\s+/g, ' ').trim();
+          if (clean && !clean.startsWith('[Gravity Studio local tool result]')) userGoals.push(clean.slice(0, 140));
+        }
+        if (Array.isArray(m.content)) {
+          for (const p of m.content) {
+            const fp = p?.state?.input?.path || p?.state?.input?.filePath;
+            if (fp) touchedFiles.add(path.basename(String(fp)));
+          }
+        }
+      }
+      const compactSummary = [
+        `### Compacted Context Summary (${arr.length} messages)`,
+        userGoals.length ? `**Goals / Requests:**\n${userGoals.slice(-6).map((g) => `- ${g}`).join('\n')}` : '',
+        touchedFiles.size ? `**Files Touched:** ${Array.from(touchedFiles).slice(0, 15).join(', ')}` : ''
+      ].filter(Boolean).join('\n\n');
+      const newSession = await bridge.createSession({
+        title: `Compacted chat (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+        directory: projectDir || APP_ROOT
+      });
+      const estimatedTokensSaved = Math.max(0, Math.round((rawChars - compactSummary.length) / 4));
+      return { ok: true, session: newSession, summary: compactSummary, messageCount: arr.length, estimatedTokensSaved };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not compact session.' };
+    }
+  });
+
+  // Orchestrator, Side Agents & Artifacts
+  ipcMain.handle('orchestrator:run', async (_e, payload = {}) => {
+    try {
+      const safeAdditional = resolveAuthorizedWorkspaces(payload.projectDir, payload.additionalWorkspaces);
+      const vaultState = geminiVault?.getPublicState?.();
+      return await orchestrator.runTask({
+        ...payload,
+        additionalWorkspaces: safeAdditional,
+        readOnlyWorkspace: Boolean(payload?.readOnlyWorkspace),
+        customVerifyCommand: typeof payload?.customVerifyCommand === 'string' ? payload.customVerifyCommand.trim() : '',
+        connectedRunContext: payload?.connectedRunContext || null,
+        paidAutoFallbackEnabled: Boolean(vaultState?.paidAutoFallback)
+      });
+    } catch (err) {
       console.error('[orchestrator:run]', err);
       return {
         ok: false,
@@ -1602,8 +1892,11 @@ function registerIpc() {
       };
     }
   });
-  ipcMain.handle('orchestrator:approve-plan', async (_e, { runId, approved, feedback }) =>
-    orchestrator.resolvePlanApproval(runId, { approved, feedback })
+  ipcMain.handle('orchestrator:approve-plan', async (_e, { runId, approved, action, feedback }) =>
+    orchestrator.resolvePlanApproval(runId, { approved, action, feedback })
+  );
+  ipcMain.handle('orchestrator:inject-followup', async (_e, payload = {}) =>
+    orchestrator.injectMidRunFollowUp(payload)
   );
   ipcMain.handle('orchestrator:cancel', async (_e, runId) => orchestrator.cancelRun(runId));
   ipcMain.handle('orchestrator:list-runs', async (_e, projectDir) =>
@@ -1615,15 +1908,150 @@ function registerIpc() {
   ipcMain.handle('side-agents:clear', async (_e, projectDir) =>
     orchestrator.clearSideAgents(projectDir)
   );
-  ipcMain.handle('side-agents:spawn', async (_e, payload) =>
-    orchestrator.spawnSideAgent(payload)
-  );
+  ipcMain.handle('side-agents:spawn', async (_e, payload = {}) => {
+    const safeAdditional = resolveAuthorizedWorkspaces(payload.projectDir, payload.additionalWorkspaces);
+    const vaultState = geminiVault?.getPublicState?.();
+    return orchestrator.spawnSideAgent({
+      ...payload,
+      additionalWorkspaces: safeAdditional,
+      paidAutoFallbackEnabled: Boolean(vaultState?.paidAutoFallback)
+    });
+  });
   ipcMain.handle('side-agents:message', async (_e, payload) =>
     orchestrator.messageSideAgent(payload)
   );
   ipcMain.handle('side-agents:stop', async (_e, sideAgentId) =>
     orchestrator.stopSideAgent(sideAgentId)
   );
+
+  // /swarm — Coordinated Multi-Agent Swarm Board
+  ipcMain.handle('swarm:start', async (_e, payload = {}) => {
+    try {
+      if (!swarmEngine) return { ok: false, error: 'Swarm engine is not ready yet.' };
+      const activeTier = geminiVault?.getPublicState?.()?.activeTier === 'paid' ? 'paid' : 'free';
+      const allowPaidModels =
+        payload.allowPaidModels === false ? false : Boolean(payload.allowPaidModels && activeTier === 'paid');
+      const modRes = await listEnrichedModels(payload.projectDir).catch(() => ({ models: [] }));
+      const availableModels = Array.isArray(modRes?.models) ? modRes.models : [];
+      const safeAdditional = resolveAuthorizedWorkspaces(payload.projectDir, payload.additionalWorkspaces);
+      const vaultState = geminiVault?.getPublicState?.();
+      return await swarmEngine.startSwarm({
+        ...payload,
+        additionalWorkspaces: safeAdditional,
+        availableModels,
+        allowPaidModels,
+        paidAutoFallbackEnabled: Boolean(vaultState?.paidAutoFallback)
+      });
+    } catch (err) {
+      console.error('[swarm:start]', err);
+      return { ok: false, error: err?.message || 'Could not start swarm.' };
+    }
+  });
+  ipcMain.handle('swarm:list', async (_e, opts = {}) => {
+    try {
+      return swarmEngine ? swarmEngine.listSwarms(opts || {}) : [];
+    } catch {
+      return [];
+    }
+  });
+  ipcMain.handle('swarm:get', async (_e, swarmId) => {
+    try {
+      return swarmEngine ? swarmEngine.getSwarm(swarmId) : null;
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle('swarm:message', async (_e, payload = {}) => {
+    try {
+      return swarmEngine ? await swarmEngine.messageWorker(payload) : { ok: false, error: 'Swarm engine not ready.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not message swarm worker.' };
+    }
+  });
+  ipcMain.handle('swarm:add-worker', async (_e, payload = {}) => {
+    try {
+      return swarmEngine ? await swarmEngine.addWorker(payload) : { ok: false, error: 'Swarm engine not ready.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not add swarm worker.' };
+    }
+  });
+  ipcMain.handle('swarm:stop-worker', async (_e, { swarmId, workerName } = {}) => {
+    try {
+      return swarmEngine ? await swarmEngine.stopWorker(swarmId, workerName) : { ok: false, error: 'Swarm engine not ready.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not stop worker.' };
+    }
+  });
+  ipcMain.handle('swarm:stop', async (_e, swarmId) => {
+    try {
+      return swarmEngine ? await swarmEngine.stopSwarm(swarmId) : { ok: false, error: 'Swarm engine not ready.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not stop swarm.' };
+    }
+  });
+  ipcMain.handle('swarm:clear', async (_e, projectDir) => {
+    try {
+      return swarmEngine ? swarmEngine.clearSwarms(projectDir || '') : { ok: true, remaining: 0 };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not clear swarms.' };
+    }
+  });
+
+  // /learn — Persistent Rules, Memory & Skill Capture
+  ipcMain.handle('learn:save', async (_e, payload = {}) => {
+    try {
+      return learnEngine ? learnEngine.saveLearning(payload) : { ok: false, error: 'Learn engine not ready.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not save learning.' };
+    }
+  });
+  ipcMain.handle('learn:list', async (_e, opts = {}) => {
+    try {
+      return learnEngine ? learnEngine.listLearnings(opts || {}) : [];
+    } catch {
+      return [];
+    }
+  });
+  ipcMain.handle('learn:toggle', async (_e, { id, enabled } = {}) => {
+    try {
+      return learnEngine ? learnEngine.toggleLearning(id, enabled) : { ok: false, error: 'Learn engine not ready.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not toggle learning.' };
+    }
+  });
+  ipcMain.handle('learn:update', async (_e, { id, patch } = {}) => {
+    try {
+      return learnEngine ? learnEngine.updateLearning(id, patch || {}) : { ok: false, error: 'Learn engine not ready.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not update learning.' };
+    }
+  });
+  ipcMain.handle('learn:delete', async (_e, id) => {
+    try {
+      return learnEngine ? learnEngine.deleteLearning(id) : { ok: false, error: 'Learn engine not ready.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not delete learning.' };
+    }
+  });
+  ipcMain.handle('learn:extract', async (_e, payload = {}) => {
+    try {
+      if (!learnEngine) return { ok: false, candidates: [], error: 'Learn engine not ready.' };
+      const activeTier = geminiVault?.getPublicState?.()?.activeTier === 'paid' ? 'paid' : 'free';
+      const allowPaidModels =
+        payload.allowPaidModels === false ? false : Boolean(payload.allowPaidModels && activeTier === 'paid');
+      return await learnEngine.extractCandidatesFromMessages({
+        messages: payload.messages || [],
+        projectDir: payload.projectDir || null,
+        bridge,
+        model: payload.model || null,
+        allowPaidModels,
+        networkPreference: payload.networkPreference || 'either',
+        useModel: Boolean(payload.useModel)
+      });
+    } catch (err) {
+      return { ok: false, candidates: [], error: err?.message || 'Could not extract lessons.' };
+    }
+  });
   ipcMain.handle('artifacts:list', async (_e, projectDir) => store.listArtifacts(projectDir));
   ipcMain.handle('artifacts:save', async (_e, { projectDir, title, kind, content }) =>
     store.saveArtifact(projectDir, { title, kind, content })
@@ -1699,7 +2127,17 @@ function registerIpc() {
   });
 
   ipcMain.handle('store:get-state', async () => store.getState());
-  ipcMain.handle('store:update-state', async (_e, patch) => store.updateState(patch));
+  ipcMain.handle('store:update-state', async (_e, patch) => {
+    const next = store.updateState(patch);
+    if (patch && Array.isArray(patch.projects)) {
+      try {
+        integrations.ensureGravityToolsMcpConfigured({
+          authorizedRoots: patch.projects.map((p) => p?.path).filter(Boolean)
+        });
+      } catch {}
+    }
+    return next;
+  });
 
   ipcMain.handle('dialog:pick-folder', async () => {
     const res = await dialog.showOpenDialog(mainWindow, {
@@ -1709,6 +2147,180 @@ function registerIpc() {
     if (res.canceled || !res.filePaths || res.filePaths.length === 0) return null;
     return res.filePaths[0];
   });
+
+  ipcMain.handle('dialog:pick-files', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile', 'multiSelections'],
+      title: 'Attach Files or Images',
+      filters: [
+        {
+          name: 'Supported Files (Images, Video, Audio, PDF, Office, Slides, ZIP, Text, Code)',
+          extensions: [
+            'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'svg',
+            'mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'mp3', 'wav', 'm4a',
+            'pdf', 'docx', 'pptx', 'xlsx', 'xlsm', 'xls', 'csv', 'tsv', 'zip',
+            'txt', 'md', 'json', 'eml', 'rtf', 'ics',
+            'html', 'htm', 'css', 'js', 'jsx', 'ts', 'tsx', 'cjs', 'mjs',
+            'py', 'xml', 'yaml', 'yml', 'log', 'sql'
+          ]
+        },
+        { name: 'Videos & Audio', extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'mp3', 'wav', 'm4a'] },
+        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'svg'] },
+        { name: 'Documents (PDF, Word, PowerPoint, Excel, CSV)', extensions: ['pdf', 'docx', 'pptx', 'xlsx', 'xlsm', 'xls', 'csv', 'tsv', 'txt', 'md'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) return [];
+    const staged = [];
+    const errors = [];
+    for (const fp of res.filePaths.slice(0, attachmentProcessor.MAX_ATTACHMENTS)) {
+      try {
+        staged.push(attachmentProcessor.stageAttachment({ path: fp, sessionId: 'composer' }));
+      } catch (err) {
+        errors.push({ name: path.basename(fp), error: err?.message || String(err) });
+      }
+    }
+    return { attachments: staged, errors };
+  });
+
+  ipcMain.handle('attachments:stage', async (_e, items = []) => {
+    const staged = [];
+    const errors = [];
+    for (const item of (Array.isArray(items) ? items : []).slice(0, attachmentProcessor.MAX_ATTACHMENTS)) {
+      try {
+        staged.push(
+          attachmentProcessor.stageAttachment({
+            name: item?.name,
+            path: item?.path,
+            dataUrl: item?.dataUrl,
+            mime: item?.mime,
+            sessionId: item?.sessionId || 'composer'
+          })
+        );
+      } catch (err) {
+        errors.push({ name: item?.name || 'file', error: err?.message || String(err) });
+      }
+    }
+    return { attachments: staged, errors };
+  });
+
+  ipcMain.handle('attachments:read-preview', async (_e, stagedPath) => {
+    const safePath = assertSafeWorkspaceFileAccess(stagedPath, { allowReadOnlyArtifact: true });
+    if (!fs.existsSync(safePath)) throw new Error('Attachment file not found');
+    const stat = fs.statSync(safePath);
+    const name = path.basename(safePath);
+    const mime = attachmentProcessor.detectMime(name);
+    const kind = attachmentProcessor.detectKind(name, mime);
+    if (kind === 'image' && stat.size <= 12 * 1024 * 1024) {
+      const buf = fs.readFileSync(safePath);
+      return { ok: true, kind, name, mime, sizeBytes: stat.size, dataUrl: `data:${mime};base64,${buf.toString('base64')}` };
+    }
+    if (kind === 'video') {
+      const probe = await videoEngine.probeVideo(safePath, { frames: 4 }).catch(() => null);
+      const mediaUrl = `gravity-media://file?path=${encodeURIComponent(safePath)}`;
+      return {
+        ok: true,
+        kind,
+        name,
+        mime,
+        sizeBytes: stat.size,
+        mediaUrl,
+        durationSec: probe?.durationSec,
+        width: probe?.width,
+        height: probe?.height,
+        text: probe?.ok
+          ? `${probe.width}x${probe.height} · ${probe.durationSec}s · ${probe.fps}fps · ${probe.hasAudio ? `audio:${probe.audioCodec}` : 'silent'} · motion:${probe.motionDelta}`
+          : '',
+        error: probe?.ok === false ? probe.error : undefined
+      };
+    }
+    if (kind === 'audio') {
+      return {
+        ok: true,
+        kind,
+        name,
+        mime,
+        sizeBytes: stat.size,
+        mediaUrl: `gravity-media://file?path=${encodeURIComponent(safePath)}`,
+        text: `Audio file · ${attachmentProcessor.formatBytes(stat.size)}`
+      };
+    }
+    if (kind === 'pdf') {
+      const res = await docEngine.extractPdfText(safePath).catch(() => null);
+      return {
+        ok: Boolean(res?.ok),
+        kind,
+        name,
+        mime,
+        sizeBytes: stat.size,
+        pageCount: res?.pageCount,
+        text: String(res?.text || '').slice(0, 12000),
+        error: res?.ok ? undefined : res?.error
+      };
+    }
+    if (kind === 'docx') {
+      const res = await docEngine.readDocx(safePath).catch(() => null);
+      return {
+        ok: Boolean(res?.ok),
+        kind,
+        name,
+        mime,
+        sizeBytes: stat.size,
+        text: String(res?.orderedMarkdown || res?.text || '').slice(0, 14000),
+        error: res?.ok ? undefined : res?.error
+      };
+    }
+    if (kind === 'pptx') {
+      const res = await docEngine.readPptx(safePath).catch(() => null);
+      return {
+        ok: Boolean(res?.ok),
+        kind,
+        name,
+        mime,
+        sizeBytes: stat.size,
+        text: String(res?.text || '').slice(0, 14000),
+        error: res?.ok ? undefined : res?.error
+      };
+    }
+    if (kind === 'zip') {
+      const res = await docEngine.inspectZip(safePath).catch(() => null);
+      return {
+        ok: Boolean(res?.ok),
+        kind,
+        name,
+        mime,
+        sizeBytes: stat.size,
+        text: res?.ok
+          ? `${res.entryCount} entries (${attachmentProcessor.formatBytes(res.totalUncompressedBytes)} uncompressed)\n\n${(res.entries || []).slice(0, 120).map((e) => `- ${e.name}`).join('\n')}`
+          : '',
+        error: res?.ok ? undefined : res?.error
+      };
+    }
+    if (kind === 'xlsx') {
+      const res = await docEngine.readXlsx(safePath, { maxRows: 80 }).catch(() => null);
+      return {
+        ok: Boolean(res?.ok),
+        kind,
+        name,
+        mime,
+        sizeBytes: stat.size,
+        sheetCount: res?.sheets?.length,
+        text: Array.isArray(res?.sheets)
+          ? res.sheets.map((s) => `## ${s.name} (${s.rowCount ?? s.rows?.length ?? 0} rows)\n${(s.rows || []).slice(0, 30).map((r) => r.join(' | ')).join('\n')}`).join('\n\n').slice(0, 14000)
+          : '',
+        error: res?.ok ? undefined : res?.error
+      };
+    }
+    if (['text', 'code', 'csv'].includes(kind) && stat.size <= 2 * 1024 * 1024) {
+      return { ok: true, kind, name, mime, sizeBytes: stat.size, text: fs.readFileSync(safePath, 'utf8').slice(0, 12000) };
+    }
+    return { ok: true, kind, name, mime, sizeBytes: stat.size, text: '' };
+  });
+
+  ipcMain.handle('quick-chats:info', async () => ({
+    dir: store.getQuickChatsDir(),
+    outputsDir: QUICK_CHATS_OUTPUTS_DIR
+  }));
 
   ipcMain.handle('skills:list', async (_e, projectDir) => {
     const localSkills = store.listSkills(projectDir);
@@ -1741,8 +2353,14 @@ function registerIpc() {
   ipcMain.handle('skills:save', async (_e, payload) => store.saveSkill(payload));
   ipcMain.handle('skills:delete', async (_e, filePath) => store.deleteSkill(filePath));
 
-  ipcMain.handle('files:list', async (_e, dirPath) => store.listFiles(dirPath));
-  ipcMain.handle('files:index', async (_e, dirPath) => store.listAllWorkspaceFiles(dirPath));
+  ipcMain.handle('files:list', async (_e, dirPath) => {
+    const safeDir = assertSafeWorkspaceFileAccess(dirPath, { allowReadOnlyArtifact: true });
+    return store.listFiles(safeDir);
+  });
+  ipcMain.handle('files:index', async (_e, dirPath) => {
+    const safeDir = assertSafeWorkspaceFileAccess(dirPath, { allowReadOnlyArtifact: true });
+    return store.listAllWorkspaceFiles(safeDir);
+  });
   ipcMain.handle('files:read', async (_e, filePath) => {
     const safePath = assertSafeWorkspaceFileAccess(filePath, { allowReadOnlyArtifact: true });
     return store.readTextFile(safePath);
@@ -2027,6 +2645,170 @@ function registerIpc() {
     docEngine.readDocx(assertSafeWorkspaceFileAccess(inputPath, { allowReadOnlyArtifact: true }))
   );
 
+  // Scheduled Tasks / Automations
+  ipcMain.handle('schedule:list', async (_e, projectDir) => (schedulerEngine ? schedulerEngine.list(projectDir) : []));
+  ipcMain.handle('schedule:create', async (_e, payload) => (schedulerEngine ? schedulerEngine.create(payload) : { ok: false, error: 'Scheduler not ready.' }));
+  ipcMain.handle('schedule:update', async (_e, { id, patch } = {}) => (schedulerEngine ? schedulerEngine.update(id, patch) : { ok: false, error: 'Scheduler not ready.' }));
+  ipcMain.handle('schedule:toggle', async (_e, { id, enabled } = {}) => (schedulerEngine ? schedulerEngine.toggle(id, enabled) : { ok: false, error: 'Scheduler not ready.' }));
+  ipcMain.handle('schedule:delete', async (_e, id) => (schedulerEngine ? schedulerEngine.remove(id) : { ok: false, error: 'Scheduler not ready.' }));
+  ipcMain.handle('schedule:run-now', async (_e, id) => (schedulerEngine ? schedulerEngine.runNow(id) : { ok: false, error: 'Scheduler not ready.' }));
+
+  // Dedicated Video Production Studio IPC
+  ipcMain.handle('video:studio-status', async (_e, projectDir = '') => {
+    const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+    return videoEngine.getVideoStudioStatus(projectDir, regDirs);
+  });
+  ipcMain.handle('video:list-assets', async (_e, projectDir = '') => {
+    const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+    return videoEngine.listStudioAssets(projectDir, regDirs);
+  });
+  ipcMain.handle('video:list-outputs', async (_e, projectDirs = []) => {
+    const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+    const studioDir = videoEngine.resolveStudioDir('', regDirs);
+    const allDirs = Array.from(new Set([...(Array.isArray(projectDirs) ? projectDirs : []), ...(studioDir ? [studioDir] : []), QUICK_CHATS_OUTPUTS_DIR].filter(Boolean)));
+    return videoEngine.listRecentVideoOutputs(allDirs);
+  });
+  ipcMain.handle('video:probe', async (_e, { inputPath, contactSheetPath = '', frames = 6 } = {}) => {
+    try {
+      const safeIn = assertSafeWorkspaceFileAccess(inputPath, { allowReadOnlyArtifact: true });
+      const safeCs = contactSheetPath ? assertSafeWorkspaceFileAccess(contactSheetPath, { allowReadOnlyArtifact: false }) : '';
+      return await videoEngine.probeVideo(safeIn, { contactSheetPath: safeCs, frames });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:run-op', async (_e, payload = {}) => {
+    try {
+      const safeIn = payload.inputPath ? assertSafeWorkspaceFileAccess(payload.inputPath, { allowReadOnlyArtifact: true }) : '';
+      const safeOut = payload.outputPath ? assertSafeWorkspaceFileAccess(payload.outputPath, { allowReadOnlyArtifact: false }) : '';
+      const safeProj = payload.projectDir ? assertSafeWorkspaceFileAccess(payload.projectDir, { allowReadOnlyArtifact: false }) : '';
+      const rawOpts = payload.options && typeof payload.options === 'object' ? { ...payload.options } : {};
+      const optReadPathKeys = ['lutPath', 'lut', 'music', 'musicPath', 'voiceoverPath', 'srtPath', 'propsPath', 'specPath', 'imagePath', 'referencePath', 'subtitlesPath'];
+      const optWritePathKeys = ['exportSrtPath', 'contactSheetPath', 'output', 'outputPath'];
+      for (const k of optReadPathKeys) {
+        if (typeof rawOpts[k] === 'string' && rawOpts[k].trim()) {
+          rawOpts[k] = assertSafeWorkspaceFileAccess(rawOpts[k], { allowReadOnlyArtifact: true });
+        }
+      }
+      for (const k of optWritePathKeys) {
+        if (typeof rawOpts[k] === 'string' && rawOpts[k].trim()) {
+          rawOpts[k] = assertSafeWorkspaceFileAccess(rawOpts[k], { allowReadOnlyArtifact: false });
+        }
+      }
+      if (Array.isArray(rawOpts.inputs)) {
+        rawOpts.inputs = rawOpts.inputs.map((p) => assertSafeWorkspaceFileAccess(p, { allowReadOnlyArtifact: true }));
+      }
+      return await videoEngine.runQuickVideoOp({
+        op: payload.op,
+        inputPath: safeIn,
+        outputPath: safeOut,
+        options: rawOpts,
+        projectDir: safeProj,
+        jobId: payload.jobId || `vid-${Date.now()}`,
+        onProgress: (p) => emitToRenderer({ type: 'video-job-progress', ...p })
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:render-html', async (_e, payload = {}) => {
+    try {
+      const safeHtml = assertSafeWorkspaceFileAccess(payload.htmlPath, { allowReadOnlyArtifact: true });
+      const safeOut = assertSafeWorkspaceFileAccess(payload.outputPath, { allowReadOnlyArtifact: false });
+      return await renderHtmlSceneToMp4({
+        BrowserWindow,
+        htmlPath: safeHtml,
+        outputPath: safeOut,
+        width: payload.width || 1280,
+        height: payload.height || 720,
+        fps: payload.fps || 24,
+        durationSec: payload.durationSec || 4
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:run-qa', async (_e, { inputPath, allowSilent = false, profile = '', referencePath = '', subtitlesPath = '' } = {}) => {
+    try {
+      const safeIn = assertSafeWorkspaceFileAccess(inputPath, { allowReadOnlyArtifact: true });
+      const safeRef = referencePath ? assertSafeWorkspaceFileAccess(referencePath, { allowReadOnlyArtifact: true }) : '';
+      const safeSub = subtitlesPath ? assertSafeWorkspaceFileAccess(subtitlesPath, { allowReadOnlyArtifact: true }) : '';
+      return await videoEngine.runQaInspector(safeIn, {
+        allowSilent: Boolean(allowSilent),
+        profile: profile || '',
+        referencePath: safeRef,
+        subtitlesPath: safeSub
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:cancel-job', async (_e, jobId) => videoEngine.cancelVideoJob(jobId));
+  ipcMain.handle('video:pick-clip', async () => {
+    try {
+      const res = await dialog.showOpenDialog(mainWindow, {
+        properties: ['openFile'],
+        title: 'Choose a Video Clip',
+        filters: [
+          { name: 'Video Files', extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'gif'] },
+          { name: 'Audio Files', extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg'] },
+          { name: 'All Files', extensions: ['*'] }
+        ]
+      });
+      if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+        return { ok: true, canceled: true, attachments: [], errors: [] };
+      }
+      const staged = [];
+      const errors = [];
+      for (const fp of res.filePaths.slice(0, 4)) {
+        try {
+          staged.push(attachmentProcessor.stageAttachment({ path: fp, sessionId: 'video-studio' }));
+        } catch (err) {
+          errors.push({ name: path.basename(fp), error: err?.message || String(err) });
+        }
+      }
+      return { ok: staged.length > 0, canceled: false, attachments: staged, errors };
+    } catch (err) {
+      return { ok: false, canceled: false, attachments: [], errors: [{ name: 'dialog', error: err?.message || String(err) }] };
+    }
+  });
+  ipcMain.handle('video:read-qa-report', async (_e, { reportPath = '', inputPath = '' } = {}) => {
+    try {
+      const safeReport = reportPath ? assertSafeWorkspaceFileAccess(reportPath, { allowReadOnlyArtifact: true }) : '';
+      const safeIn = inputPath ? assertSafeWorkspaceFileAccess(inputPath, { allowReadOnlyArtifact: true }) : '';
+      return videoEngine.readQaReport({ reportPath: safeReport, inputPath: safeIn });
+    } catch (err) {
+      return { ok: false, report: null, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:get-presets-and-brands', async (_e, projectDir = '') => {
+    try {
+      const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+      const safeProj = projectDir ? assertSafeWorkspaceFileAccess(projectDir, { allowReadOnlyArtifact: true }) : '';
+      return videoEngine.listBrandsAndPresets(safeProj, regDirs);
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err), brands: [], qaProfiles: [], presets: [], luts: [], remotionCompositions: [] };
+    }
+  });
+  ipcMain.handle('video:export-otio', async (_e, { inputPath = '', specPath = '', outputPath = '', projectDir = '', jobId = null } = {}) => {
+    try {
+      const safeIn = inputPath ? assertSafeWorkspaceFileAccess(inputPath, { allowReadOnlyArtifact: true }) : '';
+      const safeSpec = specPath ? assertSafeWorkspaceFileAccess(specPath, { allowReadOnlyArtifact: true }) : '';
+      const safeOut = outputPath ? assertSafeWorkspaceFileAccess(outputPath, { allowReadOnlyArtifact: false }) : '';
+      const safeProj = projectDir ? assertSafeWorkspaceFileAccess(projectDir, { allowReadOnlyArtifact: false }) : '';
+      return await videoEngine.exportOtio({
+        inputPath: safeIn,
+        specPath: safeSpec,
+        outputPath: safeOut,
+        projectDir: safeProj,
+        jobId: jobId || `otio-${Date.now()}`,
+        onProgress: (p) => emitToRenderer({ type: 'video-job-progress', ...p })
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
   ipcMain.handle('shell:open-external', async (_e, url) => {
     if (url && /^https?:\/\//i.test(url)) {
       await shell.openExternal(url);
@@ -2150,6 +2932,48 @@ function registerIpc() {
     return res;
   });
   ipcMain.handle('plugins:github-login', async () => integrations.launchGitHubBrowserLogin());
+  ipcMain.handle('plugins:google-drive-save-client', async (_e, { rawJson, directory } = {}) => {
+    const targetDir = directory || APP_ROOT;
+    try {
+      return await integrations.saveGoogleDriveOAuthClient(rawJson, {
+        bridge,
+        directory: targetDir
+      });
+    } catch (err) {
+      return { ok: false, error: integrations.sanitizeErrorText(err?.message || 'Invalid OAuth client JSON.') };
+    }
+  });
+  ipcMain.handle('plugins:google-drive-login', async (_e, { directory } = {}) => {
+    const targetDir = directory || APP_ROOT;
+    const res = await integrations.launchGoogleDriveBrowserLogin({
+      openExternal: (url) => shell.openExternal(url),
+      bridge,
+      directory: targetDir
+    });
+    if (res?.ok && (await restartBridgeIfIdle())) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const refreshed = await integrations.listPlugins({
+        bridge,
+        directory: targetDir,
+        liveProbe: true
+      });
+      return { ...res, ...refreshed, needsRestart: false, autoRestarted: true };
+    }
+    return res;
+  });
+  ipcMain.handle('plugins:google-drive-disconnect', async (_e, { directory } = {}) => {
+    const targetDir = directory || APP_ROOT;
+    const res = await integrations.disconnectGoogleDrive({ bridge, directory: targetDir });
+    if (res?.ok && (await restartBridgeIfIdle())) {
+      const refreshed = await integrations.listPlugins({
+        bridge,
+        directory: targetDir,
+        liveProbe: false
+      });
+      return { ...res, ...refreshed, needsRestart: false, autoRestarted: true };
+    }
+    return res;
+  });
   ipcMain.handle('plugins:add-custom', async (_e, payload) => {
     const targetDir = (payload && payload.directory) || APP_ROOT;
     const res = await integrations.addCustomMcp(payload, {
@@ -2333,6 +3157,79 @@ function registerIpc() {
 }
 
 app.whenReady().then(async () => {
+  // Safe local byte-range media streaming for in-chat <video>/<audio> players
+  try {
+    protocol.handle('gravity-media', async (request) => {
+      try {
+        const u = new URL(request.url);
+        const rawPath = u.searchParams.get('path') || '';
+        const safePath = assertSafeWorkspaceFileAccess(rawPath, { allowReadOnlyArtifact: true });
+        let stat;
+        try {
+          stat = await fs.promises.stat(safePath);
+        } catch {
+          return new Response('Not found', { status: 404 });
+        }
+        const mime = attachmentProcessor.detectMime(path.basename(safePath));
+        const total = stat.size;
+        if (total === 0) {
+          return new Response(Buffer.alloc(0), {
+            status: 200,
+            headers: {
+              'Content-Type': mime,
+              'Content-Length': '0',
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'no-store'
+            }
+          });
+        }
+        const range = request.headers.get('range');
+        if (range) {
+          const MAX_CHUNK = 4 * 1024 * 1024;
+          const m = range.match(/bytes=(\d*)-(\d*)/i);
+          const rawStart = m && m[1] ? parseInt(m[1], 10) : 0;
+          const requestedEnd = m && m[2] ? parseInt(m[2], 10) : total - 1;
+          const start = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
+          const clampedEnd = Number.isFinite(requestedEnd) ? requestedEnd : total - 1;
+          const end = Math.min(total - 1, clampedEnd, start + MAX_CHUNK - 1);
+          if (start >= total || end < start) {
+            return new Response('Range Not Satisfiable', {
+              status: 416,
+              headers: {
+                'Content-Range': `bytes */${total}`,
+                'Cache-Control': 'no-store'
+              }
+            });
+          }
+          const chunkSize = end - start + 1;
+          const nodeStream = fs.createReadStream(safePath, { start, end });
+          const webStream = Readable.toWeb(nodeStream);
+          return new Response(webStream, {
+            status: 206,
+            headers: {
+              'Content-Type': mime,
+              'Content-Length': String(chunkSize),
+              'Content-Range': `bytes ${start}-${end}/${total}`,
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'no-store'
+            }
+          });
+        }
+        const fullStream = fs.createReadStream(safePath);
+        return new Response(Readable.toWeb(fullStream), {
+          status: 200,
+          headers: {
+            'Content-Type': mime,
+            'Content-Length': String(total),
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'no-store'
+          }
+        });
+      } catch (err) {
+        return new Response(err?.message || 'Blocked', { status: 403 });
+      }
+    });
+  } catch {}
   // Allow microphone dictation permissions strictly inside Gravity Studio main window
   try {
     const isMainWc = (wc) => Boolean(mainWindow && !mainWindow.isDestroyed() && wc && wc.id === mainWindow.webContents.id);
@@ -2426,6 +3323,48 @@ app.whenReady().then(async () => {
     store,
     onEvent: emitToRenderer
   });
+  learnEngine = new LearnEngine({ store });
+  swarmEngine = new SwarmEngine({
+    bridge,
+    store,
+    orchestrator,
+    onEvent: emitToRenderer
+  });
+  swarmEngine.onChildPermissions = async (sid, perms, ctx = {}) => {
+    orchestrator.childSessionPolicies.set(sid, {
+      preset: orchestrator.getPermissionPolicyForSession(sid) || 'auto',
+      projectDir: ctx.projectDir || '',
+      authorizedWorkspaces: ctx.authorizedWorkspaces || [],
+      readOnly: Boolean(ctx.readOnly),
+      runId: null
+    });
+    try {
+      await orchestrator.enforcePermissionPreset(sid, perms, null, ctx.projectDir || '');
+    } finally {
+      orchestrator.childSessionPolicies.delete(sid);
+    }
+  };
+  schedulerEngine = new SchedulerEngine({
+    onChange: (schedules) => emitToRenderer({ type: 'schedules-updated', schedules }),
+    onTrigger: async (sched) => {
+      if (!bridge?.started) return { ok: false, error: 'Engine not ready yet.' };
+      const sess = await bridge.createSession({
+        title: `[Schedule] ${sched.title}`,
+        directory: sched.projectDir || APP_ROOT
+      });
+      const res = await orchestrator.runTask({
+        sessionID: sess.id,
+        projectDir: sched.projectDir || APP_ROOT,
+        userPrompt: sched.prompt,
+        mode: sched.mode || 'auto',
+        permissionPreset: sched.permissionPreset || 'auto',
+        autoFailover: true,
+        networkPreference: store.getState()?.settings?.autoModelNetworkPreference || 'either'
+      });
+      return { ok: Boolean(res?.ok), summary: res?.ok ? `Completed in session ${sess.id}` : res?.error || 'Failed' };
+    }
+  });
+  if (!isAuditMode) schedulerEngine.start(30_000);
   registerIpc();
   await createWindow();
 
@@ -2446,10 +3385,12 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  if (schedulerEngine) schedulerEngine.stop();
   if (bridge) bridge.stop();
 });
 
 app.on('window-all-closed', () => {
+  if (schedulerEngine) schedulerEngine.stop();
   if (bridge) bridge.stop();
   app.quit();
 });

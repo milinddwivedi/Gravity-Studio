@@ -1,0 +1,43 @@
+{
+  "timestamp": "2026-12-21T16:40:59.428Z",
+  "allowPaidModels": false,
+  "summary": {
+    "total": 2,
+    "passed": 2,
+    "failed": 0
+  },
+  "results": [
+    {
+      "id": "M1",
+      "label": "Quick Chat + 3 files (vision-native free model)",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "elapsedMs": 23683,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "hasClientCode": true,
+        "hasBudget": true,
+        "hasApprovalPin": true,
+        "hasUnits": true,
+        "noImageError": true
+      },
+      "replyPreview": "All three attachments cross-reference cleanly with no conflicts:\n\n1. **CLIENT-CODE** — `NOVA-442`. Confirmed in `badge.png`, which displays `CLIENT-CODE: NOVA-442` inside a blue-bordered box.\n2. **Contract Budget** — **$18,500**. Confirmed in the selectable text of `brief.pdf` (Page 1): `Contract Budget: $18,500`.\n3. **APPROVAL-PIN** — **8819**. Extracted by offline OCR from the embedded stamp image inside `brief.pdf` (Page 1) at 98.4% average confidence (99.3% on the stamp line): `APPROVAL-PIN:8819`.\n4. **Matching Excel units** — **120 units**. In `inventory.xlsx`, sheet `Orders`, the row with `ClientCode = NOVA-442` shows `Units = 120`, `BudgetUSD = 18500`, `Status = Approved`. Only that o"
+    },
+    {
+      "id": "M2",
+      "label": "Quick Chat + 3 files (text-only free model via OCR fallback)",
+      "model": "opencode/nemotron-3.5-lightning-free",
+      "elapsedMs": 22619,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "hasClientCode": true,
+        "hasBudget": true,
+        "hasApprovalPin": true,
+        "hasUnits": true,
+        "noImageError": true
+      },
+      "replyPreview": "Based on the three attached files, here's the cross-referenced analysis:\n\n## Executive Summary\n\nAll three files consistently reference **Client Code: NOVA-442** with a contract budget of **$18,500** and **Approval PIN: 8819**. The Excel inventory sheet confirms **120 units** allocated for this client code.\n\n---\n\n## Detailed Findings\n\n### 1. CLIENT-CODE from the attached image\n- **Source:** `badge.png` (Attachment 1)\n- **OCR Text:** `CLIENT-CODE:NOVA-442`\n- **File:** `M:\\Free and more usage -AG\\gravity-studio\\data\\attachments\\mm-e2e\\1797871212661-0a8a-badge.png`\n\n### 2. Contract Budget from the PDF text\n- **Source:** `brief.pdf` (Attachment 2), Page 1\n- **Text:** `Contract Budget: $18,500`\n- "
+    }
+  ]
+}

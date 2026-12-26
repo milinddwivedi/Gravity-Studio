@@ -20,6 +20,7 @@ import type {
 interface ProjectSettingsModalProps {
   open: boolean;
   project: ProjectItem | null;
+  allProjects?: ProjectItem[];
   currentSettings: ProjectOverrideSettings;
   agents: CustomAgent[];
   onClose: () => void;
@@ -35,6 +36,7 @@ interface ProjectSettingsModalProps {
 export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   open,
   project,
+  allProjects = [],
   currentSettings,
   agents,
   onClose,
@@ -69,7 +71,11 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
       defaultMode: currentSettings?.defaultMode || 'inherit',
       defaultEffort: currentSettings?.defaultEffort || 'inherit',
       defaultPermissionPreset: currentSettings?.defaultPermissionPreset || 'inherit',
-      defaultAgentId: currentSettings?.defaultAgentId || 'auto'
+      defaultAgentId: currentSettings?.defaultAgentId || 'auto',
+      networkPolicy: currentSettings?.networkPolicy || 'inherit',
+      customVerifyCommand: currentSettings?.customVerifyCommand || '',
+      readOnlyWorkspace: Boolean(currentSettings?.readOnlyWorkspace),
+      defaultLinkedProjects: Array.isArray(currentSettings?.defaultLinkedProjects) ? currentSettings.defaultLinkedProjects : []
     });
     setRulesDirty(false);
     setSavedNotice(null);
@@ -239,8 +245,9 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                       }
                     >
                       <option value="inherit">Use Global Toolbar Setting</option>
+                      <option value="auto">Auto (Smart — Recommended)</option>
                       <option value="fast">Fast (Single Model)</option>
-                      <option value="orchestrated">Plan &amp; Build (Recommended)</option>
+                      <option value="orchestrated">Plan &amp; Build</option>
                       <option value="council">Max Team (Parallel)</option>
                     </select>
                   </div>
@@ -310,6 +317,84 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                     </select>
                   </div>
                 </div>
+
+                {/* Network, Read-Only Lock & Default Linked Workspaces */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 10 }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 11.5, fontWeight: 600, marginBottom: 4 }}>
+                      Network Policy
+                    </label>
+                    <select
+                      className="m3-input"
+                      style={{ height: 34, padding: '4px 10px', fontSize: 12.5 }}
+                      value={overrides.networkPolicy || 'inherit'}
+                      onChange={(e) => setOverrides((o) => ({ ...o, networkPolicy: e.target.value as any }))}
+                    >
+                      <option value="inherit">Use Global Setting</option>
+                      <option value="either">Cloud + Local</option>
+                      <option value="online">Cloud Only</option>
+                      <option value="offline">Offline Only (Ollama)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 11.5, fontWeight: 600, marginBottom: 4 }}>
+                      Custom Verify Command
+                    </label>
+                    <input
+                      className="m3-input"
+                      style={{ height: 34, fontSize: 12 }}
+                      placeholder="e.g. npm run test"
+                      value={overrides.customVerifyCommand || ''}
+                      onChange={(e) => setOverrides((o) => ({ ...o, customVerifyCommand: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12, marginTop: 10, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(overrides.readOnlyWorkspace)}
+                    onChange={(e) => setOverrides((o) => ({ ...o, readOnlyWorkspace: e.target.checked }))}
+                  />
+                  <span>Treat this workspace as Read-Only by default (protect from accidental edits)</span>
+                </label>
+
+                {allProjects.filter((p) => p.id !== project.id).length > 0 && (
+                  <div style={{ marginTop: 10 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 4 }}>
+                      Default Linked Projects for New Chats
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {allProjects
+                        .filter((p) => p.id !== project.id)
+                        .map((p) => {
+                          const linked = (overrides.defaultLinkedProjects || []).some((l) => l.projectId === p.id);
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              className={`m3-chip ${linked ? 'active' : ''}`}
+                              style={{ height: 26, fontSize: 11 }}
+                              onClick={() =>
+                                setOverrides((o) => {
+                                  const cur = Array.isArray(o.defaultLinkedProjects) ? o.defaultLinkedProjects : [];
+                                  return {
+                                    ...o,
+                                    defaultLinkedProjects: linked
+                                      ? cur.filter((l) => l.projectId !== p.id)
+                                      : [...cur, { projectId: p.id, access: 'read-write' }]
+                                  };
+                                })
+                              }
+                            >
+                              {linked ? '✓ ' : '+ '}
+                              {p.name}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {canRemove && (

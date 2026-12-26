@@ -334,6 +334,68 @@ export const PluginsView: React.FC<PluginsViewProps> = ({
     }
   };
 
+  const handleGoogleDriveSaveClient = async (rawJson: string) => {
+    setBusyId('google-drive');
+    setFeedback(null);
+    try {
+      const res = await window.gravityAPI.saveGoogleDriveOAuthClient({ rawJson });
+      applyResponse(res);
+      if (!res?.ok) {
+        setFeedback({ text: res?.error || 'Could not save Google OAuth Client JSON.', tone: 'error' });
+        return;
+      }
+      setFeedback({
+        text: 'Google OAuth Desktop Client saved locally (gitignored vault). Click "Sign in with Google" to authorize.',
+        tone: 'success'
+      });
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'Could not save Google OAuth Client JSON.', tone: 'error' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleGoogleDriveLogin = async () => {
+    setBusyId('google-drive');
+    setFeedback({
+      text: 'Opening your browser for Google Drive sign-in… finish authorizing in the browser tab to connect.',
+      tone: 'info'
+    });
+    try {
+      const res = await window.gravityAPI.launchGoogleDriveLogin({});
+      applyResponse(res);
+      if (!res?.ok) {
+        setFeedback({ text: res?.error || 'Google Drive sign-in failed.', tone: 'error' });
+        return;
+      }
+      setFeedback({
+        text: `Google Drive connected${res?.email ? ` as ${res.email}` : ''}${res?.autoRestarted ? ' and synced live to chat.' : ' — Restart Engine to load in active chat.'}`,
+        tone: 'success'
+      });
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'Google Drive sign-in failed.', tone: 'error' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleGoogleDriveDisconnect = async () => {
+    setBusyId('google-drive');
+    setFeedback(null);
+    try {
+      const res = await window.gravityAPI.disconnectGoogleDrive({});
+      applyResponse(res);
+      setFeedback({
+        text: 'Google Drive disconnected and local OAuth tokens cleared.',
+        tone: 'info'
+      });
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'Could not disconnect Google Drive.', tone: 'error' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleAddCustom = async () => {
     setFeedback(null);
     const cleanName = customName.trim();
@@ -396,7 +458,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({
     return p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q);
   });
 
-  const corePlugins = ['github', 'vercel', 'supabase']
+  const corePlugins = ['github', 'vercel', 'supabase', 'google-drive']
     .map((id) => plugins.find((p) => p.id === id))
     .filter((p): p is PluginIntegrationItem => Boolean(p));
 
@@ -933,8 +995,20 @@ export const PluginsView: React.FC<PluginsViewProps> = ({
                 )}
               </div>
 
-              {(p.authType === 'token-and-mcp' || p.authType === 'gh-cli') && (
+              {(p.authType === 'token-and-mcp' || p.authType === 'gh-cli' || p.authType === 'google-oauth') && (
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 'auto' }}>
+                  {p.id === 'google-drive' && !p.connected && (
+                    <button
+                      className="m3-btn m3-btn-tonal"
+                      style={{ height: 32, padding: '0 10px', fontSize: 12, whiteSpace: 'nowrap' }}
+                      onClick={() => {
+                        setSelectedPluginId(p.id);
+                        setSelectedPluginTab('accounts');
+                      }}
+                    >
+                      Sign in / Setup
+                    </button>
+                  )}
                   <div style={{ position: 'relative', flex: 1 }}>
                     <KeyRound
                       size={12}
@@ -992,6 +1066,9 @@ export const PluginsView: React.FC<PluginsViewProps> = ({
         onToggleMcp={handleToggleMcp}
         onConnectToken={(pl, tok) => handleConnectToken(pl, tok)}
         onGitHubLogin={handleGitHubBrowserLogin}
+        onGoogleDriveSaveClient={handleGoogleDriveSaveClient}
+        onGoogleDriveLogin={handleGoogleDriveLogin}
+        onGoogleDriveDisconnect={handleGoogleDriveDisconnect}
         onTestLive={() => load(true)}
         onRunQuickPrompt={(prompt) => {
           onRunQuickPrompt?.(prompt);

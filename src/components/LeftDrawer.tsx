@@ -57,9 +57,13 @@ interface LeftDrawerProps {
   collapsedProjectIds: string[];
   onToggleProjectCollapse: (projectId: string) => void;
   sessions: any[];
+  quickSessions?: any[];
+  activeWorkspaceMode?: 'project' | 'quick';
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
+  onSelectQuickSession?: (id: string) => void;
   onNewChat: (forProjectId?: string) => void;
+  onNewQuickChat?: () => void;
   onDeleteSession: (id: string) => void;
   pinnedSessionIds: string[];
   archivedSessionIds?: string[];
@@ -79,6 +83,8 @@ interface LeftDrawerProps {
   busyProjectIds?: string[];
   busySessionIds?: string[];
   gitInfo?: { isGit: boolean; branch: string; dirtyCount: number };
+  sessionLinkedProjectsBySession?: Record<string, Array<{ projectId: string; access: string }>>;
+  onAttachProjectToChat?: (projectId: string) => void;
 }
 
 export const LeftDrawer: React.FC<LeftDrawerProps> = ({
@@ -95,9 +101,13 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   collapsedProjectIds,
   onToggleProjectCollapse,
   sessions,
+  quickSessions = [],
+  activeWorkspaceMode = 'project',
   activeSessionId,
   onSelectSession,
+  onSelectQuickSession,
   onNewChat,
+  onNewQuickChat,
   onDeleteSession,
   pinnedSessionIds,
   archivedSessionIds = [],
@@ -116,10 +126,13 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   isBusy,
   busyProjectIds = [],
   busySessionIds = [],
-  gitInfo
+  gitInfo,
+  sessionLinkedProjectsBySession = {},
+  onAttachProjectToChat
 }) => {
   const [search, setSearch] = useState('');
   const [projectsSectionCollapsed, setProjectsSectionCollapsed] = useState(false);
+  const [quickSectionCollapsed, setQuickSectionCollapsed] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
@@ -391,6 +404,23 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
           >
             {title}
           </span>
+          {(sessionLinkedProjectsBySession[s.id]?.length || 0) > 0 && (
+            <span
+              title={`${sessionLinkedProjectsBySession[s.id].length} linked project(s) attached to this conversation`}
+              style={{
+                fontSize: 9.5,
+                fontWeight: 700,
+                padding: '0 4px',
+                borderRadius: 9999,
+                background: 'var(--md-sys-color-primary-container)',
+                color: 'var(--md-sys-color-on-primary-container)',
+                flexShrink: 0,
+                lineHeight: '14px'
+              }}
+            >
+              +{sessionLinkedProjectsBySession[s.id].length}
+            </span>
+          )}
         </button>
 
         {/* Right slot: relative timestamp swaps smoothly to Archive + ⋮ on hover */}
@@ -849,8 +879,134 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
         </div>
       )}
 
-      {/* Antigravity Clean Projects & Nested Chats List */}
+      {/* Antigravity Clean Quick Chats + Projects & Nested Chats List */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '6px 8px 12px' }}>
+        {onNewQuickChat && (
+          <div style={{ marginBottom: 10 }}>
+            <div
+              className="ag-hover-reveal-target"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '4px 6px',
+                marginBottom: 2
+              }}
+            >
+              <button
+                onClick={() => setQuickSectionCollapsed((v) => !v)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  border: 'none',
+                  background: 'transparent',
+                  padding: 0,
+                  cursor: 'pointer',
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  color: 'var(--md-sys-color-on-surface-variant)'
+                }}
+              >
+                <Sparkles size={11} color="var(--md-sys-color-primary)" />
+                <span>Quick Chats</span>
+                <span className="ag-hover-reveal-actions" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  {quickSectionCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="new-quick-chat-btn"
+                className="m3-chip"
+                style={{
+                  height: 22,
+                  padding: '0 7px',
+                  fontSize: 10.5,
+                  gap: 3,
+                  background: activeWorkspaceMode === 'quick' ? 'var(--md-sys-color-primary-container)' : 'transparent',
+                  color: activeWorkspaceMode === 'quick' ? 'var(--md-sys-color-on-primary-container)' : 'var(--md-sys-color-on-surface-variant)'
+                }}
+                onClick={() => onNewQuickChat()}
+                title="Start a standalone Quick Chat (no coding project needed)"
+              >
+                <Plus size={11} /> Quick
+              </button>
+            </div>
+            {!quickSectionCollapsed && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                {quickSessions
+                  .filter((qs) => !search.trim() || getTitle(qs).toLowerCase().includes(search.toLowerCase()))
+                  .map((qs) => {
+                    const isSel = activeWorkspaceMode === 'quick' && qs.id === activeSessionId;
+                    const qTitle = getTitle(qs);
+                    const qRunning = busySessionIds.includes(qs.id) || (isSel && Boolean(isBusy));
+                    return (
+                      <div
+                        key={qs.id}
+                        data-testid="quick-chat-item"
+                        className="ag-row-hover ag-hover-reveal-target"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          height: 28,
+                          borderRadius: 7,
+                          paddingLeft: 10,
+                          paddingRight: 5,
+                          background: isSel ? 'var(--md-sys-color-secondary-container)' : 'transparent',
+                          color: isSel ? 'var(--md-sys-color-on-secondary-container)' : 'var(--md-sys-color-on-surface)'
+                        }}
+                      >
+                        <button
+                          onClick={() => (onSelectQuickSession ? onSelectQuickSession(qs.id) : onSelectSession(qs.id))}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 7,
+                            border: 'none',
+                            background: 'transparent',
+                            cursor: 'pointer',
+                            padding: 0,
+                            textAlign: 'left',
+                            color: 'inherit',
+                            fontSize: 12,
+                            fontWeight: isSel ? 600 : 450
+                          }}
+                        >
+                          <MessageCircle size={12} style={{ opacity: 0.72, flexShrink: 0 }} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{qTitle}</span>
+                          {qRunning && (
+                            <span className="ag-dot-matrix" style={{ marginLeft: 'auto', flexShrink: 0 }}>
+                              <span /><span /><span /><span />
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          className="m3-icon-btn ag-hover-reveal-actions"
+                          style={{ width: 20, height: 20, flexShrink: 0 }}
+                          title="Delete Quick Chat"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteSession(qs.id);
+                          }}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                {quickSessions.length === 0 && (
+                  <div style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.65, padding: '2px 10px' }}>
+                    Ask, audit, or attach files — no project needed
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div
           className="ag-hover-reveal-target"
           style={{
@@ -1184,6 +1340,18 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
               >
                 <MessageSquarePlus size={13} /> New Chat Here
               </button>
+              {contextMenu.target.id !== activeProject?.id && onAttachProjectToChat && (
+                <button
+                  className="ag-row-hover"
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left', color: 'var(--md-sys-color-primary)' }}
+                  onClick={() => {
+                    onAttachProjectToChat(contextMenu.target.id);
+                    setContextMenu(null);
+                  }}
+                >
+                  <Plus size={13} /> Attach to Current Chat
+                </button>
+              )}
               <button
                 className="ag-row-hover"
                 style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left' }}

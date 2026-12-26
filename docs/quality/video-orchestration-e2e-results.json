@@ -1,0 +1,187 @@
+{
+  "ok": true,
+  "elapsedSec": 85.7,
+  "workflowKind": "video",
+  "executionPattern": "video_direct",
+  "reviewVerdict": "PASS",
+  "verificationOk": true,
+  "verificationSummary": "Video QA passed for 1 deliverable(s).",
+  "videoDeliverables": [
+    {
+      "name": "5s-vertical-16-promo-993314.mp4",
+      "path": "M:\\VIDEO PRODUCTION STUDIO\\examples\\5s-vertical-16-promo-993314.mp4",
+      "width": 1080,
+      "height": 1920,
+      "fps": 24,
+      "durationSec": 5,
+      "videoCodec": "h264",
+      "audioCodec": "aac",
+      "hasAudio": true,
+      "meanVolumeDb": -28.2,
+      "maxVolumeDb": -17.4,
+      "motionDelta": 4.09,
+      "verdict": "PASS",
+      "contactSheetPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\5s-vertical-16-promo-993314-cs.jpg",
+      "qaReportPath": "M:\\VIDEO PRODUCTION STUDIO\\examples\\5s-vertical-16-promo-993314-qa.json",
+      "gates": [
+        {
+          "gate": "container_decode",
+          "status": "PASS",
+          "detail": "1080x1920, 5.00s, 24.0fps"
+        },
+        {
+          "gate": "not_blank",
+          "status": "PASS",
+          "detail": "meanContrast=40.07"
+        },
+        {
+          "gate": "not_frozen",
+          "status": "PASS",
+          "detail": "motionDelta=4.09"
+        },
+        {
+          "gate": "black_frames",
+          "status": "PASS",
+          "detail": "0 interval(s) > 0.4s"
+        },
+        {
+          "gate": "audio_presence",
+          "status": "PASS",
+          "detail": "hasAudio=True, codec=aac"
+        },
+        {
+          "gate": "audio_loudness",
+          "status": "PASS",
+          "detail": "mean=-28.2dB, peak=-17.4dB"
+        },
+        {
+          "gate": "safe_zone_focus",
+          "status": "PASS",
+          "detail": "innerToFullContrast=1.13"
+        }
+      ]
+    }
+  ],
+  "lastEvents": [
+    {
+      "stage": "building",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Running command...",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    },
+    {
+      "stage": "building",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Running command...",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    },
+    {
+      "stage": "building",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Preparing render command...",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    },
+    {
+      "stage": "building",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Running command...",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    },
+    {
+      "stage": "building",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Preparing render command...",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    },
+    {
+      "stage": "building",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Reading file...",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    },
+    {
+      "stage": "building",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Preparing render command...",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    },
+    {
+      "stage": "building",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Summarizing render output...",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    },
+    {
+      "stage": "verifying",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Running 7-Gate Video QA (playback, motion, audio, framing)...",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    },
+    {
+      "stage": "done",
+      "workflowKind": "video",
+      "executionPattern": "video_direct",
+      "focusText": "Video rendered & QA verified (PASS)",
+      "modelsUsed": [
+        "opencode/deepseek-v4.1-flash-free"
+      ],
+      "agentsUsed": [
+        "Video Creator & Editor"
+      ]
+    }
+  ]
+}

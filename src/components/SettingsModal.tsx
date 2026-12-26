@@ -344,7 +344,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', marginBottom: 12 }}>
-                  Fast uses the model selected in the chat composer. Plan &amp; Build and Max Team use these role assignments. The Build role follows your chat model by default; you can give it a separate model below.
+                  Auto (default) picks the best workflow automatically for questions, coding, websites, documents, and dedicated Video Studio production. Manual overrides (Plan &amp; Build / Max Team) use the role assignments below.
                 </div>
                 {onUpdateSettings && (
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, marginBottom: 12 }}>
@@ -440,42 +440,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </label>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 4 }}>
-                    Font Size Scale
-                  </label>
-                  <select
-                    className="m3-input"
-                    style={{ height: 34, padding: '4px 10px', fontSize: 12.5 }}
-                    value={settings.fontSizeScale || 'default'}
-                    onChange={(e) =>
-                      onUpdateSettings({ fontSizeScale: e.target.value as 'small' | 'default' | 'large' })
-                    }
-                  >
-                    <option value="small">Compact (12.5px)</option>
-                    <option value="default">Antigravity Default (13.5px)</option>
-                    <option value="large">Comfortable Large (15px)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 4 }}>
-                    Composer Border Curve
-                  </label>
-                  <select
-                    className="m3-input"
-                    style={{ height: 34, padding: '4px 10px', fontSize: 12.5 }}
-                    value={settings.composerCurve || 'antigravity'}
-                    onChange={(e) =>
-                      onUpdateSettings({ composerCurve: e.target.value as 'crisp' | 'antigravity' | 'expressive' })
-                    }
-                  >
-                    <option value="crisp">Crisp (12px)</option>
-                    <option value="antigravity">Antigravity (18px)</option>
-                    <option value="expressive">Expressive Pill (26px)</option>
-                  </select>
-                </div>
+              <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                Font size, contrast, corner style, colors, and presets are managed in the <strong>Appearance</strong> tab.
               </div>
             </div>
           )}

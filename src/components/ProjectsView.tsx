@@ -10,6 +10,7 @@ interface ProjectsViewProps {
   onRemoveProject: (id: string) => void;
   onOpenProjectSettings?: (project: ProjectItem) => void;
   onNewChatInProject?: (projectId: string) => void;
+  onAttachProjectToChat?: (projectId: string) => void;
 }
 
 export const ProjectsView: React.FC<ProjectsViewProps> = ({
@@ -19,7 +20,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onAddProject,
   onRemoveProject,
   onOpenProjectSettings,
-  onNewChatInProject
+  onNewChatInProject,
+  onAttachProjectToChat
 }) => {
   const [search, setSearch] = useState('');
 
@@ -172,6 +174,16 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     'Open Workspace'
                   )}
                 </button>
+                {!isActive && onAttachProjectToChat && (
+                  <button
+                    className="m3-btn m3-btn-outlined"
+                    style={{ padding: '0 10px', fontSize: 11.5 }}
+                    onClick={() => onAttachProjectToChat(p.id)}
+                    title="Attach this project to the active conversation"
+                  >
+                    + Attach
+                  </button>
+                )}
                 {onNewChatInProject && (
                   <button
                     className="m3-btn m3-btn-outlined"

@@ -3,9 +3,11 @@ import { AgentsView } from './components/AgentsView';
 import { ChatCanvas } from './components/ChatCanvas';
 import { CommandPaletteModal, type PaletteAction, type PaletteGroup } from './components/CommandPaletteModal';
 import { LeftDrawer } from './components/LeftDrawer';
+import { LearnModal } from './components/LearnModal';
 import { ModelPickerModal, type PullProgressInfo } from './components/ModelPickerModal';
 import { NavRail } from './components/NavRail';
 import { ParityDashboardView } from './components/ParityDashboardView';
+import { VideoStudioView } from './components/VideoStudioView';
 import { PluginsView } from './components/PluginsView';
 import type { PluginDetailTab } from './components/PluginDetailModal';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal';
@@ -18,6 +20,7 @@ import {
   DEFAULT_LIGHT_THEME,
   resolveThemeMode
 } from './utils/appearanceTheme';
+import { isInternalHiddenMessage } from './utils/chatTurns';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SkillsView } from './components/SkillsView';
 import { TerminalDrawer } from './components/TerminalDrawer';
@@ -26,12 +29,18 @@ import type {
   ArtifactItem,
   BackgroundTaskEntry,
   BrowserCapture,
+  ChatAttachment,
   ColorSeed,
   CustomAgent,
   EffortLevel,
+  GravityVideoAPI,
   EngineStatus,
   FileNode,
   GeminiVaultState,
+  LearningCandidate,
+  LearningEntry,
+  LearningKind,
+  LearningScope,
   ModelInfo,
   ModelProgress,
   NavSection,
@@ -45,12 +54,14 @@ import type {
   ProjectItem,
   ProjectNotesState,
   ProjectOverrideSettings,
+  QueuedFollowUp,
   RightTab,
   SessionMessage,
   SideAgentRecord,
   SkillItem,
   StudioSettings,
   StudioState,
+  SwarmRecord,
   ThemeMode,
   VerificationResult,
   WorkbenchTab
@@ -58,7 +69,7 @@ import type {
 
 declare global {
   interface Window {
-    gravityAPI: any;
+    gravityAPI: GravityVideoAPI & Record<string, any>;
     __gravityAudit?: {
       setTheme: (mode: ThemeMode, seed: ColorSeed) => void;
       setRightTab: (tab: RightTab) => void;
@@ -75,6 +86,7 @@ declare global {
       verifyHoverAndErrorCollapse?: () => { ok: boolean };
       verifyAntigravityWorkbench?: () => { ok: boolean };
       verifyTurnGroupingAndPromptCleanliness?: () => { ok: boolean };
+      verifyMultimodalAndQuickChat?: () => { ok: boolean };
       verifyRunActivityAndStatus?: (recoveryRunId: string, reviewRunId: string) => Promise<{ ready: boolean; recoveredRunStage?: string; childAgentStatus?: string }>;
       verifyProviderHealth?: () => Promise<{ localReachable: boolean; localModelCount: number }>;
     };
@@ -151,11 +163,11 @@ function getRankedGoogleCodingModels(list: ModelInfo[]): ModelInfo[] {
 }
 
 const DEFAULT_ORCHESTRATION_MODELS = {
-  planner: 'opencode/subq-savant-1.4-free',
-  builder: 'opencode/deepseek-v4.1-flash-free',
-  reviewer: 'opencode/mimo-v2.6-flash-free',
-  visual: 'opencode/nemotron-3.5-super-vl-free',
-  researcher: 'opencode/subq-savant-1.4-free'
+  planner: 'google/gemini-3-flash-preview',
+  builder: 'opencode/muse-ember-1.1-free',
+  reviewer: 'opencode/nemotron-3.5-lightning-free',
+  visual: 'google/gemini-3-flash-preview',
+  researcher: 'google/gemini-3.5-flash-lite'
 };
 
 function msgSignature(list: SessionMessage[]): string {
@@ -182,8 +194,7 @@ const STANDARD_TAB_LABELS: Record<RightTab, string> = {
 
 const DEFAULT_WORKBENCH_TABS: WorkbenchTab[] = [
   { id: 'tab-files', kind: 'files', title: 'Files', closable: true },
-  { id: 'tab-plan', kind: 'plan', title: 'Artifacts', closable: true },
-  { id: 'tab-browser', kind: 'browser', title: 'Browser', closable: true }
+  { id: 'tab-review', kind: 'review', title: 'Review', closable: true }
 ];
 
 function isValidWorkbenchTab(t: WorkbenchTab): boolean {
@@ -276,9 +287,34 @@ export default function App() {
   const [appVersion, setAppVersion] = useState('1.1.0');
   const [projectSettingsTarget, setProjectSettingsTarget] = useState<ProjectItem | null>(null);
   const [sessions, setSessions] = useState<any[]>([]);
+  const [quickSessions, setQuickSessions] = useState<any[]>([]);
+  const [quickChatsDir, setQuickChatsDir] = useState<string>('');
+  const [activeWorkspaceMode, setActiveWorkspaceMode] = useState<'project' | 'quick'>('project');
+  const activeWorkspaceModeRef = useRef<'project' | 'quick'>('project');
+  activeWorkspaceModeRef.current = activeWorkspaceMode;
+  const quickChatsDirRef = useRef<string>('');
+  quickChatsDirRef.current = quickChatsDir;
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<SessionMessage[]>([]);
-  const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
+  const [permissionsBySession, setPermissionsBySession] = useState<Record<string, PermissionRequest[]>>({});
+  const permissions = (activeSessionId && permissionsBySession[activeSessionId]) || permissionsBySession.__none__ || [];
+  const setPermissionsForSession = useCallback(
+    (sid: string | null | undefined, next: PermissionRequest[] | ((curr: PermissionRequest[]) => PermissionRequest[])) => {
+      const key = sid || '__none__';
+      setPermissionsBySession((prev) => {
+        const curr = prev[key] || [];
+        const resolved = typeof next === 'function' ? next(curr) : next;
+        return { ...prev, [key]: resolved };
+      });
+    },
+    []
+  );
+  const setPermissions = useCallback(
+    (next: PermissionRequest[] | ((curr: PermissionRequest[]) => PermissionRequest[])) => {
+      setPermissionsForSession(activeSessionIdRef.current, next);
+    },
+    [setPermissionsForSession]
+  );
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [attachedSkillIds, setAttachedSkillIds] = useState<string[]>([]);
   const [sideAgents, setSideAgents] = useState<SideAgentRecord[]>([]);
@@ -292,16 +328,45 @@ export default function App() {
   const [failoverHistoryBySession, setFailoverHistoryBySession] = useState<
     Record<string, Array<{ from: string; to: string; at: number }>>
   >({});
-  const [verification, setVerification] = useState<VerificationResult | null>(null);
+  const [verificationBySession, setVerificationBySession] = useState<Record<string, VerificationResult | null>>({});
+  const verification = (activeSessionId ? verificationBySession[activeSessionId] : verificationBySession.__none__) ?? null;
+  const setVerificationForSession = useCallback((sid: string | null | undefined, ver: VerificationResult | null) => {
+    const key = sid || '__none__';
+    setVerificationBySession((prev) => ({ ...prev, [key]: ver }));
+  }, []);
+  const setVerification = useCallback(
+    (ver: VerificationResult | null) => setVerificationForSession(activeSessionIdRef.current, ver),
+    [setVerificationForSession]
+  );
   const [verifyingNow, setVerifyingNow] = useState(false);
-  const [planApproval, setPlanApproval] = useState<PlanApprovalRequest | null>(null);
-  const sendLockRef = useRef<boolean>(false);
+  const [planApprovalBySession, setPlanApprovalBySession] = useState<Record<string, PlanApprovalRequest | null>>({});
+  const planApproval = (activeSessionId ? planApprovalBySession[activeSessionId] : planApprovalBySession.__none__) ?? null;
+  const setPlanApprovalForSession = useCallback((sid: string | null | undefined, req: PlanApprovalRequest | null) => {
+    const key = sid || '__none__';
+    setPlanApprovalBySession((prev) => ({ ...prev, [key]: req }));
+  }, []);
+  const setPlanApproval = useCallback(
+    (req: PlanApprovalRequest | null) => setPlanApprovalForSession(activeSessionIdRef.current, req),
+    [setPlanApprovalForSession]
+  );
+  const sendingSessionsRef = useRef<Set<string>>(new Set());
+  const [videoStudioTargetPath, setVideoStudioTargetPath] = useState<string>('');
+  const [terminalWorkspacePath, setTerminalWorkspacePath] = useState<string>('');
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
-  const [pendingAttachment, setPendingAttachment] = useState<{
-    dataUrl: string;
-    label: string;
-    contextText?: string;
-  } | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const appendPendingAttachments = useCallback((items: ChatAttachment[]) => {
+    if (!Array.isArray(items) || items.length === 0) return;
+    setPendingAttachments((prev) => {
+      const next = [...prev];
+      for (const item of items) {
+        if (!item) continue;
+        if (next.length >= 10) break;
+        if (item.stagedPath && next.some((x) => x.stagedPath === item.stagedPath)) continue;
+        next.push(item);
+      }
+      return next;
+    });
+  }, []);
   const [draftText, setDraftText] = useState('');
   const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -321,6 +386,18 @@ export default function App() {
   const [paidStandbyOffer, setPaidStandbyOffer] = useState<{ paidKeyId: string; paidLabel: string } | null>(null);
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [grillNextTurn, setGrillNextTurn] = useState(false);
+  const [swarms, setSwarms] = useState<SwarmRecord[]>([]);
+  const [learnModalOpen, setLearnModalOpen] = useState(false);
+  const [learnModalTab, setLearnModalTab] = useState<'teach' | 'saved'>('teach');
+  const [learnings, setLearnings] = useState<LearningEntry[]>([]);
+  const [learnCandidates, setLearnCandidates] = useState<LearningCandidate[]>([]);
+  const [learnExtracting, setLearnExtracting] = useState(false);
+  const [learnBanner, setLearnBanner] = useState<{
+    id?: string;
+    text: string;
+    kind: 'success' | 'info' | 'error';
+    canUndo?: boolean;
+  } | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -328,7 +405,29 @@ export default function App() {
   const [terminalRunning, setTerminalRunning] = useState(false);
   const [terminalLastExit, setTerminalLastExit] = useState<{ exitCode: number; durationMs: number } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [queuedMessages, setQueuedMessages] = useState<Array<{ id: string; text: string }>>([]);
+  const lastCarryoverBySessionRef = useRef<Record<string, any>>({});
+  const [queuedMessagesBySession, setQueuedMessagesBySession] = useState<Record<string, QueuedFollowUp[]>>({});
+  const queuedMessages = (activeSessionId && queuedMessagesBySession[activeSessionId]) || queuedMessagesBySession.__none__ || [];
+  const setQueuedMessagesForSession = useCallback(
+    (
+      sid: string | null | undefined,
+      next: QueuedFollowUp[] | ((curr: QueuedFollowUp[]) => QueuedFollowUp[])
+    ) => {
+      const key = sid || '__none__';
+      setQueuedMessagesBySession((prev) => {
+        const curr = prev[key] || [];
+        const resolved = typeof next === 'function' ? next(curr) : next;
+        return { ...prev, [key]: resolved };
+      });
+    },
+    []
+  );
+  const setQueuedMessages = useCallback(
+    (next: QueuedFollowUp[] | ((curr: QueuedFollowUp[]) => QueuedFollowUp[])) => {
+      setQueuedMessagesForSession(activeSessionIdRef.current, next);
+    },
+    [setQueuedMessagesForSession]
+  );
   const [loadingSession, setLoadingSession] = useState(false);
   const [modelPickerInitialTab, setModelPickerInitialTab] = useState<'all' | 'favorites' | 'free' | 'offline'>('all');
   const [ollamaPullProgress, setOllamaPullProgress] = useState<Record<string, PullProgressInfo>>({});
@@ -348,6 +447,7 @@ export default function App() {
     sessionID: string;
     msg: SessionMessage;
     prevUserCount: number;
+    prevServerLen: number;
   } | null>(null);
   const skipSessionLoadRef = useRef<string | null>(null);
   const userPickedModelRef = useRef(false);
@@ -358,6 +458,7 @@ export default function App() {
   const cancelledBySessionRef = useRef<Record<string, boolean>>({});
   const lastMsgSigRef = useRef('');
   const activeSessionIdRef = useRef<string | null>(null);
+  const sessionLoadSeqRef = useRef(0);
   const localToolMessagesRef = useRef<Record<string, SessionMessage[]>>({});
   const activeProjectRef = useRef<ProjectItem | null>(null);
   const shortcutCtxRef = useRef<any>({});
@@ -386,12 +487,19 @@ export default function App() {
   const mergeWithOptimistic = useCallback((sessionID: string, serverMsgs: SessionMessage[]) => {
     const pending = pendingOptimisticRef.current;
     if (!pending || pending.sessionID !== sessionID) return serverMsgs;
-    const serverUserCount = serverMsgs.filter((m) => m.type === 'user').length;
-    if (serverUserCount > pending.prevUserCount) {
+    const visibleServerUserCount = serverMsgs.filter(
+      (m) => m.type === 'user' && !isInternalHiddenMessage(m)
+    ).length;
+    if (visibleServerUserCount > pending.prevUserCount) {
       pendingOptimisticRef.current = null;
       return serverMsgs;
     }
-    return [...serverMsgs, pending.msg];
+    const insertAt = Math.min(pending.prevServerLen, serverMsgs.length);
+    return [
+      ...serverMsgs.slice(0, insertAt),
+      pending.msg,
+      ...serverMsgs.slice(insertAt)
+    ];
   }, []);
 
   const activeProject = useMemo(() => {
@@ -449,6 +557,72 @@ export default function App() {
   const activeLiveModelKey = (activeSessionId && liveModelBySession[activeSessionId]) || selectedModelKey;
   const activeFailoverHistory = (activeSessionId && failoverHistoryBySession[activeSessionId]) || [];
 
+  const linkedGrantsForActiveSession = useMemo(() => {
+    if (!activeSessionId) return [];
+    const map = studioState?.settings.sessionLinkedProjectsBySession || {};
+    return Array.isArray(map[activeSessionId]) ? map[activeSessionId] : [];
+  }, [activeSessionId, studioState?.settings.sessionLinkedProjectsBySession]);
+
+  const attachedWorkspaces = useMemo(() => {
+    if (!activeProject) return [];
+    const allProjs = studioState?.projects || [];
+    const secondary = linkedGrantsForActiveSession
+      .filter((g) => g.projectId !== activeProject.id)
+      .map((g) => {
+        const proj = allProjs.find((p) => p.id === g.projectId);
+        if (!proj) return null;
+        return {
+          id: proj.id,
+          name: proj.name,
+          path: proj.path,
+          access: (g.access === 'read-only' ? 'read-only' : 'read-write') as 'read-only' | 'read-write',
+          isPrimary: false
+        };
+      })
+      .filter(Boolean) as Array<{ id: string; name: string; path: string; access: 'read-only' | 'read-write'; isPrimary?: boolean }>;
+    return [
+      { id: activeProject.id, name: activeProject.name, path: activeProject.path, access: 'read-write' as const, isPrimary: true },
+      ...secondary
+    ];
+  }, [activeProject, linkedGrantsForActiveSession, studioState?.projects]);
+
+  const attachedAdditionalWorkspaces = useMemo(
+    () => attachedWorkspaces.filter((w) => !w.isPrimary),
+    [attachedWorkspaces]
+  );
+  const attachedWorkspacesRef = useRef(attachedWorkspaces);
+  attachedWorkspacesRef.current = attachedWorkspaces;
+
+  const handleAttachProjectToSession = async (projectId: string, access: 'read-write' | 'read-only' = 'read-write') => {
+    if (!activeSessionId || !activeProject || projectId === activeProject.id) return;
+    const curMap = { ...(studioState?.settings.sessionLinkedProjectsBySession || {}) };
+    const existing = Array.isArray(curMap[activeSessionId]) ? curMap[activeSessionId] : [];
+    if (existing.some((g) => g.projectId === projectId)) return;
+    curMap[activeSessionId] = [...existing, { projectId, access }];
+    await updateSettings({ sessionLinkedProjectsBySession: curMap });
+    const added = studioState?.projects.find((p) => p.id === projectId);
+    notify(`Attached ${added?.name || 'project'} to this chat.`, 'success');
+  };
+
+  const handleDetachProjectFromSession = async (projectId: string) => {
+    if (!activeSessionId) return;
+    const curMap = { ...(studioState?.settings.sessionLinkedProjectsBySession || {}) };
+    const existing = Array.isArray(curMap[activeSessionId]) ? curMap[activeSessionId] : [];
+    curMap[activeSessionId] = existing.filter((g) => g.projectId !== projectId);
+    await updateSettings({ sessionLinkedProjectsBySession: curMap });
+    notify('Detached project from this chat.', 'info');
+  };
+
+  const handleToggleLinkedAccess = async (projectId: string) => {
+    if (!activeSessionId) return;
+    const curMap = { ...(studioState?.settings.sessionLinkedProjectsBySession || {}) };
+    const existing = Array.isArray(curMap[activeSessionId]) ? curMap[activeSessionId] : [];
+    curMap[activeSessionId] = existing.map((g) =>
+      g.projectId === projectId ? { ...g, access: g.access === 'read-only' ? 'read-write' : 'read-only' } : g
+    );
+    await updateSettings({ sessionLinkedProjectsBySession: curMap });
+  };
+
   const effectiveOrchestrationModels = useMemo(() => {
     const saved = studioState?.settings.orchestrationModels || DEFAULT_ORCHESTRATION_MODELS;
     const defaults = DEFAULT_ORCHESTRATION_MODELS;
@@ -467,14 +641,15 @@ export default function App() {
       !key || key === 'gravity/auto' || models.length === 0 || models.some((m) => m.key === key);
 
     const pickRole = (role: keyof typeof defaults, fallback: string) => {
-      const targetFallback = isExplicitManualModel && followChatModel ? selectedModelKey : fallback;
+      const configured = saved[role];
+      // Preserve explicit custom role models (planner/reviewer/visual/researcher) even when builderFollowsChatModel is ON!
+      if (hasCustomModel(role) && modelExists(configured)) return configured;
+      const targetFallback = isExplicitManualModel && role === 'builder' && followChatModel ? selectedModelKey : fallback;
       const safeFallback = modelExists(targetFallback)
         ? targetFallback
-        : models.find((m) => m.key === 'opencode/deepseek-v4.1-flash-free')?.key ||
+        : models.find((m) => m.key === defaults.builder)?.key ||
           models.find((m) => m.key !== 'gravity/auto')?.key ||
           targetFallback;
-      const configured = saved[role];
-      if (!followChatModel && hasCustomModel(role) && modelExists(configured)) return configured;
       return isOfflineSelected ? selectedModelKey : safeFallback;
     };
 
@@ -484,7 +659,7 @@ export default function App() {
         : selectedModelKey || saved.builder || defaults.builder;
     const safeBuilder = modelExists(chosenBuilder)
       ? chosenBuilder
-      : models.find((m) => m.key === 'opencode/deepseek-v4.1-flash-free')?.key ||
+      : models.find((m) => m.key === defaults.builder)?.key ||
         models.find((m) => m.key !== 'gravity/auto')?.key ||
         defaults.builder;
 
@@ -616,25 +791,39 @@ export default function App() {
       return;
     }
     try {
-      const indexed = window.gravityAPI.indexWorkspaceFiles
-        ? await window.gravityAPI.indexWorkspaceFiles(projectDir)
-        : null;
-      if (Array.isArray(indexed) && indexed.length > 0) {
-        setWorkspaceFiles(indexed);
-        return;
-      }
-      const tree = await window.gravityAPI.listFiles(projectDir).catch(() => []);
-      if (Array.isArray(tree)) {
-        setWorkspaceFiles(flattenProjectPaths(tree, projectDir));
-      }
+      const loadOne = async (dir: string): Promise<string[]> => {
+        const indexed = window.gravityAPI.indexWorkspaceFiles
+          ? await window.gravityAPI.indexWorkspaceFiles(dir)
+          : null;
+        if (Array.isArray(indexed) && indexed.length > 0) return indexed;
+        const tree = await window.gravityAPI.listFiles(dir).catch(() => []);
+        return Array.isArray(tree) ? flattenProjectPaths(tree, dir) : [];
+      };
+      const primaryFiles = await loadOne(projectDir);
+      const secondaryWs = attachedWorkspacesRef.current.filter(
+        (w) => !w.isPrimary && w.path && w.path.toLowerCase() !== projectDir.toLowerCase()
+      );
+      const extraLists = await Promise.all(
+        secondaryWs.map(async (ws) => {
+          const list = await loadOne(ws.path).catch(() => []);
+          return list.map((rel) => `${ws.name}/${rel}`);
+        })
+      );
+      setWorkspaceFiles([...primaryFiles, ...extraLists.flat()]);
     } catch (err: any) {
       notify(err?.message || 'Failed to refresh workspace files', 'info');
     }
   }, []);
 
+  useEffect(() => {
+    if (activeProject?.path && attachedAdditionalWorkspaces.length >= 0) {
+      void refreshWorkspaceFiles(activeProject.path);
+    }
+  }, [activeProject?.path, attachedAdditionalWorkspaces.map((w) => `${w.id}:${w.path}`).join('|'), refreshWorkspaceFiles]);
+
   const refreshEngineData = useCallback(async (projectDir?: string) => {
     try {
-      const [st, modRes, sk, sa, arts, vaultState, savedRuns, plugRes] = await Promise.all([
+      const [st, modRes, sk, sa, arts, vaultState, savedRuns, plugRes, swarmRes, learnRes] = await Promise.all([
         window.gravityAPI.getStatus(),
         window.gravityAPI.listModels(projectDir),
         window.gravityAPI.listSkills(projectDir),
@@ -642,7 +831,9 @@ export default function App() {
         projectDir ? window.gravityAPI.listArtifacts(projectDir) : Promise.resolve([]),
         window.gravityAPI.listGeminiKeys ? window.gravityAPI.listGeminiKeys().catch(() => null) : Promise.resolve(null),
         window.gravityAPI.listOrchestrationRuns ? window.gravityAPI.listOrchestrationRuns(projectDir).catch(() => []) : Promise.resolve([]),
-        window.gravityAPI.listPlugins ? window.gravityAPI.listPlugins({ directory: projectDir }).catch(() => null) : Promise.resolve(null)
+        window.gravityAPI.listPlugins ? window.gravityAPI.listPlugins({ directory: projectDir }).catch(() => null) : Promise.resolve(null),
+        window.gravityAPI.listSwarms ? window.gravityAPI.listSwarms({ projectDir: projectDir || '' }).catch(() => []) : Promise.resolve([]),
+        window.gravityAPI.listLearnings ? window.gravityAPI.listLearnings({ projectDir: projectDir || null }).catch(() => []) : Promise.resolve([])
       ]);
       setStatus(st);
       if (vaultState) setGeminiVault(vaultState);
@@ -689,6 +880,8 @@ export default function App() {
         });
       }
       if (Array.isArray(arts)) setArtifacts(arts);
+      if (Array.isArray(swarmRes)) setSwarms(swarmRes);
+      if (Array.isArray(learnRes)) setLearnings(learnRes);
       if (projectDir) {
         refreshWorkspaceFiles(projectDir);
         refreshGitSummary(projectDir);
@@ -789,6 +982,18 @@ export default function App() {
     };
   }, []);
 
+  const refreshQuickSessions = useCallback(async (dirOverride?: string) => {
+    const dir = dirOverride || quickChatsDirRef.current;
+    if (!dir) return;
+    try {
+      const rawList = await window.gravityAPI.listSessions(dir);
+      const list = (Array.isArray(rawList) ? rawList : []).filter(
+        (s: any) => !(s?.parentID || s?.parentId || s?.parent_id)
+      );
+      setQuickSessions(list);
+    } catch {}
+  }, []);
+
   const refreshSessions = useCallback(async (projectDir?: string) => {
     if (!projectDir) return;
     try {
@@ -820,17 +1025,18 @@ export default function App() {
           if (curPath) refreshSessions(curPath);
         } else if (evt.type === 'session-messages-updated') {
           const curr = activeSessionIdRef.current;
+          if (evt.sessionID) {
+            setPermissionsForSession(evt.sessionID, Array.isArray(evt.permissions) ? evt.permissions : []);
+          }
           if (curr && evt.sessionID === curr) {
-            const nextMsgs = mergeWithOptimistic(curr, [
-              ...(evt.messages || []),
-              ...(localToolMessagesRef.current[curr] || [])
-            ]);
+            const baseMerged = mergeWithOptimistic(curr, evt.messages || []);
+            const localTools = localToolMessagesRef.current[curr] || [];
+            const nextMsgs = localTools.length > 0 ? [...baseMerged, ...localTools] : baseMerged;
             const sig = msgSignature(nextMsgs);
             if (sig !== lastMsgSigRef.current) {
               lastMsgSigRef.current = sig;
               setMessages(nextMsgs);
             }
-            setPermissions(Array.isArray(evt.permissions) ? evt.permissions : []);
           }
         } else if (evt.type === 'local-tool-activity') {
           const sessionID = String(evt.sessionID || '');
@@ -879,15 +1085,15 @@ export default function App() {
         } else if (evt.type === 'permission-policy-notice') {
           notify(`Safety policy blocked ${evt.title || 'action'}: ${evt.reason || 'Restricted action'}`, 'error');
         } else if (evt.type === 'local-tool-approval-requested') {
-          if (evt.sessionID === activeSessionIdRef.current && Array.isArray(evt.permissions)) {
-            setPermissions((current) => [
+          if (evt.sessionID && Array.isArray(evt.permissions)) {
+            setPermissionsForSession(evt.sessionID, (current) => [
               ...current.filter((permission) => !evt.permissions.some((incoming: PermissionRequest) => incoming.id === permission.id)),
               ...evt.permissions
             ]);
           }
         } else if (evt.type === 'local-tool-approval-resolved') {
-          if (evt.sessionID === activeSessionIdRef.current) {
-            setPermissions((current) => current.filter((permission) => permission.id !== evt.requestID));
+          if (evt.sessionID) {
+            setPermissionsForSession(evt.sessionID, (current) => current.filter((permission) => permission.id !== evt.requestID));
           }
         } else if (evt.type === 'terminal-output') {
           const chunk = evt.text ?? evt.chunk ?? '';
@@ -909,13 +1115,45 @@ export default function App() {
           notify('Blocked unsafe URL navigation inside built-in browser.', 'error');
         } else if (evt.type === 'orchestration-status') {
           const st = evt.status || null;
-          const sid = st?.sessionID || evt.sessionID || activeSessionIdRef.current;
+          const sid = st?.sessionID || evt.sessionID;
           if (sid && st) {
-            setOrchestrationBySession((prev) => ({ ...prev, [sid]: st }));
+            setOrchestrationBySession((prev) => {
+              const existing = prev[sid];
+              if (existing) {
+                if (existing.runId === st.runId && typeof st.eventSeq === 'number' && typeof existing.eventSeq === 'number' && st.eventSeq < existing.eventSeq) {
+                  return prev;
+                }
+                if (existing.runId !== st.runId && Number(st.startedAt || 0) > 0 && Number(existing.startedAt || 0) > 0 && Number(st.startedAt) < Number(existing.startedAt)) {
+                  return prev;
+                }
+              }
+              return { ...prev, [sid]: st };
+            });
+            if (Array.isArray(st.consumedFollowUpIds) && st.consumedFollowUpIds.length > 0) {
+              const consumedSet = new Set(st.consumedFollowUpIds);
+              setQueuedMessagesBySession((prev) => {
+                const curr = prev[sid];
+                if (!curr || curr.length === 0) return prev;
+                const filtered = curr.filter((q) => !consumedSet.has(q.id));
+                if (filtered.length === curr.length) return prev;
+                return { ...prev, [sid]: filtered };
+              });
+            }
+            if (st.connectedRunContext) {
+              lastCarryoverBySessionRef.current[sid] = st.connectedRunContext;
+            }
+            if (['done', 'done_with_issues', 'error', 'cancelled', 'interrupted'].includes(st.stage)) {
+              setModelProgressBySession((prev) => {
+                if (!prev[sid]) return prev;
+                const next = { ...prev };
+                delete next[sid];
+                return next;
+              });
+            }
           }
         } else if (evt.type === 'active-model-changed') {
           if (evt.isChildSession) return;
-          const sid = evt.sessionID || activeSessionIdRef.current;
+          const sid = evt.sessionID;
           if (sid && evt.model) {
             setLiveModelBySession((prev) => ({ ...prev, [sid]: evt.model }));
             setModelProgressBySession((prev) => {
@@ -926,28 +1164,42 @@ export default function App() {
             });
           }
         } else if (evt.type === 'model-progress' && !evt.isChildSession) {
-          const sid = evt.sessionID || activeSessionIdRef.current;
+          const sid = evt.sessionID;
           if (sid) {
-            setModelProgressBySession((prev) => ({
-              ...prev,
-              [sid]: {
-                model: String(evt.model || ''),
-                elapsedMs: Number(evt.elapsedMs || 0),
-                sinceLastProgressMs: Number(evt.sinceLastProgressMs || 0),
-                timeToFirstTokenMs: typeof evt.timeToFirstTokenMs === 'number' ? evt.timeToFirstTokenMs : null,
-                hasOutput: Boolean(evt.hasOutput),
-                activeToolCount: Number(evt.activeToolCount || 0),
-                completedToolCount: Number(evt.completedToolCount || 0),
-                activeState: typeof evt.activeState === 'string' ? evt.activeState : undefined,
-                ollamaActiveModel: evt.ollamaActiveModel ? String(evt.ollamaActiveModel) : null,
-                maxWaitMs: Number(evt.maxWaitMs || 0),
-                idleWaitMs: Number(evt.idleWaitMs || 0)
-              }
-            }));
+            setModelProgressBySession((prev) => {
+              if (!busySessionsRef.current[sid]) return prev;
+              return {
+                ...prev,
+                [sid]: {
+                  model: String(evt.model || ''),
+                  elapsedMs: Number(evt.elapsedMs || 0),
+                  sinceLastProgressMs: Number(evt.sinceLastProgressMs || 0),
+                  timeToFirstTokenMs: typeof evt.timeToFirstTokenMs === 'number' ? evt.timeToFirstTokenMs : null,
+                  hasOutput: Boolean(evt.hasOutput),
+                  activeToolCount: Number(evt.activeToolCount || 0),
+                  completedToolCount: Number(evt.completedToolCount || 0),
+                  activeState: typeof evt.activeState === 'string' ? evt.activeState : undefined,
+                  activeToolName: typeof evt.activeToolName === 'string' ? evt.activeToolName : undefined,
+                  activeToolLabel: typeof evt.activeToolLabel === 'string' ? evt.activeToolLabel : undefined,
+                  didEditFiles: typeof evt.didEditFiles === 'boolean' ? evt.didEditFiles : undefined,
+                  ollamaActiveModel: evt.ollamaActiveModel ? String(evt.ollamaActiveModel) : null,
+                  maxWaitMs: Number(evt.maxWaitMs || 0),
+                  idleWaitMs: Number(evt.idleWaitMs || 0)
+                }
+              };
+            });
           }
         } else if (evt.type === 'verification-result') {
           const ver: VerificationResult | null = evt.verification || null;
-          setVerification(ver);
+          if (!evt.sessionID) return;
+          const wsPaths = new Set([
+            ...(activeProjectRef.current?.path ? [activeProjectRef.current.path.toLowerCase()] : []),
+            ...attachedWorkspacesRef.current.map((w) => w.path.toLowerCase())
+          ]);
+          const matchesWs = !evt.projectDir || wsPaths.has(String(evt.projectDir).toLowerCase());
+          if (!matchesWs) return;
+          setVerificationForSession(evt.sessionID, ver);
+          if (evt.sessionID !== activeSessionIdRef.current) return;
           if (ver) {
             const parsed = parseUnifiedGitDiff(ver.gitDiff?.fullDiff || '');
             if (parsed.length > 0) {
@@ -984,13 +1236,24 @@ export default function App() {
             copy[idx] = evt.sideAgent;
             return copy;
           });
+        } else if (evt.type === 'swarm-updated' && evt.swarm) {
+          setSwarms((prev) => {
+            const idx = prev.findIndex((s) => s.id === evt.swarm.id);
+            if (idx === -1) return [evt.swarm, ...prev];
+            const copy = [...prev];
+            copy[idx] = evt.swarm;
+            return copy;
+          });
         } else if (evt.type === 'plan-approval-needed') {
           const incoming = evt.approval || null;
           if (incoming) {
-            setPlanApproval({
+            const targetSid = incoming.sessionID || activeSessionIdRef.current || undefined;
+            setPlanApprovalForSession(targetSid, {
               ...incoming,
-              sessionID: incoming.sessionID || activeSessionIdRef.current || undefined
+              sessionID: targetSid
             });
+          } else if (evt.sessionID) {
+            setPlanApprovalForSession(evt.sessionID, null);
           } else {
             setPlanApproval(null);
           }
@@ -1042,9 +1305,9 @@ export default function App() {
             );
           } else {
             setFailoverBanner(
-              `Switched automatically from ${evt.from} to ${evt.toLabel} so you can keep coding.`
+              `Switched automatically from ${evt.from} to ${evt.toLabel} for this turn.`
             );
-            setSelectedModelKey(evt.to);
+            // Never permanently overwrite global gravity/auto selection during transient failover
           }
         }
       });
@@ -1067,15 +1330,22 @@ export default function App() {
       setActiveWorkbenchTabId(initialWorkbench.activeTabId);
       await refreshEngineData(proj?.path);
       if (proj?.path) await refreshSessions(proj.path);
+      const qInfo = await window.gravityAPI.getQuickChatsInfo?.().catch(() => null);
+      if (qInfo?.dir) {
+        setQuickChatsDir(qInfo.dir);
+        quickChatsDirRef.current = qInfo.dir;
+        await refreshQuickSessions(qInfo.dir);
+      }
     })();
 
     return () => {
       if (cleanupEvent) cleanupEvent();
     };
-  }, [refreshEngineData, refreshSessions]);
+  }, [refreshEngineData, refreshSessions, refreshQuickSessions]);
 
   // Load messages when active session changes (skip if we just pushed an optimistic turn)
   useEffect(() => {
+    const loadSeq = ++sessionLoadSeqRef.current;
     if (!activeSessionId) {
       lastMsgSigRef.current = '0';
       setMessages([]);
@@ -1086,11 +1356,15 @@ export default function App() {
       return;
     }
     setLoadingSession(true);
+    const loadingSid = activeSessionId;
     const activityHistory = typeof window.gravityAPI.getLocalToolActivities === 'function'
-      ? window.gravityAPI.getLocalToolActivities(activeSessionId).catch(() => [])
+      ? window.gravityAPI.getLocalToolActivities(loadingSid).catch(() => [])
       : Promise.resolve([]);
-    Promise.all([window.gravityAPI.getMessages(activeSessionId), activityHistory])
+    Promise.all([window.gravityAPI.getMessages(loadingSid), activityHistory])
       .then(([msgs, activities]: [SessionMessage[], any[]]) => {
+        if (loadSeq !== sessionLoadSeqRef.current || activeSessionIdRef.current !== loadingSid) {
+          return;
+        }
         const localMessages: SessionMessage[] = (activities || []).map((activity: any) => {
           const completed = Number(activity.updatedAt || Date.now());
           const status = String(activity.status || 'done');
@@ -1122,13 +1396,17 @@ export default function App() {
         for (const message of localToolMessagesRef.current[activeSessionId] || []) combinedLocal.set(message.id, message);
         const restoredLocal = Array.from(combinedLocal.values()).sort((a, b) => Number(a.time?.created || 0) - Number(b.time?.created || 0)).slice(-80);
         localToolMessagesRef.current[activeSessionId] = restoredLocal;
-        const merged = mergeWithOptimistic(activeSessionId, [...(msgs || []), ...restoredLocal])
-          .sort((a, b) => Number(a.time?.created || 0) - Number(b.time?.created || 0));
+        const baseMerged = mergeWithOptimistic(activeSessionId, msgs || []);
+        const merged = restoredLocal.length > 0
+          ? [...baseMerged, ...restoredLocal].sort((a, b) => Number(a.time?.created || 0) - Number(b.time?.created || 0))
+          : baseMerged;
         lastMsgSigRef.current = msgSignature(merged);
         setMessages(merged);
       })
       .catch(() => {})
-      .finally(() => setLoadingSession(false));
+      .finally(() => {
+        if (loadSeq === sessionLoadSeqRef.current) setLoadingSession(false);
+      });
   }, [activeSessionId, mergeWithOptimistic]);
 
   // Keyboard shortcuts (bound once using ref so typing never tears down/re-attaches listeners)
@@ -1284,9 +1562,10 @@ export default function App() {
           id: 'temp-audit-' + Date.now(),
           type: 'user',
           text,
+          time: { created: Date.now() },
           metadata: { displayPrompt: text }
         };
-        pendingOptimisticRef.current = { sessionID: sid, msg: optMsg, prevUserCount: 0 };
+        pendingOptimisticRef.current = { sessionID: sid, msg: optMsg, prevUserCount: 0, prevServerLen: 0 };
         skipSessionLoadRef.current = sid;
         setActiveSessionId(sid);
         const afterEmpty = mergeWithOptimistic(sid, []);
@@ -1324,7 +1603,7 @@ export default function App() {
         lastMsgSigRef.current = msgSignature(sample);
         setMessages(sample);
         setBusySessions({ [sid]: true });
-        setQueuedMessages([{ id: 'q-audit-1', text: 'Now also verify database cleanup' }]);
+        setQueuedMessagesForSession(sid, [{ id: 'q-audit-1', text: 'Now also verify database cleanup' }]);
         return { ok: true };
       },
       verifyBrokenReplyDisclosure: () => {
@@ -1353,7 +1632,7 @@ export default function App() {
         lastMsgSigRef.current = msgSignature(sample);
         setMessages(sample);
         setBusySessions({});
-        setQueuedMessages([]);
+        setQueuedMessagesForSession(sid, []);
         return { ready: true };
       },
       verifyHoverAndErrorCollapse: () => {
@@ -1444,6 +1723,8 @@ export default function App() {
       verifyAntigravityWorkbench: () => {
         const sid = 'audit-workbench-' + Date.now();
         skipSessionLoadRef.current = sid;
+        setActiveWorkspaceMode('project');
+        activeWorkspaceModeRef.current = 'project';
         setActiveSessionId(sid);
         const now = Date.now();
         const sample: SessionMessage[] = [
@@ -1507,7 +1788,7 @@ export default function App() {
           totalDel: 10
         });
         setBusySessions({});
-        setQueuedMessages([]);
+        setQueuedMessagesForSession(sid, []);
         return { ok: true };
       },
       verifyRunActivityAndStatus: async (recoveryRunId, reviewRunId) => {
@@ -1536,9 +1817,9 @@ export default function App() {
         lastMsgSigRef.current = msgSignature(sample);
         setMessages(sample);
         setBusySessions({});
-        setVerification(null);
+        setVerificationForSession(sid, null);
         setGitDiffSummary({ files: [], totalAdd: 0, totalDel: 0 });
-        setQueuedMessages([]);
+        setQueuedMessagesForSession(sid, []);
         setOrchestrationBySession((prev) => ({
           ...prev,
           [recoveredRun.sessionID]: recoveredRun,
@@ -1551,6 +1832,72 @@ export default function App() {
           recoveredRunStage: recoveredRun.stage,
           childAgentStatus: childAgent?.status
         };
+      },
+      verifyMultimodalAndQuickChat: () => {
+        const sid = 'audit-mm-quick-' + Date.now();
+        const mkSvg = (color: string, label: string) =>
+          'data:image/svg+xml;base64,' +
+          btoa(
+            `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="${color}"/><text x="28" y="108" font-family="sans-serif" font-size="28" font-weight="bold" fill="white">${label}</text></svg>`
+          );
+        const img1: ChatAttachment = {
+          id: 'mm-att-1',
+          name: 'design-before.png',
+          kind: 'image',
+          mime: 'image/svg+xml',
+          sizeBytes: 24576,
+          previewDataUrl: mkSvg('#1a73e8', 'Image 1')
+        };
+        const img2: ChatAttachment = {
+          id: 'mm-att-2',
+          name: 'design-after.png',
+          kind: 'image',
+          mime: 'image/svg+xml',
+          sizeBytes: 31200,
+          previewDataUrl: mkSvg('#188038', 'Image 2')
+        };
+        const pdf1: ChatAttachment = {
+          id: 'mm-att-3',
+          name: 'Q4-Brief.pdf',
+          kind: 'pdf',
+          mime: 'application/pdf',
+          sizeBytes: 184320,
+          pageCount: 3,
+          embeddedImageCount: 2,
+          extractionNote: '3 pages, 2 embedded images · text+OCR'
+        };
+        skipSessionLoadRef.current = sid;
+        setActiveNav('chats');
+        setActiveWorkspaceMode('quick');
+        setActiveSessionId(sid);
+        setPendingAttachments([img1, img2]);
+        const sampleMsgs: SessionMessage[] = [
+          {
+            id: 'mm-u-1',
+            type: 'user',
+            text: 'Cross-check both screenshots with Q4-Brief.pdf and highlight mismatches.',
+            metadata: {
+              displayPrompt: 'Cross-check both screenshots with Q4-Brief.pdf and highlight mismatches.',
+              attachments: [img1, img2, pdf1]
+            }
+          },
+          {
+            id: 'mm-a-1',
+            type: 'assistant',
+            model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' },
+            time: { created: Date.now() - 4000, completed: Date.now() - 1000 },
+            content: [
+              {
+                type: 'text',
+                text: '### Cross-File Summary\n- **`design-before.png` & `design-after.png`**: Compared directly via vision.\n- **`Q4-Brief.pdf` (3 pages, 2 embedded images)**: All text and embedded visual figures matched cleanly.'
+              }
+            ]
+          }
+        ];
+        lastMsgSigRef.current = msgSignature(sampleMsgs);
+        setMessages(sampleMsgs);
+        setBusySessions({});
+        return { ok: true };
       },
       verifyProviderHealth: async () => {
         const liveStatus = await window.gravityAPI.getStatus();
@@ -1655,15 +2002,27 @@ export default function App() {
   );
 
   const openFileTab = useCallback(
-    (relPath: string, startLine?: number, endLine?: number) => {
-      const clean = relPath.trim().replace(/^@/, '').replace(/\\/g, '/');
+    (relPath: string, startLine?: number, endLine?: number, workspaceRoot?: string) => {
+      let clean = relPath.trim().replace(/^@/, '').replace(/\\/g, '/');
+      let resolvedRoot = workspaceRoot;
+      if (!resolvedRoot) {
+        const secondary = attachedWorkspacesRef.current.find(
+          (w) => !w.isPrimary && clean.startsWith(`${w.name}/`)
+        );
+        if (secondary) {
+          resolvedRoot = secondary.path;
+          clean = clean.slice(secondary.name.length + 1);
+        }
+      }
       const base = clean.split('/').pop() || clean;
+      const tabId = resolvedRoot ? `file-${resolvedRoot}::${clean}` : `file-${clean}`;
       openWorkbenchTab({
-        id: `file-${clean}`,
+        id: tabId,
         kind: 'file',
         title: base,
         closable: true,
         filePath: clean,
+        workspaceRoot: resolvedRoot,
         startLine,
         endLine
       });
@@ -1840,8 +2199,6 @@ export default function App() {
   const handleSelectProject = async (projectId: string) => {
     if (!studioState) return;
     pendingOptimisticRef.current = null;
-    setQueuedMessages([]);
-    setVerification(null);
     setBackgroundTasks([]);
     setTerminalOutput('');
     setTerminalLastExit(null);
@@ -1883,19 +2240,65 @@ export default function App() {
 
   const ensureSessionForProject = async (titleHint = 'New Coding Chat', modelKey = selectedModelKey) => {
     if (activeSessionId) return activeSessionId;
-    if (!activeProject) return null;
+    const isQuick = activeWorkspaceModeRef.current === 'quick';
+    const targetDir = isQuick ? quickChatsDirRef.current : activeProject?.path;
+    if (!targetDir) return null;
     const created = await window.gravityAPI.createSession({
       title: titleHint.slice(0, 42),
-      directory: activeProject.path,
+      directory: targetDir,
       model: modelKey
     });
     skipSessionLoadRef.current = created.id;
     setActiveSessionId(created.id);
-    await refreshSessions(activeProject.path);
+    if (isQuick) await refreshQuickSessions(targetDir);
+    else await refreshSessions(targetDir);
     return created.id as string;
   };
 
+  const handleNewQuickChat = async () => {
+    let dir = quickChatsDirRef.current;
+    if (!dir) {
+      const qInfo = await window.gravityAPI.getQuickChatsInfo?.().catch(() => null);
+      dir = qInfo?.dir || '';
+      if (dir) {
+        setQuickChatsDir(dir);
+        quickChatsDirRef.current = dir;
+      }
+    }
+    if (!dir) {
+      notify('Could not open Quick Chats folder.', 'info');
+      return;
+    }
+    const autoPref = studioState?.settings.autoModelNetworkPreference || 'either';
+    const initialModel = selectedModelKey === 'gravity/auto'
+      ? models.find((model) =>
+          model.key !== 'gravity/auto' &&
+          model.runtimeReady !== false &&
+          (autoPref === 'either' || (autoPref === 'offline') === Boolean(model.isOffline))
+        )?.key || 'opencode/deepseek-v4.1-flash-free'
+      : selectedModelKey;
+    const created = await window.gravityAPI.createSession({
+      title: `Quick · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+      directory: dir,
+      model: initialModel
+    });
+    pendingOptimisticRef.current = null;
+    skipSessionLoadRef.current = created.id;
+    lastMsgSigRef.current = '0';
+    setActiveWorkspaceMode('quick');
+    activeWorkspaceModeRef.current = 'quick';
+    setActiveSessionId(created.id);
+    setMessages([]);
+    setQueuedMessages([]);
+    setVerification(null);
+    setPlanApproval(null);
+    setActiveNav('chats');
+    await refreshQuickSessions(dir);
+  };
+
   const handleNewChat = async (forProjectId?: string) => {
+    setActiveWorkspaceMode('project');
+    activeWorkspaceModeRef.current = 'project';
     const targetProj =
       (forProjectId && studioState?.projects.find((p) => p.id === forProjectId)) || activeProject;
     if (!targetProj) return;
@@ -1916,14 +2319,26 @@ export default function App() {
       directory: targetProj.path,
       model: initialModel
     });
+    const defaultLinks = studioState?.settings.projectSettingsById?.[targetProj.id]?.defaultLinkedProjects || [];
+    const validLinks = defaultLinks
+      .filter((g) => g && g.projectId && g.projectId !== targetProj.id && (studioState?.projects || []).some((p) => p.id === g.projectId))
+      .map((g) => ({ projectId: g.projectId, access: (g.access === 'read-only' ? 'read-only' : 'read-write') as 'read-only' | 'read-write' }));
+    if (validLinks.length > 0) {
+      await updateSettings({
+        sessionLinkedProjectsBySession: {
+          ...(studioState?.settings.sessionLinkedProjectsBySession || {}),
+          [created.id]: validLinks
+        }
+      });
+    }
     pendingOptimisticRef.current = null;
     skipSessionLoadRef.current = created.id;
     lastMsgSigRef.current = '0';
     setActiveSessionId(created.id);
     setMessages([]);
-    setQueuedMessages([]);
-    setVerification(null);
-    setPlanApproval(null);
+    setQueuedMessagesForSession(created.id, []);
+    setVerificationForSession(created.id, null);
+    setPlanApprovalForSession(created.id, null);
     setActiveNav('chats');
     await refreshSessions(targetProj.path);
   };
@@ -1994,17 +2409,24 @@ export default function App() {
     if (studioState) {
       const nextTitles = { ...(studioState.settings.sessionTitles || {}) };
       delete nextTitles[sessionId];
+      const nextLinked = { ...(studioState.settings.sessionLinkedProjectsBySession || {}) };
+      delete nextLinked[sessionId];
       await updateSettings({
         pinnedSessionIds: (studioState.settings.pinnedSessionIds || []).filter((id) => id !== sessionId),
         archivedSessionIds: (studioState.settings.archivedSessionIds || []).filter((id) => id !== sessionId),
-        sessionTitles: nextTitles
+        sessionTitles: nextTitles,
+        sessionLinkedProjectsBySession: nextLinked
       });
     }
     if (activeSessionId === sessionId) {
       setActiveSessionId(null);
       setMessages([]);
     }
-    if (activeProject) await refreshSessions(activeProject.path);
+    if (quickSessions.some((qs) => qs.id === sessionId)) {
+      await refreshQuickSessions();
+    } else if (activeProject) {
+      await refreshSessions(activeProject.path);
+    }
   };
 
   const handleTogglePinSession = async (sessionId: string) => {
@@ -2023,12 +2445,128 @@ export default function App() {
   const handleSend = async (
     rawText: string,
     overrideModelKey?: string,
-    displayPromptOverride?: string
+    displayPromptOverride?: string,
+    options?: { attachmentsOverride?: ChatAttachment[]; connectedRunContext?: any }
   ) => {
-    if (!activeProject || sendLockRef.current || (activeSessionId && busySessions[activeSessionId])) return;
-    const userPrompt = rawText.trim() || (pendingAttachment ? 'Please analyze this screenshot.' : '');
+    const isQuickTurn = activeWorkspaceModeRef.current === 'quick';
+    const turnDir = isQuickTurn ? quickChatsDirRef.current : activeProject?.path;
+    const sessionLockKey = activeSessionId || `__new__${turnDir || ''}`;
+    if ((!isQuickTurn && !activeProject) || !turnDir || sendingSessionsRef.current.has(sessionLockKey) || (activeSessionId && busySessions[activeSessionId])) return;
+    const attsSnapshot = options?.attachmentsOverride ? [...options.attachmentsOverride] : [...pendingAttachments];
+    const userPrompt = rawText.trim() || (attsSnapshot.length > 0 ? (attsSnapshot.length === 1 && attsSnapshot[0].kind === 'image' ? 'Please analyze this image.' : 'Please analyze all attached files together and summarize the key findings.') : '');
     if (!userPrompt) return;
-    sendLockRef.current = true;
+    sendingSessionsRef.current.add(sessionLockKey);
+
+    // Intercept /learn directly (no wasted LLM chat turn)
+    const learnMatch = userPrompt.match(/^\/learn(?:\s+([\s\S]*))?$/i);
+    if (learnMatch) {
+      const arg = String(learnMatch[1] || '').trim();
+      setDraftText('');
+      try {
+        if (!arg) {
+          await handleExecuteSlashCommand('/learn');
+        } else if (/^list$/i.test(arg)) {
+          await handleExecuteSlashCommand('/learn list');
+        } else {
+          const res = await window.gravityAPI.saveLearning({
+            text: arg,
+            projectDir: isQuickTurn ? null : turnDir,
+            sourceSessionId: activeSessionId || null
+          });
+          if (res?.ok && res.entry) {
+            const refreshed = await window.gravityAPI.listLearnings({ projectDir: isQuickTurn ? null : turnDir }).catch(() => []);
+            if (Array.isArray(refreshed)) setLearnings(refreshed);
+            if (res.entry.kind === 'skill') {
+              const sk = await window.gravityAPI.listSkills(isQuickTurn ? undefined : turnDir).catch(() => []);
+              if (Array.isArray(sk)) setSkills(sk);
+            }
+            setLearnBanner({
+              id: res.entry.id,
+              kind: 'success',
+              canUndo: !res.deduped,
+              text: res.deduped
+                ? `Already remembered — updated "${res.entry.title}" (${res.entry.scope} ${res.entry.kind}).`
+                : `Remembered "${res.entry.title}" as a ${res.entry.scope} ${res.entry.kind}. Active on your next message.`
+            });
+          } else {
+            setLearnBanner({
+              kind: 'error',
+              text: res?.error || 'Could not save that learning.'
+            });
+          }
+        }
+      } catch (err: any) {
+        setLearnBanner({ kind: 'error', text: err?.message || 'Could not save learning.' });
+      } finally {
+        sendingSessionsRef.current.delete(sessionLockKey);
+      }
+      return;
+    }
+
+    // Intercept /swarm directly (coordinated multi-agent board inside current chat)
+    const swarmMatch = userPrompt.match(/^\/swarm(?:\s+([\s\S]*))?$/i);
+    if (swarmMatch) {
+      const goal = String(swarmMatch[1] || '').trim();
+      try {
+        if (!goal) {
+          await handleExecuteSlashCommand('/swarm');
+          return;
+        }
+        setDraftText('');
+        setFailoverBanner(null);
+        let swarmModel = overrideModelKey || selectedModelKey;
+        if (swarmModel === 'gravity/auto') {
+          const decision = await window.gravityAPI.recommendModel({
+            projectDir: turnDir,
+            prompt: goal,
+            preference: studioState?.settings.autoModelNetworkPreference || 'either'
+          }).catch(() => null);
+          swarmModel = decision?.ok && decision.model ? decision.model : '';
+        }
+        const sessionId = await ensureSessionForProject(`Swarm: ${goal.slice(0, 48)}`, swarmModel || undefined);
+        if (!sessionId) {
+          setDraftText(rawText);
+          notify('Could not create a chat session for the swarm.', 'error');
+          return;
+        }
+        const isPaidActive = geminiVault?.activeTier === 'paid';
+        const swarmProjOverrides = studioState?.settings.projectSettingsById?.[activeProject?.id || ''] || {};
+        const swarmNetworkPref =
+          swarmProjOverrides.networkPolicy && swarmProjOverrides.networkPolicy !== 'inherit'
+            ? swarmProjOverrides.networkPolicy
+            : (studioState?.settings.autoModelNetworkPreference || 'either');
+        setBusySessions((prev) => ({ ...prev, [sessionId]: true }));
+        const res = await window.gravityAPI.startSwarm({
+          sessionID: sessionId,
+          projectDir: turnDir,
+          additionalWorkspaces: attachedAdditionalWorkspaces,
+          isQuickChat: isQuickTurn,
+          goal,
+          model: swarmModel || undefined,
+          allowPaidModels: Boolean(isPaidActive),
+          networkPreference: swarmNetworkPref,
+          autoFailover: studioState?.settings.autoFailover ?? true
+        });
+        if (res?.swarm) {
+          setSwarms((prev) => [res.swarm, ...prev.filter((s) => s.id !== res.swarm.id)]);
+          if (!isQuickTurn && activeProject?.path) {
+            refreshGitSummary(activeProject.path);
+            refreshWorkspaceFiles(activeProject.path);
+          }
+        } else if (!res?.ok) {
+          notify(res?.error || 'Could not start swarm.', 'error');
+          setFailoverBanner(res?.error || 'Could not start swarm.');
+        }
+      } catch (err: any) {
+        notify(err?.message || 'Could not start swarm.', 'error');
+      } finally {
+        sendingSessionsRef.current.delete(sessionLockKey);
+        if (activeSessionId) {
+          setBusySessions((prev) => { const n = { ...prev }; delete n[activeSessionId]; return n; });
+        }
+      }
+      return;
+    }
 
     const isGrillTurn = grillNextTurn || /^\/grill\b/i.test(userPrompt);
     const cleanPrompt = userPrompt.replace(/^\/grill\s*/i, '').trim() || userPrompt;
@@ -2041,20 +2579,86 @@ export default function App() {
     setPlanApproval(null);
     setVerification(null);
 
+    const firstImgPreview = attsSnapshot.find((a) => a.kind === 'image' && (a.previewDataUrl || a.dataUrl));
+    const previewShot = firstImgPreview?.previewDataUrl || firstImgPreview?.dataUrl;
+    const inlineAttContext = attsSnapshot.map((a) => a.contextText || '').filter(Boolean).join('\n\n');
+    const effectivePrompt = inlineAttContext
+      ? `${inlineAttContext}\n\n${cleanPrompt}`
+      : cleanPrompt;
+    const files = attsSnapshot
+      .filter((a) => a.kind === 'image' && (a.dataUrl || a.previewDataUrl))
+      .map((a) => ({ uri: (a.dataUrl || a.previewDataUrl) as string, name: a.name }));
+
+    const visiblePrompt = (displayPromptOverride && displayPromptOverride.trim()) || cleanPrompt;
+    const optimisticMsg: SessionMessage = {
+      id: 'temp-' + Date.now(),
+      type: 'user',
+      text: effectivePrompt,
+      time: { created: Date.now() },
+      metadata: {
+        displayPrompt: visiblePrompt,
+        screenshotPreview: previewShot,
+        ...(attsSnapshot.length > 0 ? { attachments: attsSnapshot } : {})
+      }
+    };
+
+    const hadActiveSession = Boolean(activeSessionId);
+    const prevUserCount = hadActiveSession
+      ? messages.filter(
+          (m) => m.type === 'user' && !isInternalHiddenMessage(m) && !String(m.id || '').startsWith('temp-')
+        ).length
+      : 0;
+    const prevServerLen = hadActiveSession
+      ? messages.filter((m) => !String(m.id || '').startsWith('temp-')).length
+      : 0;
+
+    const rollbackOptimistic = () => {
+      if (pendingOptimisticRef.current?.msg.id === optimisticMsg.id) {
+        pendingOptimisticRef.current = null;
+      }
+      setMessages((prev) => {
+        const next = prev.filter((m) => m.id !== optimisticMsg.id);
+        lastMsgSigRef.current = msgSignature(next);
+        return next;
+      });
+      setPendingAttachments(attsSnapshot);
+      setDraftText(rawText);
+    };
+
+    if (!options?.attachmentsOverride) {
+      setPendingAttachments([]);
+    }
+    if (activeSessionId) {
+      pendingOptimisticRef.current = {
+        sessionID: activeSessionId,
+        msg: optimisticMsg,
+        prevUserCount,
+        prevServerLen
+      };
+    }
+    setMessages((prev) => {
+      const next = [...prev, optimisticMsg];
+      lastMsgSigRef.current = msgSignature(next);
+      return next;
+    });
+
     let autoModelReason = '';
     let autoRoleModels: Record<string, string> | null = null;
     if (requestModelKey === 'gravity/auto') {
       setFailoverBanner('Auto is checking which available model has passed the right capability test…');
+      const attNotes = attsSnapshot.map((a) => a.contextText || '').filter(Boolean).join('\n\n');
       const decision = await window.gravityAPI.recommendModel({
-        projectDir: activeProject.path,
-        prompt: pendingAttachment?.contextText ? `${pendingAttachment.contextText}\n\n${userPrompt}` : userPrompt,
-        hasImage: Boolean(pendingAttachment?.dataUrl),
+        projectDir: turnDir,
+        prompt: attNotes ? `${attNotes}\n\n${userPrompt}` : userPrompt,
+        hasImage: attsSnapshot.some((a) => a.kind === 'image'),
+        hasDocuments: attsSnapshot.some((a) => ['pdf', 'docx', 'xlsx', 'csv', 'pptx'].includes(a.kind)),
+        allowOcrFallback: true,
         preference: studioState?.settings.autoModelNetworkPreference || 'either'
       }).catch((error: any) => ({ ok: false, reason: error?.message || 'Gravity could not check the tested model profiles.' }));
       if (!decision?.ok || !decision.model) {
         setFailoverBanner(decision?.reason || 'No suitable model has passed Gravity Studio’s capability checks yet.');
-        setDraftText(rawText);
-        sendLockRef.current = false;
+        rollbackOptimistic();
+        sendingSessionsRef.current.delete(sessionLockKey);
         return;
       }
       requestModelKey = decision.model;
@@ -2065,13 +2669,9 @@ export default function App() {
 
     let activeRunSessionId: string | null = null;
     try {
-      const hadActiveSession = Boolean(activeSessionId);
-      const prevUserCount = hadActiveSession
-        ? messages.filter((m) => m.type === 'user').length
-        : 0;
       const sessionId = await ensureSessionForProject(cleanPrompt, requestModelKey);
       if (!sessionId || busySessionsRef.current[sessionId]) {
-        if (!sessionId) setDraftText(rawText);
+        rollbackOptimistic();
         return;
       }
       const existingCustomTitle = studioState?.settings.sessionTitles?.[sessionId];
@@ -2091,8 +2691,8 @@ export default function App() {
         }
       }
       activeRunSessionId = sessionId;
-      const targetProjectId = activeProject.id;
-      const targetProjectDir = activeProject.path;
+      const targetProjectId = isQuickTurn ? 'quick-chats' : activeProject!.id;
+      const targetProjectDir = turnDir;
       cancelledBySessionRef.current[sessionId] = false;
       setBusySessions((prev) => ({ ...prev, [sessionId]: true }));
       setBusySessionProjectMap((prev) => ({ ...prev, [sessionId]: targetProjectId }));
@@ -2104,29 +2704,10 @@ export default function App() {
         return next;
       });
 
-      const files = pendingAttachment
-        ? [{ uri: pendingAttachment.dataUrl, name: pendingAttachment.label }]
-        : undefined;
-      const previewShot = pendingAttachment?.dataUrl;
-      const effectivePrompt = pendingAttachment?.contextText
-        ? `${pendingAttachment.contextText}\n\n${cleanPrompt}`
-        : cleanPrompt;
-
-      setPendingAttachment(null);
-
-      const visiblePrompt = (displayPromptOverride && displayPromptOverride.trim()) || cleanPrompt;
-      const optimisticMsg: SessionMessage = {
-        id: 'temp-' + Date.now(),
-        type: 'user',
-        text: effectivePrompt,
-        metadata: {
-          displayPrompt: visiblePrompt,
-          screenshotPreview: previewShot
-        }
-      };
-      pendingOptimisticRef.current = { sessionID: sessionId, msg: optimisticMsg, prevUserCount };
+      pendingOptimisticRef.current = { sessionID: sessionId, msg: optimisticMsg, prevUserCount, prevServerLen };
       if (activeSessionIdRef.current === sessionId || !activeSessionIdRef.current) {
         setMessages((prev) => {
+          if (prev.some((m) => m.id === optimisticMsg.id)) return prev;
           const next = [...prev, optimisticMsg];
           lastMsgSigRef.current = msgSignature(next);
           return next;
@@ -2134,10 +2715,14 @@ export default function App() {
       }
 
       const projOverrides = studioState?.settings.projectSettingsById?.[targetProjectId] || {};
+      const effectiveNetworkPref =
+        projOverrides.networkPolicy && projOverrides.networkPolicy !== 'inherit'
+          ? projOverrides.networkPolicy
+          : (studioState?.settings.autoModelNetworkPreference || 'either');
       const mode =
         projOverrides.defaultMode && projOverrides.defaultMode !== 'inherit'
           ? projOverrides.defaultMode
-          : studioState?.settings.intelligenceMode || 'orchestrated';
+          : studioState?.settings.intelligenceMode || 'auto';
       const effort =
         projOverrides.defaultEffort && projOverrides.defaultEffort !== 'inherit'
           ? projOverrides.defaultEffort
@@ -2163,16 +2748,24 @@ export default function App() {
         : Object.fromEntries(
             Object.entries(effectiveOrchestrationModelsRef.current || {}).map(([role, key]) => [
               role,
-              key === 'gravity/auto' ? requestModelKey : key
+              overrideModelKey && role === 'builder'
+                ? overrideModelKey
+                : key === 'gravity/auto'
+                  ? requestModelKey
+                  : key
             ])
           );
       const res = await window.gravityAPI.runOrchestratedTask({
         sessionID: sessionId,
         projectDir: targetProjectDir,
+        additionalWorkspaces: isQuickTurn ? [] : attachedAdditionalWorkspaces,
         userPrompt: effectivePrompt,
         displayPrompt: visiblePrompt !== effectivePrompt ? visiblePrompt : undefined,
         agent: resolvedAgent,
         model: requestModelKey,
+        forceModelOverride: Boolean(overrideModelKey),
+        readOnlyWorkspace: Boolean(projOverrides.readOnlyWorkspace),
+        customVerifyCommand: projOverrides.customVerifyCommand || '',
         mode,
         effort,
         permissionPreset,
@@ -2182,12 +2775,19 @@ export default function App() {
         autoFailover: studioState?.settings.autoFailover ?? true,
         explicitSkillSlugs: attachedSkillIds,
         files,
+        attachments: attsSnapshot,
+        conversationKind: isQuickTurn ? 'quick' : 'project',
         screenshotPreview: previewShot,
         orchestrationModels: resolvedOrchestrationModels,
         autoModelReason,
-        networkPreference: studioState?.settings.autoModelNetworkPreference || 'either',
-        allowPaidModels: geminiVault?.activeTier === 'paid'
+        networkPreference: effectiveNetworkPref,
+        allowPaidModels: geminiVault?.activeTier === 'paid',
+        ...(options?.connectedRunContext ? { connectedRunContext: options.connectedRunContext } : {})
       });
+
+      if ((res as any)?.connectedRunContext) {
+        lastCarryoverBySessionRef.current[sessionId] = (res as any).connectedRunContext;
+      }
 
       if (res && res.ok === false && (res as any).error && !res.cancelled && !res.messages?.length) {
         setFailoverBanner(`Could not complete request: ${(res as any).error}`);
@@ -2197,8 +2797,8 @@ export default function App() {
         lastMsgSigRef.current = msgSignature(merged);
         setMessages(merged);
       }
-      if (res?.verification && activeSessionIdRef.current === sessionId) {
-        setVerification(res.verification);
+    if (res?.verification) {
+        setVerificationForSession(sessionId, res.verification);
       }
       if (targetProjectDir && activeProjectRef.current?.path === targetProjectDir) {
         const arts = await window.gravityAPI.listArtifacts(targetProjectDir).catch(() => []);
@@ -2210,7 +2810,7 @@ export default function App() {
         `Could not complete request: ${err?.message || 'Check connection or switch to an Offline GPU model.'}`
       );
     } finally {
-      sendLockRef.current = false;
+      sendingSessionsRef.current.delete(sessionLockKey);
       if (activeRunSessionId) {
         const doneSid = activeRunSessionId;
         setBusySessions((prev) => {
@@ -2277,15 +2877,47 @@ export default function App() {
     await stopCurrentRun(true);
   };
 
-  const handleQueueMessage = (rawText: string) => {
+  const handleQueueMessage = async (rawText: string) => {
     const clean = rawText.trim();
-    if (!clean) return;
-    setQueuedMessages((prev) => [
-      ...prev,
-      { id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5), text: clean }
-    ]);
+    const atts = [...pendingAttachments];
+    if (!clean && atts.length === 0) return;
+    const fuId = 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5);
+    const effectiveText =
+      clean ||
+      (atts.length === 1
+        ? `Use this attached reference (${atts[0].name}).`
+        : `Use these ${atts.length} attached references.`);
+    const targetSid = activeSessionId;
+    const activeRunId = targetSid ? orchestrationBySessionRef.current[targetSid]?.runId : undefined;
+    const item: QueuedFollowUp = {
+      id: fuId,
+      text: effectiveText,
+      ...(atts.length > 0 ? { attachments: atts } : {}),
+      status: 'queued'
+    };
+    setQueuedMessages((prev) => [...prev, item]);
     setDraftText('');
-    notify('Queued — will send automatically when AI finishes.', 'info');
+    setPendingAttachments([]);
+
+    if (isBusy && targetSid && activeRunId && typeof window.gravityAPI?.injectMidRunFollowUp === 'function') {
+      try {
+        const res = await window.gravityAPI.injectMidRunFollowUp({
+          runId: activeRunId,
+          sessionID: targetSid,
+          id: fuId,
+          text: effectiveText,
+          attachments: atts
+        });
+        if (res?.injected) {
+          setQueuedMessagesForSession(targetSid, (prev) =>
+            prev.map((q) => (q.id === fuId ? { ...q, status: 'steered', injectedRunId: activeRunId } : q))
+          );
+          notify('Connected to active run — will steer the next phase (or run right after).', 'info');
+          return;
+        }
+      } catch {}
+    }
+    notify('Queued — will send automatically when AI finishes (with prior run context).', 'info');
   };
 
   const handleRemoveQueued = (id: string) => {
@@ -2297,6 +2929,9 @@ export default function App() {
     if (!item) return;
     setQueuedMessages((prev) => prev.filter((q) => q.id !== id));
     setDraftText(item.text);
+    if (item.attachments && item.attachments.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...item.attachments!]);
+    }
   };
 
   const handleSendQueuedNow = async (id: string) => {
@@ -2307,7 +2942,11 @@ export default function App() {
       await stopCurrentRun(false);
     }
     if (activeSessionId) cancelledBySessionRef.current[activeSessionId] = false;
-    handleSend(item.text);
+    const carryover = activeSessionId ? lastCarryoverBySessionRef.current[activeSessionId] : undefined;
+    handleSend(item.text, undefined, undefined, {
+      attachmentsOverride: item.attachments,
+      connectedRunContext: carryover
+    });
   };
 
   useEffect(() => {
@@ -2320,18 +2959,26 @@ export default function App() {
         if (!isBusy && queuedMessages.length > 0 && !wasCancelled) {
           const [next, ...rest] = queuedMessages;
           setQueuedMessages(rest);
-          handleSend(next.text);
+          const carryover = activeSessionId ? lastCarryoverBySessionRef.current[activeSessionId] : undefined;
+          handleSend(next.text, undefined, undefined, {
+            attachmentsOverride: next.attachments,
+            connectedRunContext: carryover
+          });
         }
       }, 150);
       return () => clearTimeout(debounceId);
     }
   }, [isBusy, queuedMessages, activeSessionId]);
 
-  const handleRespondPlanApproval = async (approved: boolean, feedback?: string) => {
+  const handleRespondPlanApproval = async (
+    approved: boolean,
+    feedback?: string,
+    action?: 'approve' | 'revise' | 'cancel'
+  ) => {
     if (!planApproval) return;
     const runId = planApproval.runId;
     setPlanApproval(null);
-    await window.gravityAPI.approvePlan({ runId, approved, feedback });
+    await window.gravityAPI.approvePlan({ runId, approved, feedback, action });
   };
 
   const handleReplyPermission = async (
@@ -2364,22 +3011,20 @@ export default function App() {
       .filter(Boolean)
       .join('\n');
 
-    setPendingAttachment({
-      dataUrl: capture.screenshotDataUrl,
-      label: capture.title || 'browser-screenshot.png',
-      contextText
-    });
+    appendPendingAttachments([
+      {
+        id: `browser-cap-${Date.now()}`,
+        name: `${capture.title || 'browser-screenshot'}.png`,
+        kind: 'image',
+        mime: 'image/png',
+        sizeBytes: Math.round((capture.screenshotDataUrl.length * 3) / 4),
+        previewDataUrl: capture.screenshotDataUrl,
+        dataUrl: capture.screenshotDataUrl,
+        contextText
+      }
+    ]);
     if (!draftText.trim()) {
       setDraftText('Analyze this web page screenshot and console errors, and suggest or fix any UI issues.');
-    }
-    if (
-      models.some((m) => m.key === 'opencode/nemotron-3.5-super-vl-free') &&
-      selectedModelKey !== 'opencode/nemotron-3.5-super-vl-free'
-    ) {
-      setSelectedModelKey('opencode/nemotron-3.5-super-vl-free');
-      setFailoverBanner(
-        'Switched to Nemotron 3.5 Super VL Free so the AI can visually inspect your screenshot.'
-      );
     }
     setActiveNav('chats');
   };
@@ -2443,6 +3088,80 @@ export default function App() {
     await window.gravityAPI.messageSideAgent({ sideAgentId, text });
   };
 
+  const refreshLearnings = useCallback(async (projectDirOverride?: string | null) => {
+    const dir = projectDirOverride !== undefined
+      ? projectDirOverride
+      : (activeWorkspaceModeRef.current === 'quick' ? null : activeProjectRef.current?.path || null);
+    const list = await window.gravityAPI.listLearnings?.({ projectDir: dir }).catch(() => []);
+    if (Array.isArray(list)) setLearnings(list);
+  }, []);
+
+  const handleScanChatForLearnings = useCallback(async () => {
+    setLearnExtracting(true);
+    try {
+      const dir = activeWorkspaceModeRef.current === 'quick' ? null : activeProjectRef.current?.path || null;
+      const isPaidActive = geminiVault?.activeTier === 'paid';
+      const res = await window.gravityAPI.extractLearnings?.({
+        messages,
+        projectDir: dir,
+        model: selectedModelKey !== 'gravity/auto' ? selectedModelKey : null,
+        allowPaidModels: Boolean(isPaidActive),
+        networkPreference: studioState?.settings.autoModelNetworkPreference || 'either',
+        useModel: Boolean(status.engine.ok && messages.length > 0)
+      });
+      setLearnCandidates(Array.isArray(res?.candidates) ? res.candidates : []);
+    } catch {
+      setLearnCandidates([]);
+    } finally {
+      setLearnExtracting(false);
+    }
+  }, [messages, selectedModelKey, geminiVault?.activeTier, studioState?.settings.autoModelNetworkPreference, status.engine.ok]);
+
+  const handleOpenLearnModal = useCallback((tab: 'teach' | 'saved' = 'teach') => {
+    setLearnModalTab(tab);
+    setLearnModalOpen(true);
+    void refreshLearnings();
+    if (tab === 'teach') {
+      void handleScanChatForLearnings();
+    }
+  }, [refreshLearnings, handleScanChatForLearnings]);
+
+  const handleMessageSwarm = useCallback(async (swarmId: string, target: string, text: string) => {
+    const res = await window.gravityAPI.messageSwarm?.({ swarmId, target, text }).catch((err: any) => ({ ok: false, error: err?.message }));
+    if (res?.swarm) {
+      setSwarms((prev) => [res.swarm, ...prev.filter((s) => s.id !== res.swarm.id)]);
+    } else if (!res?.ok) {
+      notify(res?.error || 'Could not message swarm worker.', 'error');
+    }
+  }, []);
+
+  const handleAddSwarmWorker = useCallback(async (
+    swarmId: string,
+    payload: { name: string; role: string; brief: string; canEdit: boolean }
+  ) => {
+    const res = await window.gravityAPI.addSwarmWorker?.({ swarmId, ...payload }).catch((err: any) => ({ ok: false, error: err?.message }));
+    if (res?.swarm) {
+      setSwarms((prev) => [res.swarm, ...prev.filter((s) => s.id !== res.swarm.id)]);
+    } else if (!res?.ok) {
+      notify(res?.error || 'Could not add swarm worker.', 'error');
+    }
+  }, []);
+
+  const handleStopSwarmWorker = useCallback(async (swarmId: string, workerName: string) => {
+    const res = await window.gravityAPI.stopSwarmWorker?.({ swarmId, workerName }).catch(() => null);
+    if (res?.swarm) {
+      setSwarms((prev) => [res.swarm, ...prev.filter((s) => s.id !== res.swarm.id)]);
+    }
+  }, []);
+
+  const handleStopSwarm = useCallback(async (swarmId: string) => {
+    const res = await window.gravityAPI.stopSwarm?.(swarmId).catch(() => null);
+    if (res?.swarm) {
+      setSwarms((prev) => [res.swarm, ...prev.filter((s) => s.id !== res.swarm.id)]);
+      notify('Stopped swarm', 'info');
+    }
+  }, []);
+
   const handleExecuteSlashCommand = async (cmd: string) => {
     switch (cmd) {
       case '/plan':
@@ -2450,10 +3169,60 @@ export default function App() {
         setRightTab('plan');
         setFailoverBanner('Plan & Build mode enabled with Plan Approval ON.');
         break;
+      case '/build':
+        await updateSettings({ intelligenceMode: 'fast', requirePlanApproval: false });
+        setFailoverBanner('Build mode enabled — direct execution.');
+        break;
+      case '/video':
+        setActiveNav('video-studio');
+        break;
+      case '/schedule':
+        setActiveNav('agents');
+        break;
+      case '/fork':
+        if (activeSessionId && activeProject) {
+          const fk = await window.gravityAPI.forkSession?.({
+            sourceSessionId: activeSessionId,
+            projectDir: activeProject.path,
+            linkedWorkspaces: studioState?.settings.sessionLinkedProjectsBySession?.[activeSessionId] || []
+          });
+          if (fk?.ok && fk.session?.id) {
+            setActiveSessionId(fk.session.id);
+            if (fk.handoffContext) setDraftText(`${fk.handoffContext}\n\nNext step: `);
+            notify(`Forked conversation (${fk.forkedMessageCount} messages preserved).`, 'success');
+          }
+        }
+        break;
+      case '/compact':
+        if (activeSessionId && activeProject) {
+          const cp = await window.gravityAPI.compactSession?.({
+            sessionID: activeSessionId,
+            projectDir: activeProject.path
+          });
+          if (cp?.ok && cp.session?.id) {
+            setActiveSessionId(cp.session.id);
+            if (cp.summary) setDraftText(`${cp.summary}\n\nContinue from here: `);
+            notify(`Compacted ~${cp.estimatedTokensSaved} tokens into a fresh chat.`, 'success');
+          }
+        }
+        break;
+      case '/btw':
+        openSideQuestionTab('');
+        break;
       case '/team':
         await updateSettings({ intelligenceMode: 'council', effortLevel: 'deep' });
         setRightTab('team');
         setFailoverBanner('Max Accuracy Team + Deep Effort enabled.');
+        break;
+      case '/swarm':
+        setDraftText('/swarm ');
+        setFailoverBanner('Type your goal after /swarm and press Enter — Gravity Studio will coordinate specialist workers on a shared board.');
+        break;
+      case '/learn':
+        handleOpenLearnModal('teach');
+        break;
+      case '/learn list':
+        handleOpenLearnModal('saved');
         break;
       case '/fast':
         await updateSettings({ intelligenceMode: 'fast', effortLevel: 'quick', requirePlanApproval: false });
@@ -2623,7 +3392,27 @@ export default function App() {
     if (remaining.length === 0) return;
     const nextActive =
       studioState.activeProjectId === projectId ? remaining[0].id : studioState.activeProjectId;
-    await updateStudioState({ projects: remaining, activeProjectId: nextActive });
+    const nextLinked: typeof studioState.settings.sessionLinkedProjectsBySession = {};
+    for (const [sid, list] of Object.entries(studioState.settings.sessionLinkedProjectsBySession || {})) {
+      const filtered = (Array.isArray(list) ? list : []).filter((g) => g.projectId !== projectId);
+      if (filtered.length > 0) nextLinked[sid] = filtered;
+    }
+    const nextProjSettings: typeof studioState.settings.projectSettingsById = {};
+    for (const [pid, cfg] of Object.entries(studioState.settings.projectSettingsById || {})) {
+      if (pid === projectId) continue;
+      nextProjSettings[pid] = cfg?.defaultLinkedProjects
+        ? { ...cfg, defaultLinkedProjects: cfg.defaultLinkedProjects.filter((g) => g.projectId !== projectId) }
+        : cfg;
+    }
+    await updateStudioState({
+      projects: remaining,
+      activeProjectId: nextActive,
+      settings: {
+        ...studioState.settings,
+        sessionLinkedProjectsBySession: nextLinked,
+        projectSettingsById: nextProjSettings
+      }
+    });
     notify('Project removed from workspace.', 'info');
   };
 
@@ -2654,11 +3443,16 @@ export default function App() {
         await window.gravityAPI.deleteSession(id).catch(() => {});
       }
       const nextTitles = { ...(studioState.settings.sessionTitles || {}) };
-      for (const id of ids) delete nextTitles[id];
+      const nextLinked = { ...(studioState.settings.sessionLinkedProjectsBySession || {}) };
+      for (const id of ids) {
+        delete nextTitles[id];
+        delete nextLinked[id];
+      }
       await updateSettings({
         pinnedSessionIds: (studioState.settings.pinnedSessionIds || []).filter((id) => !idSet.has(id)),
         archivedSessionIds: (studioState.settings.archivedSessionIds || []).filter((id) => !idSet.has(id)),
-        sessionTitles: nextTitles
+        sessionTitles: nextTitles,
+        sessionLinkedProjectsBySession: nextLinked
       });
       if (activeSessionId && ids.includes(activeSessionId)) {
         setActiveSessionId(null);
@@ -2687,8 +3481,9 @@ export default function App() {
     await updateSettings({ customBookmarks: cur.filter((b) => b.url !== url) });
   };
 
-  const handleRunTerminalCommand = async (command: string, opts?: { openDrawer?: boolean }) => {
-    if (!activeProject?.path || terminalRunning) return;
+  const handleRunTerminalCommand = async (command: string, opts?: { openDrawer?: boolean; cwd?: string }) => {
+    const runCwd = opts?.cwd || activeProject?.path;
+    if (!runCwd || terminalRunning) return;
     const shouldOpenDrawer = opts?.openDrawer !== false;
     const taskId = `term-${Date.now()}`;
     activeTerminalTaskIdRef.current = taskId;
@@ -2711,7 +3506,7 @@ export default function App() {
     setTerminalOutput((prev) => (prev ? prev + '\n' : '') + `$ ${command}\n`);
     try {
       const res = await window.gravityAPI.runTerminalCommand({
-        projectDir: activeProject.path,
+        projectDir: runCwd,
         command
       });
       const code = res?.exitCode ?? 0;
@@ -2774,14 +3569,19 @@ export default function App() {
       { id: 'model-picker', label: 'Switch AI Model', category: 'Models', group: 'commands', shortcut: 'Ctrl+K', run: () => setModelPickerOpen(true) },
       { id: 'terminal', label: terminalOpen ? 'Hide Integrated Terminal' : 'Open Integrated Terminal', category: 'Workspace', group: 'commands', shortcut: 'Ctrl+`', run: () => setTerminalOpen((v) => !v) },
       { id: 'verify', label: 'Run Verification Gate (typecheck & build)', category: 'Verification', group: 'commands', run: () => { setRightTab('plan'); handleRunVerificationNow(); } },
+      { id: 'mode-auto', label: 'Switch to Auto Mode (Recommended)', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'auto', effortLevel: 'standard', requirePlanApproval: false }) },
       { id: 'mode-plan', label: 'Switch to Plan & Build Mode', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'orchestrated', requirePlanApproval: true }) },
       { id: 'mode-team', label: 'Switch to Max Accuracy Team + Deep Effort', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'council', effortLevel: 'deep' }) },
+      { id: 'slash-swarm', label: 'Start Agent Swarm (/swarm)', category: 'Workflows', group: 'commands', run: () => { setActiveNav('chats'); handleExecuteSlashCommand('/swarm'); } },
+      { id: 'slash-learn', label: 'Learn & Remember (/learn)', category: 'Workflows', group: 'commands', run: () => handleOpenLearnModal('teach') },
+      { id: 'slash-learn-list', label: 'Manage Learned Rules & Memory', category: 'Workflows', group: 'commands', run: () => handleOpenLearnModal('saved') },
       { id: 'mode-fast', label: 'Switch to Fast Mode', category: 'Modes', group: 'commands', run: () => updateSettings({ intelligenceMode: 'fast', effortLevel: 'quick' }) },
       { id: 'toggle-theme', label: 'Toggle Light / Dark Theme', category: 'Appearance', group: 'settings', run: () => updateSettings({ themeMode: resolvedTheme === 'dark' ? 'light' : 'dark' }) },
       { id: 'appearance-settings', label: 'Open Appearance Settings', category: 'Appearance', group: 'settings', run: () => { setSettingsInitialTab('appearance'); setSettingsOpen(true); } },
       { id: 'tab-browser', label: 'Open Built-In Browser', category: 'Panels', group: 'commands', shortcut: 'Ctrl+B', run: () => { setActiveNav('chats'); setRightTab('browser'); } },
       { id: 'tab-files', label: 'Open Files & Git Diffs', category: 'Panels', group: 'commands', run: () => { setActiveNav('chats'); setRightTab('files'); } },
       { id: 'tab-notepad', label: 'Open Project Notepad', category: 'Panels', group: 'commands', run: () => { setActiveNav('chats'); setRightTab('notepad'); } },
+      { id: 'nav-video-studio', label: 'Open Video Studio', category: 'Navigation', group: 'commands', run: () => setActiveNav('video-studio') },
       { id: 'nav-plugins', label: 'Open Plugins & MCP Manager', category: 'Navigation', group: 'commands', run: () => setActiveNav('plugins') },
       { id: 'nav-skills', label: 'Open Skills Library', category: 'Navigation', group: 'commands', run: () => setActiveNav('skills') },
       { id: 'nav-parity', label: 'Open Antigravity Parity Dashboard', category: 'Navigation', group: 'commands', run: () => setActiveNav('parity') },
@@ -2924,6 +3724,7 @@ export default function App() {
         engineReady={status.engine.ok}
         ollamaReady={status.ollama.ok}
         ollamaModelCount={status.ollama.models.length}
+        activeRunsCount={activeRunningSessionsCount}
         terminalOpen={terminalOpen}
         onToggleTerminal={() => setTerminalOpen((v) => !v)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -2936,7 +3737,11 @@ export default function App() {
             activeNav={activeNav}
           projects={studioState?.projects || []}
           activeProject={activeProject}
-          onSelectProject={handleSelectProject}
+          onSelectProject={(id) => {
+            setActiveWorkspaceMode('project');
+            activeWorkspaceModeRef.current = 'project';
+            void handleSelectProject(id);
+          }}
           onAddProject={handleAddProject}
           onReorderProjects={handleReorderProjects}
           onOpenProjectSettings={(proj) => setProjectSettingsTarget(proj)}
@@ -2945,14 +3750,25 @@ export default function App() {
           collapsedProjectIds={studioState?.settings.collapsedProjectIds || []}
           onToggleProjectCollapse={handleToggleProjectCollapse}
           sessions={sessions}
+          quickSessions={quickSessions}
+          activeWorkspaceMode={activeWorkspaceMode}
           activeSessionId={activeSessionId}
           onSelectSession={(id) => {
+            setActiveWorkspaceMode('project');
+            activeWorkspaceModeRef.current = 'project';
             pendingOptimisticRef.current = null;
-            setQueuedMessages([]);
+            setActiveSessionId(id);
+            setActiveNav('chats');
+          }}
+          onSelectQuickSession={(id) => {
+            setActiveWorkspaceMode('quick');
+            activeWorkspaceModeRef.current = 'quick';
+            pendingOptimisticRef.current = null;
             setActiveSessionId(id);
             setActiveNav('chats');
           }}
           onNewChat={handleNewChat}
+          onNewQuickChat={handleNewQuickChat}
           onDeleteSession={handleDeleteSession}
           pinnedSessionIds={studioState?.settings.pinnedSessionIds || []}
           archivedSessionIds={studioState?.settings.archivedSessionIds || []}
@@ -2960,6 +3776,8 @@ export default function App() {
           onToggleArchiveSession={handleToggleArchiveSession}
           onBulkSessionAction={handleBulkSessionAction}
           sessionTitles={studioState?.settings.sessionTitles || {}}
+          sessionLinkedProjectsBySession={studioState?.settings.sessionLinkedProjectsBySession || {}}
+          onAttachProjectToChat={(projectId) => { void handleAttachProjectToSession(projectId, 'read-write'); }}
           onRenameSession={handleRenameSession}
           sessionOrder={
             (activeProject && studioState?.settings.sessionOrderByProject?.[activeProject.id]) || []
@@ -3008,12 +3826,72 @@ export default function App() {
               onRemoveProject={handleRemoveProject}
               onOpenProjectSettings={(proj) => setProjectSettingsTarget(proj)}
               onNewChatInProject={(projId) => handleNewChat(projId)}
+              onAttachProjectToChat={(projId) => {
+                void handleAttachProjectToSession(projId, 'read-write');
+                setActiveNav('chats');
+              }}
+            />
+          ) : activeNav === 'video-studio' ? (
+            <VideoStudioView
+              activeProjectDir={activeProject?.path || ''}
+              allProjectDirs={(studioState?.projects || []).map((p) => p.path).filter(Boolean)}
+              initialVideoPath={videoStudioTargetPath}
+              activeModelLabel={selectedModel?.name || selectedModelKey || 'Auto'}
+              intelligenceMode={studioState?.settings.intelligenceMode || 'auto'}
+              onOpenModelPicker={() => setModelPickerOpen(true)}
+              onOpenGoogleDrive={() => {
+                setPluginOpenRequest({ id: 'google-drive', tab: 'accounts' });
+                setActiveNav('plugins');
+              }}
+              onAskDirectorInChat={async ({ prompt, attachStudio, attachment, clipPath }) => {
+                setActiveAgentId('video-director');
+                if (attachStudio) {
+                  const studioProj = (studioState?.projects || []).find(
+                    (p) => /video\s*production\s*studio/i.test(p.name) || /video\s*production\s*studio/i.test(p.path)
+                  );
+                  if (studioProj && activeProject && studioProj.id !== activeProject.id && activeSessionId) {
+                    void handleAttachProjectToSession(studioProj.id, 'read-write');
+                  }
+                }
+                if (attachment) {
+                  appendPendingAttachments([attachment]);
+                } else if (clipPath && window.gravityAPI?.stageAttachments) {
+                  try {
+                    const staged = await window.gravityAPI.stageAttachments([
+                      { path: clipPath, name: clipPath.split(/[\\/]/).pop() || 'clip.mp4' }
+                    ]);
+                    if (Array.isArray(staged?.attachments) && staged.attachments.length > 0) {
+                      appendPendingAttachments(staged.attachments);
+                    }
+                  } catch {
+                    // Best-effort clip staging
+                  }
+                }
+                setActiveNav('chats');
+                setDraftText(prompt);
+              }}
+              onNotify={notify}
             />
           ) : activeNav === 'agents' ? (
             <AgentsView
               agents={studioState?.customAgents || []}
               activeAgentId={activeAgent.id}
               models={models}
+              projects={studioState?.projects || []}
+              activeProjectDir={activeProject?.path || ''}
+              swarms={swarms}
+              sideAgents={sideAgents}
+              onJumpToSession={(sid, projDir) => {
+                if (projDir) {
+                  const match = (studioState?.projects || []).find((p) => p.path.toLowerCase() === projDir.toLowerCase());
+                  if (match && match.id !== activeProject?.id) void handleSelectProject(match.id);
+                }
+                setActiveSessionId(sid);
+                setActiveNav('chats');
+              }}
+              onStopRun={(runId) => { void window.gravityAPI?.cancelOrchestration?.(runId); }}
+              onStopSwarm={handleStopSwarm}
+              onNotify={notify}
               onSelectAgent={(ag) => {
                 setActiveAgentId(ag.id);
                 setActiveNav('chats');
@@ -3031,6 +3909,7 @@ export default function App() {
               onToggleAutoSkills={() =>
                 updateSettings({ autoSkills: !(studioState?.settings.autoSkills ?? true) })
               }
+              onOpenLearnModal={() => handleOpenLearnModal('saved')}
             />
           ) : activeNav === 'plugins' ? (
             <PluginsView
@@ -3072,7 +3951,7 @@ export default function App() {
               failoverHistory={activeFailoverHistory}
               activeRunningSessionsCount={activeRunningSessionsCount}
               orchestrationModels={effectiveOrchestrationModels}
-              intelligenceMode={studioState?.settings.intelligenceMode || 'orchestrated'}
+              intelligenceMode={studioState?.settings.intelligenceMode || 'auto'}
               onChangeIntelligenceMode={(mode) => updateSettings({ intelligenceMode: mode })}
               effortLevel={studioState?.settings.effortLevel || 'standard'}
               onChangeEffortLevel={(level: EffortLevel) => updateSettings({ effortLevel: level })}
@@ -3113,11 +3992,12 @@ export default function App() {
                   if (res?.vault) setGeminiVault(res.vault);
                   setPaidStandbyOffer(null);
                   if (!selectedModelKey.startsWith('google/')) {
-                    const gPick =
-                      getRankedGoogleCodingModels(models)[0];
+                    const isPaid = res?.entry?.tier === 'paid';
+                    const gPick = getRankedGoogleCodingModels(models).filter((m) => isPaid || !m.freeTierZeroQuota)[0];
                     if (gPick) {
                       userPickedModelRef.current = true;
                       setSelectedModelKey(gPick.key);
+                      if (activeSessionId) setLiveModelBySession((prev) => { const n = { ...prev }; delete n[activeSessionId]; return n; });
                     }
                   }
                   notify(
@@ -3180,12 +4060,20 @@ export default function App() {
               onDismissFailover={() => setFailoverBanner(null)}
               onSend={handleSend}
               onRetryWithCloud={(promptText) => {
+                const isPaid = geminiVault?.activeTier === 'paid';
                 const cloudPick =
-                  getRankedGoogleCodingModels(models)[0] ||
-                  models.find((m) => !m.isOffline);
+                  getRankedGoogleCodingModels(models).find((m) => isPaid || !m.freeTierZeroQuota) ||
+                  models.find((m) => !m.isOffline && (isPaid || !m.freeTierZeroQuota));
                 if (cloudPick) {
                   userPickedModelRef.current = true;
                   setSelectedModelKey(cloudPick.key);
+                  if (activeSessionId) {
+                    setLiveModelBySession((prev) => {
+                      const next = { ...prev };
+                      delete next[activeSessionId];
+                      return next;
+                    });
+                  }
                   setFailoverBanner(null);
                   handleSend(promptText, cloudPick.key);
                 }
@@ -3195,9 +4083,26 @@ export default function App() {
               skills={skills}
               attachedSkillIds={attachedSkillIds}
               onToggleSkill={toggleSkill}
-              pendingAttachment={pendingAttachment}
-              onClearAttachment={() => setPendingAttachment(null)}
-              onPickImage={(dataUrl, label) => setPendingAttachment({ dataUrl, label })}
+              pendingAttachments={pendingAttachments}
+              onAddAttachments={appendPendingAttachments}
+              onRemoveAttachment={(id) => setPendingAttachments((prev) => prev.filter((a) => a.id !== id))}
+              onClearAttachments={() => setPendingAttachments([])}
+              conversationKind={activeWorkspaceMode}
+              sessionAttachmentCount={(() => {
+                const seen = new Set<string>();
+                for (const m of messages) {
+                  for (const a of (m.metadata?.attachments || [])) {
+                    seen.add(a.stagedPath || a.name || a.id);
+                  }
+                }
+                return seen.size;
+              })()}
+              onQuickSwitchModel={(key) => {
+                userPickedModelRef.current = true;
+                setSelectedModelKey(key);
+                if (activeSessionId) setLiveModelBySession((prev) => { const n = { ...prev }; delete n[activeSessionId]; return n; });
+                setFailoverBanner(null);
+              }}
               draftText={draftText}
               onChangeDraft={setDraftText}
               onOpenAgents={() => setActiveNav('agents')}
@@ -3212,11 +4117,55 @@ export default function App() {
                 updateSettings({ voiceReadAloud: !(studioState?.settings.voiceReadAloud ?? false) })
               }
               sideAgents={sideAgents}
+              swarms={swarms.filter((sw) => activeSessionId && sw.sessionID === activeSessionId)}
+              onMessageSwarm={handleMessageSwarm}
+              onAddSwarmWorker={handleAddSwarmWorker}
+              onStopSwarmWorker={handleStopSwarmWorker}
+              onStopSwarm={handleStopSwarm}
+              learnBanner={learnBanner}
+              onDismissLearnBanner={() => setLearnBanner(null)}
+              onUndoLearn={async () => {
+                if (learnBanner?.id) {
+                  await window.gravityAPI.deleteLearning?.(learnBanner.id);
+                  await refreshLearnings();
+                  refreshEngineData(activeProject?.path);
+                  setLearnBanner(null);
+                  notify('Undid saved learning.', 'info');
+                }
+              }}
+              onOpenLearnModal={handleOpenLearnModal}
               activeSessionId={activeSessionId || undefined}
               enterToSend={studioState?.settings.enterToSend ?? true}
               onForkFromMessage={(prompt) => {
-                handleNewChat().then(() => setDraftText(prompt));
+                if (activeSessionId && activeProject && window.gravityAPI?.forkSession) {
+                  window.gravityAPI.forkSession({
+                    sourceSessionId: activeSessionId,
+                    projectDir: activeProject.path,
+                    linkedWorkspaces: linkedGrantsForActiveSession
+                  }).then((fk: any) => {
+                    if (fk?.ok && fk.session?.id) {
+                      setActiveSessionId(fk.session.id);
+                      setDraftText(fk.handoffContext ? `${fk.handoffContext}\n\n${prompt}` : prompt);
+                      notify('Forked conversation with prior context.', 'success');
+                    } else {
+                      handleNewChat().then(() => setDraftText(prompt));
+                    }
+                  }).catch(() => handleNewChat().then(() => setDraftText(prompt)));
+                } else {
+                  handleNewChat().then(() => setDraftText(prompt));
+                }
               }}
+              attachedWorkspaces={attachedWorkspaces}
+              allProjects={studioState?.projects || []}
+              onAttachProjectToChat={(pid, access) => void handleAttachProjectToSession(pid, access)}
+              onDetachProjectFromChat={(pid) => void handleDetachProjectFromSession(pid)}
+              onToggleLinkedAccess={(pid) => void handleToggleLinkedAccess(pid)}
+              onBrowseNewProject={() => void handleAddProject()}
+              onOpenVideoStudio={(fp) => {
+                if (fp) setVideoStudioTargetPath(fp);
+                setActiveNav('video-studio');
+              }}
+              recentChats={sessions.slice(0, 12).map((s: any) => ({ id: s.id, title: s.title || s.id.slice(0, 10) }))}
               onOpenTeamPanel={() => {
                 if (rightCollapsed) updateSettings({ rightPanelCollapsed: false });
                 setRightTab('team');
@@ -3242,7 +4191,9 @@ export default function App() {
 
         <TerminalDrawer
           open={terminalOpen}
-          projectDir={activeProject?.path || ''}
+          projectDir={terminalWorkspacePath || activeProject?.path || ''}
+          workspaces={attachedWorkspaces}
+          onSelectWorkspace={(p) => setTerminalWorkspacePath(p)}
           output={terminalOutput}
           running={terminalRunning}
           lastExit={terminalLastExit}
@@ -3357,11 +4308,18 @@ export default function App() {
                   setActiveNav('chats');
                 }}
                 onInsertImageRegionComment={(label, dataUrl, regionText, comment) => {
-                  setPendingAttachment({
-                    dataUrl,
-                    label,
-                    contextText: `[Annotated Image "${label}" (${regionText})]: ${comment}`
-                  });
+                  appendPendingAttachments([
+                    {
+                      id: `annot-${Date.now()}`,
+                      name: label || 'annotated-image.png',
+                      kind: 'image',
+                      mime: 'image/png',
+                      sizeBytes: Math.round((dataUrl.length * 3) / 4),
+                      previewDataUrl: dataUrl,
+                      dataUrl,
+                      contextText: `[Annotated Image "${label}" (${regionText})]: ${comment}`
+                    }
+                  ]);
                   setDraftText((d) =>
                     d.trim()
                       ? `${d}\n\n[Image Comment on ${label} (${regionText})]: ${comment}`
@@ -3387,13 +4345,18 @@ export default function App() {
                 terminalOutput={terminalOutput}
                 terminalRunning={terminalRunning}
                 terminalLastExit={terminalLastExit}
-                onRunTerminalCommand={(cmd) => handleRunTerminalCommand(cmd, { openDrawer: false })}
+                onRunTerminalCommand={(cmd, cwd) => handleRunTerminalCommand(cmd, { openDrawer: false, cwd })}
                 onKillTerminalCommand={handleKillTerminalCommand}
                 onClearTerminalOutput={() => {
                   setTerminalOutput('');
                   setTerminalLastExit(null);
                 }}
                 sideAgents={sideAgents}
+                swarms={swarms.filter((sw) => !activeProject?.path || !sw.projectDir || sw.projectDir.toLowerCase() === activeProject.path.toLowerCase())}
+                onMessageSwarm={handleMessageSwarm}
+                onAddSwarmWorker={handleAddSwarmWorker}
+                onStopSwarmWorker={handleStopSwarmWorker}
+                onStopSwarm={handleStopSwarm}
                 customAgents={studioState.customAgents || []}
                 onSpawnSideQuestionAgent={async (question, initialQuote) => {
                   const sid = await ensureSessionForProject(`Side: ${question}`);
@@ -3464,6 +4427,33 @@ export default function App() {
                   setDraftText(`Let's review and act on this artifact (${art.title}):\n\n${art.content.slice(0, 3500)}`);
                   setActiveNav('chats');
                 }}
+                hasPendingPlanApproval={Boolean(planApproval)}
+                onProducePlan={(art) => {
+                  if (planApproval) {
+                    void handleRespondPlanApproval(true, '', 'approve');
+                    setActiveNav('chats');
+                    notify('Approved plan — starting production.', 'success');
+                    return;
+                  }
+                  const isVideoPlan = /video|reel|storyboard|shot|remotion|blender|manim|otio/i.test(
+                    `${art.title}\n${art.content.slice(0, 600)}`
+                  );
+                  if (isVideoPlan) {
+                    setActiveAgentId('video-director');
+                    const studioProj = (studioState?.projects || []).find(
+                      (p) => /video\s*production\s*studio/i.test(p.name) || /video\s*production\s*studio/i.test(p.path)
+                    );
+                    if (studioProj && activeProject && studioProj.id !== activeProject.id && activeSessionId) {
+                      void handleAttachProjectToSession(studioProj.id, 'read-write');
+                    }
+                  }
+                  setActiveNav('chats');
+                  void handleSend(
+                    `Approve and produce this plan now (${art.title}):\n\n${art.content.slice(0, 3500)}`,
+                    undefined,
+                    `Produce plan: ${art.title}`
+                  );
+                }}
                 notesState={currentNotes}
                 onUpdateNotes={handleUpdateNotes}
                 onSendNoteToChat={handleSendNoteToChat}
@@ -3485,7 +4475,7 @@ export default function App() {
                   setDraftText(prompt);
                   setActiveNav('chats');
                 }}
-                activeMessages={messages}
+                attachedWorkspaces={attachedWorkspaces}
               />
             )}
           </aside>
@@ -3500,6 +4490,7 @@ export default function App() {
         onSelectModel={(key) => {
           userPickedModelRef.current = true;
           setSelectedModelKey(key);
+          if (activeSessionId) setLiveModelBySession((prev) => { const n = { ...prev }; delete n[activeSessionId]; return n; });
         }}
         autoFailover={studioState?.settings.autoFailover ?? true}
         onToggleFailover={() =>
@@ -3562,8 +4553,9 @@ export default function App() {
             if (res?.activated) {
               setPaidStandbyOffer(null);
               if (!selectedModelKey.startsWith('google/')) {
+                const isPaid = res?.entry?.tier === 'paid';
                 const gPick =
-                  getRankedGoogleCodingModels(models)[0];
+                  getRankedGoogleCodingModels(models).find((m) => isPaid || !m.freeTierZeroQuota);
                 if (gPick) {
                   userPickedModelRef.current = true;
                   setSelectedModelKey(gPick.key);
@@ -3590,8 +4582,9 @@ export default function App() {
             if (res?.vault) setGeminiVault(res.vault);
             setPaidStandbyOffer(null);
             if (!selectedModelKey.startsWith('google/')) {
+              const isPaid = res?.entry?.tier === 'paid';
               const gPick =
-                getRankedGoogleCodingModels(models)[0];
+                getRankedGoogleCodingModels(models).find((m) => isPaid || !m.freeTierZeroQuota);
               if (gPick) {
                 userPickedModelRef.current = true;
                 setSelectedModelKey(gPick.key);
@@ -3622,6 +4615,7 @@ export default function App() {
       <ProjectSettingsModal
         open={Boolean(projectSettingsTarget)}
         project={projectSettingsTarget}
+        allProjects={studioState?.projects || []}
         currentSettings={
           (projectSettingsTarget &&
             studioState?.settings.projectSettingsById?.[projectSettingsTarget.id]) ||
@@ -3642,6 +4636,47 @@ export default function App() {
       />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <LearnModal
+        open={learnModalOpen}
+        initialTab={learnModalTab}
+        projectName={activeProject?.name || 'Project'}
+        hasProject={Boolean(activeWorkspaceMode !== 'quick' && activeProject?.path)}
+        learnings={learnings}
+        candidates={learnCandidates}
+        extracting={learnExtracting}
+        onClose={() => setLearnModalOpen(false)}
+        onScanChat={() => void handleScanChatForLearnings()}
+        onSaveLearning={async (payload) => {
+          const dir = activeWorkspaceMode === 'quick' ? null : activeProject?.path || null;
+          const res = await window.gravityAPI.saveLearning({
+            ...payload,
+            projectDir: payload.scope === 'project' ? dir : null,
+            sourceSessionId: activeSessionId || null
+          });
+          if (res?.ok) {
+            await refreshLearnings(dir);
+            if (payload.kind === 'skill') {
+              const sk = await window.gravityAPI.listSkills(dir || undefined).catch(() => []);
+              if (Array.isArray(sk)) setSkills(sk);
+            }
+          }
+          return res || { ok: false, error: 'Could not save learning.' };
+        }}
+        onToggleLearning={async (id, enabled) => {
+          await window.gravityAPI.toggleLearning({ id, enabled });
+          await refreshLearnings();
+        }}
+        onUpdateLearning={async (id, patch) => {
+          const res = await window.gravityAPI.updateLearning({ id, patch });
+          if (res?.ok) await refreshLearnings();
+          return res || { ok: false, error: 'Could not update.' };
+        }}
+        onDeleteLearning={async (id) => {
+          await window.gravityAPI.deleteLearning(id);
+          await refreshLearnings();
+        }}
+      />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

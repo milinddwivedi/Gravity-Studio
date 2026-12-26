@@ -1,0 +1,104 @@
+{
+  "timestamp": "2026-12-22T02:33:28.343Z",
+  "allowPaidModels": false,
+  "summary": {
+    "total": 4,
+    "passed": 4,
+    "failed": 0
+  },
+  "results": [
+    {
+      "id": "VC1",
+      "label": "Create 4s paper-plane animation MP4 with playful music (DeepSeek)",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "elapsedMs": 22687,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "hasMp4": true,
+        "validProbe": true,
+        "hasAudio": true
+      },
+      "outputPath": "M:\\Free and more usage -AG\\gravity-studio\\data\\quick-chats\\outputs\\ses_d64698857ffeW5TzKGR8cfLbG0\\soar-free.mp4",
+      "probe": {
+        "w": 854,
+        "h": 480,
+        "dur": 4,
+        "fps": 24,
+        "hasAudio": true,
+        "motion": 6.955
+      },
+      "replyPreview": "Created **“Soar Free”** — a 4-second 480p paper-plane animated MP4 with playful background music.\n\n- **Video:** `M:\\Free and more usage -AG\\gravity-studio\\data\\quick-chats\\outputs\\ses_d64698857ffeW5TzKGR8cfLbG0\\soar-free.mp4`\n- **Contact sheet:** `M:\\Free and more usage -AG\\gravity-studio\\data\\quick-chats\\outputs\\ses_d64698857ffeW5TzKGR8cfLbG0\\soar-free-contact-sheet.jpg`\n\n### Verified Probe Results\n| Check | Result |\n|---|---|\n| Resolution | 854"
+    },
+    {
+      "id": "VC2",
+      "label": "Create 4s 3D showcase MP4 with cinematic music (MiMo)",
+      "model": "opencode/mimo-v2.6-flash-free",
+      "elapsedMs": 34261,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "hasMp4": true,
+        "validProbe": true,
+        "hasAudio": true
+      },
+      "outputPath": "M:\\Free and more usage -AG\\gravity-studio\\data\\quick-chats\\outputs\\ses_d64692e10ffe3gHAbUVMT6EnGA\\growth_2027.mp4",
+      "probe": {
+        "w": 854,
+        "h": 480,
+        "dur": 4,
+        "fps": 24,
+        "hasAudio": true,
+        "motion": 4.662
+      },
+      "replyPreview": "The video rendered successfully in one clean `videoWorker.py create` run, with probe verification built in.\n\n**Deliverables** (in `M:\\Free and more usage -AG\\gravity-studio\\data\\quick-chats\\outputs\\ses_d64692e10ffe3gHAbUVMT6EnGA`):\n- `growth_2027.mp4` — the video\n- `growth_2027_sheet.jpg` — contact sheet\n- `growth_2027_spec.json` — the JSON spec used\n\n**Verified probe results:**\n\n| Property | Value |\n|---|---|\n| Resolution | 854×480 (480p, 16:9) "
+    },
+    {
+      "id": "VC3",
+      "label": "Edit attached MP4 -> 9:16 vertical Reel + captions + trim (DeepSeek)",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "elapsedMs": 33476,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "hasMp4": true,
+        "isPortrait": true,
+        "notBlank": true,
+        "originalUntouched": true
+      },
+      "outputPath": "M:\\Free and more usage -AG\\gravity-studio\\data\\quick-chats\\outputs\\ses_d6468a685ffepOHsILuQKdsgN6\\soar-free-reel-9x16-blur.mp4",
+      "probe": {
+        "w": 480,
+        "h": 854,
+        "dur": 4,
+        "fps": 24,
+        "hasAudio": true,
+        "motion": 5.493
+      },
+      "replyPreview": "Done — your vertical Reel is rendered with a blurred background at **480×854 (9:16, 480p)** and saved as a new file without touching `soar-free.mp4`.\n\n### Verified output (`videoWorker.py` probe)\n| Property | Result |\n|---|---|\n| Resolution | **480 × 854** (9:16 portrait) |\n| Duration | **4.00 s** (96 frames) |\n| FPS | **24.0** |\n| Video codec | **h264** |\n| Audio | **Yes — AAC copied from source** |\n| Motion check | `motionDelta: 3.611`, not fro"
+    },
+    {
+      "id": "VC4",
+      "label": "Create 4s cartoon video with offline TTS voiceover (SubQ Savant)",
+      "model": "opencode/subq-savant-1.4-free",
+      "elapsedMs": 56943,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "hasMp4": true,
+        "validProbe": true,
+        "hasAudio": true
+      },
+      "outputPath": "M:\\Free and more usage -AG\\gravity-studio\\data\\quick-chats\\outputs\\ses_d64682223ffeYTN8F7cp1X42a7\\big-idea-cartoon.mp4",
+      "probe": {
+        "w": 854,
+        "h": 480,
+        "dur": 4,
+        "fps": 24,
+        "hasAudio": true,
+        "motion": 10.415
+      },
+      "replyPreview": "Done — a real cartoon MP4 was rendered, voiced, mixed, and verified by the local video engine.\n\n**Output** (in the quick-chat output folder):\n- `M:\\Free and more usage -AG\\gravity-studio\\data\\quick-chats\\outputs\\ses_d64682223ffeYTN8F7cp1X42a7\\big-idea-cartoon.mp4`\n- Contact sheet: `...\\big-idea-contact-sheet.jpg`\n- Spec used: `...\\big-idea-spec.json`\n\n**Verified probe results** (from `videoWorker.py`, not estimated):\n- Style: `cartoon` · Title ba"
+    }
+  ]
+}

@@ -77,12 +77,46 @@ function isExcludedModelKey(modelKey) {
   return false;
 }
 
+const RETIRED_FREE_MODEL_KEYS = Object.freeze([
+  'opencode/deepseek-v4.1-flash-free',
+  'opencode/subq-savant-1.4-free',
+  'opencode/mimo-v2.6-flash-free',
+  'opencode/nemotron-3.5-super-vl-free'
+]);
+
+const DEFAULT_FALLBACK_CLOUD_MODELS = Object.freeze([
+  'google/gemini-3-flash-preview',
+  'google/gemini-3.5-flash-lite',
+  'opencode/muse-ember-1.1-free',
+  'opencode/nemotron-3.5-lightning-free',
+  'opencode/flint-v1.1-free',
+  'opencode/hy4-flash-free',
+  'opencode/iceman-free'
+]);
+
+function pickDefaultModelKey(availableKeys = [], { allowPaid = false, offline = false } = {}) {
+  const clean = (Array.isArray(availableKeys) ? availableKeys : [])
+    .map((k) => String(k || '').trim())
+    .filter((k) => k && k !== 'gravity/auto' && !isExcludedModelKey(k));
+  if (offline) {
+    return clean.find((k) => k.startsWith('ollama/')) || 'ollama/qwen3-coder:30b';
+  }
+  for (const preferred of DEFAULT_FALLBACK_CLOUD_MODELS) {
+    if (clean.includes(preferred)) return preferred;
+  }
+  const nonOllama = clean.find((k) => !k.startsWith('ollama/') && (allowPaid || k !== 'opencode/big-pickle'));
+  return nonOllama || DEFAULT_FALLBACK_CLOUD_MODELS[0];
+}
+
 module.exports = {
   EXCLUDED_CLOUD_MODEL_KEYS,
   EXCLUDED_OLLAMA_TAGS,
   EXCLUDED_OLLAMA_TAG_SET,
   EXCLUDED_MODEL_KEYS,
   EXCLUDED_MODEL_REASONS,
+  RETIRED_FREE_MODEL_KEYS,
+  DEFAULT_FALLBACK_CLOUD_MODELS,
   isExcludedOllamaTag,
-  isExcludedModelKey
+  isExcludedModelKey,
+  pickDefaultModelKey
 };

@@ -34,6 +34,9 @@ interface PluginDetailModalProps {
   onToggleMcp: (plugin: PluginIntegrationItem) => Promise<void>;
   onConnectToken: (plugin: PluginIntegrationItem, token: string) => Promise<void>;
   onGitHubLogin: () => Promise<void>;
+  onGoogleDriveSaveClient?: (rawJson: string) => Promise<void>;
+  onGoogleDriveLogin?: () => Promise<void>;
+  onGoogleDriveDisconnect?: () => Promise<void>;
   onTestLive: () => Promise<void>;
   onRunQuickPrompt: (prompt: string) => void;
   ghStatus: { installed: boolean; loggedIn: boolean; username: string; summary: string } | null;
@@ -122,6 +125,9 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
   onToggleMcp,
   onConnectToken,
   onGitHubLogin,
+  onGoogleDriveSaveClient,
+  onGoogleDriveLogin,
+  onGoogleDriveDisconnect,
   onTestLive,
   onRunQuickPrompt,
   ghStatus,
@@ -130,6 +136,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
 }) => {
   const [tab, setTab] = useState<PluginDetailTab>(initialTab);
   const [tokenInput, setTokenInput] = useState('');
+  const [oauthClientJson, setOauthClientJson] = useState('');
   const [toolSearch, setToolSearch] = useState('');
   const [skillSearch, setSkillSearch] = useState('');
   const [copiedTool, setCopiedTool] = useState<string | null>(null);
@@ -189,9 +196,10 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
   const needsAuthAttention =
     plugin.runtimeStatus === 'needs_auth' ||
     plugin.runtimeStatus === 'cli_only' ||
-    ((plugin.authType === 'token-and-mcp' || plugin.authType === 'gh-cli') &&
+    ((plugin.authType === 'token-and-mcp' || plugin.authType === 'gh-cli' || plugin.authType === 'google-oauth') &&
       !plugin.hasToken &&
-      !(plugin.id === 'github' && ghStatus?.loggedIn));
+      !(plugin.id === 'github' && ghStatus?.loggedIn) &&
+      !(plugin.id === 'google-drive' && plugin.googleDriveAuth?.hasTokens));
 
   const tabs: Array<{ id: PluginDetailTab; label: string; dot?: boolean; count?: number }> = [
     { id: 'overview', label: 'Overview' },
@@ -514,9 +522,11 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
                     >
                       {plugin.authType === 'gh-cli'
                         ? 'GH CLI / TOKEN'
-                        : plugin.authType === 'token-and-mcp'
-                          ? 'LOCAL TOKEN'
-                          : 'NO AUTH REQUIRED'}
+                        : plugin.authType === 'google-oauth'
+                          ? 'GOOGLE OAUTH 2.0'
+                          : plugin.authType === 'token-and-mcp'
+                            ? 'LOCAL TOKEN'
+                            : 'NO AUTH REQUIRED'}
                     </span>
                   </div>
                   <span style={{ fontSize: 12, color: isHealthy ? 'var(--ag-status-ok-fg)' : 'var(--md-sys-color-on-surface-variant)' }}>
@@ -549,7 +559,106 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
                   </div>
                 )}
 
-                {(plugin.authType === 'token-and-mcp' || plugin.authType === 'gh-cli') && (
+                {plugin.id === 'google-drive' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+                    {(plugin.googleDriveAuth?.email || plugin.googleDriveAuth?.hasTokens) && (
+                      <div
+                        className="m3-card"
+                        style={{
+                          padding: '10px 12px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                          fontSize: 12
+                        }}
+                      >
+                        <div>
+                          <div>
+                            <strong>Connected Account:</strong>{' '}
+                            {plugin.googleDriveAuth?.email || plugin.googleDriveAuth?.displayName || 'Access token saved'}
+                            {plugin.googleDriveAuth?.authMode === 'oauth' ? ' (auto-refresh OAuth)' : ' (temporary token)'}
+                          </div>
+                          {plugin.googleDriveAuth?.usageGb !== undefined && (
+                            <div style={{ color: 'var(--md-sys-color-on-surface-variant)', marginTop: 2 }}>
+                              Storage: {plugin.googleDriveAuth.usageGb} GB
+                              {plugin.googleDriveAuth.limitGb !== undefined ? ` / ${plugin.googleDriveAuth.limitGb} GB` : ' used'}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          className="m3-btn m3-btn-outlined"
+                          style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                          disabled={busy}
+                          onClick={() => onGoogleDriveDisconnect?.()}
+                        >
+                          Sign Out / Disconnect
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="m3-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                        Recommended — Permanent Browser Sign-In (Auto-Refresh)
+                      </div>
+                      <ol style={{ margin: 0, paddingLeft: 18, fontSize: 11.5, lineHeight: 1.55, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                        <li>In Google Cloud Console, enable the <strong>Google Drive API</strong> and create an <strong>OAuth 2.0 Client ID (Desktop app)</strong>.</li>
+                        <li>Download its <code>credentials.json</code> and paste its JSON contents below, then click <strong>Save OAuth Client</strong>.</li>
+                        <li>Click <strong>Sign in with Google</strong> to authorize once in your browser (stores refresh token locally in gitignored vault).</li>
+                      </ol>
+                      {plugin.googleDriveAuth?.hasClient && (
+                        <div style={{ fontSize: 11.5, color: 'var(--ag-status-ok-fg)' }}>
+                          OAuth Client ready: <code>{plugin.googleDriveAuth.clientIdMasked}</code>
+                        </div>
+                      )}
+                      <textarea
+                        className="m3-input"
+                        rows={3}
+                        style={{ fontSize: 11.5, fontFamily: 'var(--md-font-mono)', borderRadius: 10, padding: 8, resize: 'vertical' }}
+                        placeholder='{"installed":{"client_id":"...apps.googleusercontent.com","client_secret":"GOCSPX-..."}}'
+                        value={oauthClientJson}
+                        onChange={(e) => setOauthClientJson(e.target.value)}
+                      />
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                          className="m3-btn m3-btn-tonal"
+                          style={{ height: 32, fontSize: 12, padding: '0 12px' }}
+                          disabled={busy || !oauthClientJson.trim()}
+                          onClick={async () => {
+                            await onGoogleDriveSaveClient?.(oauthClientJson.trim());
+                            setOauthClientJson('');
+                          }}
+                        >
+                          Save OAuth Client
+                        </button>
+                        <button
+                          className="m3-btn m3-btn-filled"
+                          style={{ height: 32, fontSize: 12, padding: '0 14px' }}
+                          disabled={busy || !plugin.googleDriveAuth?.hasClient}
+                          onClick={() => onGoogleDriveLogin?.()}
+                        >
+                          {busy ? 'Waiting for Google…' : 'Sign in with Google'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                      <strong>Local Sync Folder:</strong>{' '}
+                      {plugin.googleDriveAuth?.localSyncPath ? (
+                        <code>{plugin.googleDriveAuth.localSyncPath}</code>
+                      ) : (
+                        'Not installed (optional — Google Drive API works directly without desktop sync).'
+                      )}
+                    </div>
+
+                    <div style={{ fontSize: 12, fontWeight: 600, paddingTop: 2 }}>
+                      Quick Option — Paste Temporary Access Token
+                    </div>
+                  </div>
+                )}
+
+                {(plugin.authType === 'token-and-mcp' || plugin.authType === 'gh-cli' || plugin.authType === 'google-oauth') && (
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', paddingTop: 4 }}>
                     <div style={{ position: 'relative', flex: 1 }}>
                       <KeyRound

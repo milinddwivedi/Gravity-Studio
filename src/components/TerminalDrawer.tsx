@@ -4,6 +4,8 @@ import { Play, Send, Square, Terminal, Trash2, X } from 'lucide-react';
 interface TerminalDrawerProps {
   open: boolean;
   projectDir: string;
+  workspaces?: Array<{ id: string; name: string; path: string }>;
+  onSelectWorkspace?: (path: string) => void;
   output: string;
   running: boolean;
   lastExit: { exitCode: number; durationMs: number } | null;
@@ -19,6 +21,8 @@ const PRESETS = ['npm run verify', 'git status', 'git log -n 5 --oneline', 'npm 
 export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   open,
   projectDir,
+  workspaces = [],
+  onSelectWorkspace,
   output,
   running,
   lastExit,
@@ -110,7 +114,21 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
               fontFamily: 'var(--md-font-mono)'
             }}
           >
-            {projectDir.split(/[\\/]/).pop()}
+            {workspaces.length > 1 && onSelectWorkspace ? (
+              <select
+                className="m3-input"
+                style={{ height: 22, fontSize: 11, padding: '0 6px', borderRadius: 6 }}
+                value={projectDir}
+                onChange={(e) => onSelectWorkspace(e.target.value)}
+                aria-label="Terminal workspace"
+              >
+                {workspaces.map((w) => (
+                  <option key={w.id} value={w.path}>{w.name}</option>
+                ))}
+              </select>
+            ) : (
+              projectDir.split(/[\\/]/).pop()
+            )}
           </span>
           {running && (
             <span className="pulse-dot" style={{ fontSize: 11, color: 'var(--md-sys-color-primary)', fontWeight: 600 }}>

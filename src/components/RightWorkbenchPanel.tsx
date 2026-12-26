@@ -60,6 +60,7 @@ import type {
   SessionMessage,
   SideAgentRecord,
   StudioSettings,
+  SwarmRecord,
   VerificationResult,
   WorkbenchTab
 } from '../types';
@@ -211,7 +212,7 @@ interface RightWorkbenchPanelProps {
   onToggleMaximize: () => void;
   onClosePanel: () => void;
   onOpenTab: (tab: WorkbenchTab) => void;
-  onOpenFileTab: (relPath: string, startLine?: number, endLine?: number) => void;
+  onOpenFileTab: (relPath: string, startLine?: number, endLine?: number, workspaceRoot?: string) => void;
   onOpenReviewTab: () => void;
   onOpenTaskTab: (taskId: string) => void;
   onOpenSideQuestionTab: (quote?: string) => void;
@@ -234,11 +235,16 @@ interface RightWorkbenchPanelProps {
   terminalOutput: string;
   terminalRunning: boolean;
   terminalLastExit?: { exitCode: number; durationMs: number } | null;
-  onRunTerminalCommand: (cmd: string) => void;
+  onRunTerminalCommand: (cmd: string, cwd?: string) => void;
   onKillTerminalCommand: () => void;
   onClearTerminalOutput?: () => void;
   // Side question session integration
   sideAgents: SideAgentRecord[];
+  swarms?: SwarmRecord[];
+  onMessageSwarm?: (swarmId: string, target: string, text: string) => void;
+  onAddSwarmWorker?: (swarmId: string, payload: { name: string; role: string; brief: string; canEdit: boolean }) => void;
+  onStopSwarmWorker?: (swarmId: string, workerName: string) => void;
+  onStopSwarm?: (swarmId: string) => void;
   customAgents: CustomAgent[];
   onSpawnSideQuestionAgent: (question: string, initialQuote?: string) => Promise<SideAgentRecord | null>;
   onMessageSideAgent: (sideAgentId: string, text: string) => Promise<void>;
@@ -258,6 +264,8 @@ interface RightWorkbenchPanelProps {
   onDeleteArtifact: (id: string) => void;
   onRefreshArtifacts?: () => void;
   onSendArtifactToChat: (art: ArtifactItem) => void;
+  hasPendingPlanApproval?: boolean;
+  onProducePlan?: (art: ArtifactItem) => void;
   notesState: ProjectNotesState;
   onUpdateNotes: (next: ProjectNotesState) => void;
   onSendNoteToChat: (note: NoteItem) => void;
@@ -273,7 +281,7 @@ interface RightWorkbenchPanelProps {
   onOpenAppearanceSettings?: () => void;
   onStartSelfEnhance: (promptText?: string) => void;
   onRunQuickPrompt?: (promptText: string) => void;
-  activeMessages?: SessionMessage[];
+  attachedWorkspaces?: Array<{ id: string; name: string; path: string; access: 'read-write' | 'read-only'; isPrimary?: boolean }>;
 }
 
 export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) => {
@@ -319,6 +327,11 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     onKillTerminalCommand,
     onClearTerminalOutput,
     sideAgents,
+    swarms = [],
+    onMessageSwarm,
+    onAddSwarmWorker,
+    onStopSwarmWorker,
+    onStopSwarm,
     customAgents,
     onSpawnSideQuestionAgent,
     onMessageSideAgent,
@@ -337,6 +350,8 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     onDeleteArtifact,
     onRefreshArtifacts,
     onSendArtifactToChat,
+    hasPendingPlanApproval = false,
+    onProducePlan,
     notesState,
     onUpdateNotes,
     onSendNoteToChat,
@@ -350,8 +365,19 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     settings,
     onUpdateSettings,
     onStartSelfEnhance,
-    onRunQuickPrompt
+    onRunQuickPrompt,
+    attachedWorkspaces = []
   } = props;
+
+  const [reviewRoot, setReviewRoot] = useState(projectPath);
+  const [termRoot, setTermRoot] = useState(projectPath);
+  const effectiveReviewRoot = reviewRoot || projectPath;
+  const effectiveTermRoot = termRoot || projectPath;
+
+  useEffect(() => {
+    setReviewRoot(projectPath);
+    setTermRoot(projectPath);
+  }, [projectPath]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0] || {
     id: 'tab-team',
@@ -550,7 +576,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
   // Load Review Diff when activeTab.kind === 'review'
   const loadReviewDiff = async () => {
     const seq = ++reviewLoadSeqRef.current;
-    if (!projectPath) {
+    if (!effectiveReviewRoot) {
       setReviewDiffFiles([]);
       setReviewRawDiff('');
       setReviewLoading(false);
@@ -558,7 +584,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     }
     setReviewLoading(true);
     try {
-      const res = await window.gravityAPI.getFullGitDiff(projectPath);
+      const res = await window.gravityAPI.getFullGitDiff(effectiveReviewRoot);
       if (seq !== reviewLoadSeqRef.current) return;
       const raw = res?.fullDiff || '';
       setReviewRawDiff(raw);
@@ -599,7 +625,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
     if (activeTab.kind === 'review') {
       loadReviewDiff();
     }
-  }, [activeTab.kind, activeTab.id, projectPath, isBusy]);
+  }, [activeTab.kind, activeTab.id, effectiveReviewRoot, isBusy]);
 
   const refreshPerFileDiff = async (filePath?: string) => {
     if (!filePath || !projectPath) {
@@ -620,10 +646,11 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
   };
 
   // Load File Viewer content when activeTab.kind === 'file'
+  const effectiveFileRoot = activeTab.workspaceRoot || projectPath;
   const loadFileTabContent = async (filePath?: string) => {
     if (!filePath) return;
     const seq = ++fileLoadSeqRef.current;
-    const abs = resolveAbsPath(projectPath, filePath);
+    const abs = resolveAbsPath(effectiveFileRoot, filePath);
     setFileLoading(true);
     setFileError(null);
     setFileEditMode(false);
@@ -744,7 +771,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
 
   const handleSaveFile = async () => {
     if (!activeTab.filePath) return false;
-    const abs = resolveAbsPath(projectPath, activeTab.filePath);
+    const abs = resolveAbsPath(activeTab.workspaceRoot || projectPath, activeTab.filePath);
     try {
       await window.gravityAPI.writeFile({ filePath: abs, content: fileContent });
       setFileDirty(false);
@@ -1220,43 +1247,43 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 },
                 {
                   id: 'files',
-                  label: 'Project Files',
+                  label: 'Files',
                   Icon: FolderTree,
                   onClick: () => props.onOpenTab({ id: 'tab-files', kind: 'files', title: 'Files', closable: true })
                 },
                 {
                   id: 'browser',
-                  label: 'Web Browser',
+                  label: 'Browser',
                   Icon: Globe,
                   onClick: () => props.onOpenTab({ id: 'tab-browser', kind: 'browser', title: 'Browser', closable: true })
                 },
                 {
                   id: 'side-question',
-                  label: 'Quick Side Question',
+                  label: 'Side Question',
                   Icon: MessageSquarePlus,
                   onClick: () => onOpenSideQuestionTab()
                 },
                 {
                   id: 'notepad',
-                  label: 'Project Notes',
+                  label: 'Notes',
                   Icon: NotebookPen,
                   onClick: () => props.onOpenTab({ id: 'tab-notepad', kind: 'notepad', title: 'Notes', closable: true })
                 },
                 {
                   id: 'plan',
-                  label: 'Plans & Checks',
+                  label: 'Artifacts',
                   Icon: FileText,
                   onClick: () => props.onOpenTab({ id: 'tab-plan', kind: 'plan', title: 'Artifacts', closable: true })
                 },
                 {
                   id: 'team',
-                  label: 'Background Helpers',
+                  label: 'Agents',
                   Icon: Users,
                   onClick: () => props.onOpenTab({ id: 'tab-team', kind: 'team', title: 'Agents', closable: true })
                 },
                 {
                   id: 'customize',
-                  label: 'Appearance & Theme',
+                  label: 'Style',
                   Icon: Palette,
                   onClick: () => props.onOpenTab({ id: 'tab-customize', kind: 'customize', title: 'Style', closable: true })
                 },
@@ -1457,14 +1484,14 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 <button
                   className="m3-chip"
                   style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                  disabled={!projectPath || checkpointBusy}
+                  disabled={!effectiveReviewRoot || checkpointBusy}
                   title="Save a safe snapshot of your project changes"
                   onClick={async () => {
-                    if (!projectPath || checkpointBusy) return;
+                    if (!effectiveReviewRoot || checkpointBusy) return;
                     setCheckpointBusy(true);
                     try {
                       const res = await window.gravityAPI.createGitCheckpoint({
-                        projectDir: projectPath,
+                        projectDir: effectiveReviewRoot,
                         label: 'review'
                       });
                       onNotify(
@@ -1482,6 +1509,23 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 </button>
               </div>
             </div>
+
+            {attachedWorkspaces.length > 1 && (
+              <div style={{ padding: '5px 10px', borderBottom: '1px solid var(--md-sys-color-outline-variant)', display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                {attachedWorkspaces.map((ws) => (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    className={`m3-chip ${effectiveReviewRoot === ws.path ? 'active' : ''}`}
+                    style={{ height: 22, fontSize: 10.5, borderRadius: 9999, padding: '0 8px' }}
+                    onClick={() => setReviewRoot(ws.path)}
+                    title={`${ws.path} (${ws.access})`}
+                  >
+                    {ws.name}{ws.access === 'read-only' ? ' · RO' : ''}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {reviewDiffFiles.length > 4 && (
               <div style={{ padding: '6px 10px', borderBottom: '1px solid var(--md-sys-color-outline-variant)' }}>
@@ -2733,12 +2777,12 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ fontSize: 12, fontWeight: 600 }}>Project Terminal</span>
-                {projectPath && (
+                {effectiveTermRoot && (
                   <button
                     className="m3-icon-btn"
                     style={{ width: 22, height: 22 }}
-                    onClick={() => window.gravityAPI.openPath(projectPath)}
-                    title={`Open folder: ${projectPath}`}
+                    onClick={() => window.gravityAPI.openPath(effectiveTermRoot)}
+                    title={`Open folder: ${effectiveTermRoot}`}
                   >
                     <FolderOpen size={12} />
                   </button>
@@ -2817,16 +2861,33 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
               </div>
             </div>
 
+            {attachedWorkspaces.length > 1 && (
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                {attachedWorkspaces.map((ws) => (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    className={`m3-chip ${effectiveTermRoot === ws.path ? 'active' : ''}`}
+                    style={{ height: 22, fontSize: 10.5, borderRadius: 9999, padding: '0 8px' }}
+                    onClick={() => setTermRoot(ws.path)}
+                    title={`${ws.path} (${ws.access})`}
+                  >
+                    {ws.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
               {['npm run verify', 'git status', 'git log -n 5 --oneline', 'npm test'].map((preset) => (
                 <button
                   key={preset}
                   className="m3-chip"
-                  disabled={!projectPath || terminalRunning}
+                  disabled={!effectiveTermRoot || terminalRunning}
                   style={{ height: 23, fontSize: 10.5, padding: '0 8px', fontFamily: 'var(--md-font-mono)' }}
                   onClick={() => {
                     recordTermHistory(preset);
-                    onRunTerminalCommand(preset);
+                    onRunTerminalCommand(preset, effectiveTermRoot);
                   }}
                 >
                   {preset}
@@ -2851,7 +2912,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 wordBreak: 'break-word'
               }}
             >
-              {terminalOutput || `Ready in ${projectPath || 'project'}\nType a command below or click a quick preset above...`}
+              {terminalOutput || `Ready in ${effectiveTermRoot || 'project'}\nType a command below or click a quick preset above...`}
             </pre>
 
             <div style={{ display: 'flex', gap: 6 }}>
@@ -2872,11 +2933,11 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                       return;
                     }
                   }
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && termInput.trim() && !terminalRunning && projectPath) {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && termInput.trim() && !terminalRunning && effectiveTermRoot) {
                     const cmd = termInput.trim();
                     recordTermHistory(cmd);
                     setTermInput('');
-                    onRunTerminalCommand(cmd);
+                    onRunTerminalCommand(cmd, effectiveTermRoot);
                   } else if (e.key === 'ArrowUp' && termHistory.length > 0) {
                     e.preventDefault();
                     const nextIdx = Math.min(termHistIdx + 1, termHistory.length - 1);
@@ -2899,13 +2960,13 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                 data-testid="workbench-terminal-run"
                 className="m3-btn m3-btn-filled"
                 style={{ height: 32, fontSize: 12, padding: '0 12px' }}
-                disabled={!projectPath || !termInput.trim() || terminalRunning}
+                disabled={!effectiveTermRoot || !termInput.trim() || terminalRunning}
                 onClick={() => {
                   const cmd = termInput.trim();
-                  if (!cmd || !projectPath) return;
+                  if (!cmd || !effectiveTermRoot) return;
                   recordTermHistory(cmd);
                   setTermInput('');
-                  onRunTerminalCommand(cmd);
+                  onRunTerminalCommand(cmd, effectiveTermRoot);
                 }}
               >
                 Run
@@ -2920,6 +2981,11 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             projectDir={projectPath}
             agents={customAgents}
             sideAgents={sideAgents}
+            swarms={swarms}
+            onMessageSwarm={onMessageSwarm}
+            onAddSwarmWorker={onAddSwarmWorker}
+            onStopSwarmWorker={onStopSwarmWorker}
+            onStopSwarm={onStopSwarm}
             onSpawnSideAgent={onSpawnSideAgent}
             onMessageSideAgent={async (id, txt) => {
               try {
@@ -2948,6 +3014,8 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             onRefreshArtifacts={onRefreshArtifacts}
             onSendArtifactToChat={onSendArtifactToChat}
             onSendTextToChat={onInsertTextToChat}
+            hasPendingPlanApproval={hasPendingPlanApproval}
+            onProducePlan={onProducePlan}
             onOpenReviewTab={onOpenReviewTab}
             onNotify={onNotify}
           />
@@ -2991,8 +3059,10 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
           <FilesPanel
             projectPath={projectPath}
             sessionID={sessionID}
+            attachedWorkspaces={attachedWorkspaces}
             onInsertMention={onInsertMention}
-            onOpenInTab={(relPath) => onOpenFileTab(relPath)}
+            onOpenReview={onOpenReviewTab}
+            onOpenInTab={(relPath, wsRoot) => onOpenFileTab(relPath, undefined, undefined, wsRoot)}
             onWorkspaceFilesChanged={onWorkspaceFilesChanged}
             onNotify={onNotify}
           />

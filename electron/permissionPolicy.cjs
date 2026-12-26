@@ -1,11 +1,336 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { isCodeFile, inspectFileIntegrity } = require('./fileSafetyGuard.cjs');
+const videoEngine = require('./videoEngine.cjs');
+
+const APP_ROOT = path.resolve(__dirname, '..');
+const DOC_VENV_PYTHON = process.platform === 'win32'
+  ? path.join(APP_ROOT, '.gravity-runtime', 'doc-venv', 'Scripts', 'python.exe')
+  : path.join(APP_ROOT, '.gravity-runtime', 'doc-venv', 'bin', 'python');
+const DOC_WORKER_SCRIPT = path.join(APP_ROOT, 'electron', 'docWorker.py');
+const VIDEO_WORKER_SCRIPT = path.join(APP_ROOT, 'electron', 'videoWorker.py');
+const MANIM_VENV_DIR = path.join(APP_ROOT, '.gravity-runtime', 'manim-venv');
+const NODE_VIDEO_STUDIO_DIR = path.join(APP_ROOT, '.gravity-runtime', 'node-video-studio');
+const STUDIO_SCRIPTS_DIR = 'M:\\VIDEO PRODUCTION STUDIO\\scripts';
+const ATTACHMENTS_DIR = path.join(APP_ROOT, 'data', 'attachments');
+const QUICK_CHATS_OUTPUTS_DIR = path.join(APP_ROOT, 'data', 'quick-chats', 'outputs');
+
+const DOC_WORKER_SAFE_SUBCOMMANDS = new Set([
+  'health', 'ocr', 'pdf-extract', 'pdf-inspect', 'pdf-create',
+  'xlsx-create', 'xlsx-read', 'xlsx-edit',
+  'docx-create', 'docx-edit', 'docx-read',
+  'pptx-read', 'zip-create', 'zip-extract', 'zip-inspect'
+]);
+const DOC_WORKER_RO_SUBCOMMANDS = new Set([
+  'health', 'pdf-extract', 'pdf-inspect', 'xlsx-read', 'docx-read', 'pptx-read', 'zip-inspect'
+]);
+const VIDEO_WORKER_SAFE_SUBCOMMANDS = new Set(['health', 'probe', 'create', 'edit']);
+const VIDEO_WORKER_RO_SUBCOMMANDS = new Set(['health', 'probe']);
+
+function isPathInsideDir(parentDir, targetPath) {
+  if (!parentDir || !targetPath) return false;
+  try {
+    const root = path.resolve(parentDir);
+    const resolved = path.resolve(targetPath);
+    const rel = path.relative(root, resolved);
+    if (!rel) return true;
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+function tokenizeCommandLine(cmd) {
+  const tokens = [];
+  const s = String(cmd || '');
+  let cur = '';
+  let quote = '';
+  let hasToken = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = '';
+      } else {
+        cur += ch;
+      }
+      hasToken = true;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+    } else if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(cur);
+        cur = '';
+        hasToken = false;
+      }
+    } else {
+      cur += ch;
+      hasToken = true;
+    }
+  }
+  if (hasToken) tokens.push(cur);
+  return tokens;
+}
+
+function isSafeGravityDocWorkerCommand(command, projectDir = '', { readOnly = false, authorizedWorkspaces = [] } = {}) {
+  const raw = String(command || '').trim();
+  if (!raw) return false;
+  // Block any shell chaining, subshells, or redirection
+  if (/&&|\|\||[;|`<>]|\$\(/.test(raw)) return false;
+
+  const tokens = tokenizeCommandLine(raw);
+  // Strip optional PowerShell call operator "&"
+  if (tokens[0] === '&') tokens.shift();
+  if (tokens.length < 3) return false;
+
+  const normPath = (p) => path.resolve(String(p || '')).toLowerCase();
+  const exe = tokens[0];
+  const script = tokens[1];
+  const subcmd = String(tokens[2] || '').toLowerCase();
+
+  if (normPath(exe) !== normPath(DOC_VENV_PYTHON)) return false;
+  if (normPath(script) !== normPath(DOC_WORKER_SCRIPT)) return false;
+  if (!DOC_WORKER_SAFE_SUBCOMMANDS.has(subcmd)) return false;
+  if (readOnly && !DOC_WORKER_RO_SUBCOMMANDS.has(subcmd)) return false;
+
+  const normAuth = normalizeAuthorizedWorkspaces(authorizedWorkspaces);
+  const writableAuthDirs = normAuth.filter((w) => !w.readOnly).map((w) => w.path);
+  const allAuthDirs = normAuth.map((w) => w.path);
+  const outputFlags = new Set(['--output', '--export-text', '--export-pdf']);
+  const inputFlags = new Set(['--input', '--spec']);
+  const allowedOutputRoots = [QUICK_CHATS_OUTPUTS_DIR, projectDir, ...writableAuthDirs].filter(Boolean);
+  const allowedInputRoots = [ATTACHMENTS_DIR, QUICK_CHATS_OUTPUTS_DIR, projectDir, ...allAuthDirs, os.tmpdir()].filter(Boolean);
+
+  for (let i = 3; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const eqIdx = tok.indexOf('=');
+    const flag = eqIdx > 0 ? tok.slice(0, eqIdx) : tok;
+    const hasInlineVal = eqIdx > 0;
+    if (outputFlags.has(flag)) {
+      const val = hasInlineVal ? tok.slice(eqIdx + 1) : tokens[++i];
+      if (!val) return false;
+      if (isSensitivePath(val)) return false;
+      const absOut = path.resolve(projectDir || APP_ROOT, val);
+      if (!allowedOutputRoots.some((r) => isPathInsideDir(r, absOut))) return false;
+    } else if (inputFlags.has(flag)) {
+      const val = hasInlineVal ? tok.slice(eqIdx + 1) : tokens[++i];
+      if (!val) return false;
+      if (isSensitivePath(val)) return false;
+      const absIn = path.resolve(projectDir || APP_ROOT, val);
+      if (!allowedInputRoots.some((r) => isPathInsideDir(r, absIn))) return false;
+    }
+  }
+  return true;
+}
+
+function isSafeGravityVideoWorkerCommand(command, projectDir = '', { readOnly = false, authorizedWorkspaces = [] } = {}) {
+  const raw = String(command || '').trim();
+  if (!raw) return false;
+  if (/&&|\|\||[;|`<>]|\$\(/.test(raw)) return false;
+
+  const tokens = tokenizeCommandLine(raw);
+  if (tokens[0] === '&') tokens.shift();
+  if (tokens.length < 3) return false;
+
+  const normPath = (p) => path.resolve(String(p || '')).toLowerCase();
+  if (normPath(tokens[0]) !== normPath(DOC_VENV_PYTHON)) return false;
+  if (normPath(tokens[1]) !== normPath(VIDEO_WORKER_SCRIPT)) return false;
+  const subcmd = String(tokens[2] || '').toLowerCase();
+  if (!VIDEO_WORKER_SAFE_SUBCOMMANDS.has(subcmd)) return false;
+  if (readOnly && !VIDEO_WORKER_RO_SUBCOMMANDS.has(subcmd)) return false;
+
+  const normAuth = normalizeAuthorizedWorkspaces(authorizedWorkspaces);
+  const writableAuthDirs = normAuth.filter((w) => !w.readOnly).map((w) => w.path);
+  const allAuthDirs = normAuth.map((w) => w.path);
+  const outputFlags = new Set(['--output', '--contact-sheet', '--export-gif', '--export-srt']);
+  const inputFlags = new Set(['--input', '--spec']);
+  const allowedOutputRoots = [QUICK_CHATS_OUTPUTS_DIR, projectDir, ...writableAuthDirs].filter(Boolean);
+  const allowedInputRoots = [ATTACHMENTS_DIR, QUICK_CHATS_OUTPUTS_DIR, projectDir, ...allAuthDirs, os.tmpdir()].filter(Boolean);
+
+  for (let i = 3; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const eqIdx = tok.indexOf('=');
+    const flag = eqIdx > 0 ? tok.slice(0, eqIdx) : tok;
+    const hasInlineVal = eqIdx > 0;
+    if (outputFlags.has(flag)) {
+      const val = hasInlineVal ? tok.slice(eqIdx + 1) : tokens[++i];
+      if (!val || isSensitivePath(val)) return false;
+      const absOut = path.resolve(projectDir || APP_ROOT, val);
+      if (!allowedOutputRoots.some((r) => isPathInsideDir(r, absOut))) return false;
+    } else if (inputFlags.has(flag)) {
+      const val = hasInlineVal ? tok.slice(eqIdx + 1) : tokens[++i];
+      if (!val || isSensitivePath(val)) return false;
+      const absIn = path.resolve(projectDir || APP_ROOT, val);
+      if (!allowedInputRoots.some((r) => isPathInsideDir(r, absIn))) return false;
+    }
+  }
+  return true;
+}
+
+function isSafeCreativeEngineCommand(command, projectDir = '', { readOnly = false, authorizedWorkspaces = [] } = {}) {
+  const raw = String(command || '').trim();
+  if (!raw || /&&|\|\||[;|`<>]|\$\(/.test(raw)) return false;
+  const tokens = tokenizeCommandLine(raw);
+  if (tokens[0] === '&') tokens.shift();
+  if (tokens.length < 2) return false;
+  const exeRaw = tokens[0].toLowerCase();
+  const exeBase = path.basename(tokens[0]).toLowerCase();
+  const norm = (p) => path.resolve(String(p || '')).toLowerCase();
+  const normAuth = normalizeAuthorizedWorkspaces(authorizedWorkspaces);
+  const writableAuthDirs = normAuth.filter((w) => !w.readOnly).map((w) => w.path);
+  const allAuthDirs = normAuth.map((w) => w.path);
+  const resolvedStudioDir = videoEngine.resolveStudioDir(projectDir, allAuthDirs) || path.dirname(STUDIO_SCRIPTS_DIR);
+  const studioScriptsDir = resolvedStudioDir ? path.join(resolvedStudioDir, 'scripts') : STUDIO_SCRIPTS_DIR;
+  const allowedOutRoots = [QUICK_CHATS_OUTPUTS_DIR, projectDir, resolvedStudioDir, ...writableAuthDirs].filter(Boolean);
+  const allowedInRoots = [ATTACHMENTS_DIR, QUICK_CHATS_OUTPUTS_DIR, projectDir, resolvedStudioDir, ...allAuthDirs, os.tmpdir()].filter(Boolean);
+  const resolveRelBase = projectDir || resolvedStudioDir || APP_ROOT;
+
+  const checkOut = (val) => {
+    if (!val || isSensitivePath(val)) return false;
+    const abs = path.resolve(resolveRelBase, val);
+    return allowedOutRoots.some((r) => isPathInsideDir(r, abs));
+  };
+  const checkIn = (val) => {
+    if (!val || isSensitivePath(val)) return false;
+    const abs = path.resolve(resolveRelBase, val);
+    return allowedInRoots.some((r) => isPathInsideDir(r, abs));
+  };
+  const resolveScriptToken = (tok) => {
+    if (!tok) return '';
+    if (path.isAbsolute(tok)) return path.resolve(tok);
+    if (projectDir) {
+      const fromProj = path.resolve(projectDir, tok);
+      if (fs.existsSync(fromProj)) return fromProj;
+    }
+    if (resolvedStudioDir) {
+      const fromStudio = path.resolve(resolvedStudioDir, tok);
+      if (fs.existsSync(fromStudio)) return fromStudio;
+    }
+    return path.resolve(projectDir || resolvedStudioDir || APP_ROOT, tok);
+  };
+  const parseFlagAt = (toks, idx) => {
+    const tok = toks[idx] || '';
+    const eqIdx = tok.indexOf('=');
+    if (eqIdx > 0 && tok.startsWith('-')) {
+      return { flag: tok.slice(0, eqIdx), val: tok.slice(eqIdx + 1), consumedNext: false };
+    }
+    return { flag: tok, val: toks[idx + 1], consumedNext: true };
+  };
+
+  // 1. M:\VIDEO PRODUCTION STUDIO\scripts\studio_engine.py / qa_inspector.py / hardware_probe.py
+  if (norm(tokens[0]) === norm(DOC_VENV_PYTHON) && tokens[1]) {
+    const scResolved = resolveScriptToken(tokens[1]);
+    const scNorm = norm(scResolved);
+    const allowedStudioScripts = new Set([
+      norm(path.join(studioScriptsDir, 'hardware_probe.py')),
+      norm(path.join(studioScriptsDir, 'qa_inspector.py')),
+      norm(path.join(studioScriptsDir, 'studio_engine.py')),
+      norm(path.join(STUDIO_SCRIPTS_DIR, 'hardware_probe.py')),
+      norm(path.join(STUDIO_SCRIPTS_DIR, 'qa_inspector.py')),
+      norm(path.join(STUDIO_SCRIPTS_DIR, 'studio_engine.py'))
+    ]);
+    if (allowedStudioScripts.has(scNorm)) {
+      const sub = String(tokens[2] || '').toLowerCase();
+      const writeSubs = new Set([
+        'render', 'polish', 'auto-cut', 'blender', 'manim', 'remotion', 'otio-export',
+        'edit', 'tts', 'mix-audio', 'matte', 'grade', 'color-lut', 'render-html',
+        'export-platform', 'deliver', 'rebuild-catalog'
+      ]);
+      if (readOnly && writeSubs.has(sub)) return false;
+      const outFlags = new Set(['--output', '-o', '--out-dir', '--contact-sheet', '--export-gif', '--report', '--blend-out', '--export-glb']);
+      const inFlags = new Set(['--script', '--input', '--spec', '--lut', '--props', '--music', '--vo', '--sfx', '--reference', '--subtitles']);
+      for (let i = 2; i < tokens.length; i++) {
+        const { flag, val, consumedNext } = parseFlagAt(tokens, i);
+        if (outFlags.has(flag)) {
+          if (!checkOut(val)) return false;
+          if (consumedNext) i++;
+        } else if (inFlags.has(flag)) {
+          if (!checkIn(val)) return false;
+          if (consumedNext) i++;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // 2. Manim inside isolated .gravity-runtime/manim-venv
+  const manimExe = path.join(MANIM_VENV_DIR, process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'manim.exe' : 'manim');
+  if (norm(tokens[0]) === norm(manimExe)) {
+    if (readOnly) return false;
+    const positional = [];
+    for (let i = 1; i < tokens.length; i++) {
+      const { flag, val, consumedNext } = parseFlagAt(tokens, i);
+      if (['--media_dir', '-o', '--output_file'].includes(flag)) {
+        if (!val || isSensitivePath(val)) return false;
+        // -o / --output_file may be a filename inside --media_dir OR a path; reject any traversal/out-of-workspace path
+        if (flag === '--media_dir' || path.isAbsolute(val) || /[\\/]/.test(val) || val.includes('..')) {
+          if (!checkOut(val)) return false;
+        }
+        if (consumedNext) i++;
+      } else if (!tokens[i].startsWith('-')) {
+        positional.push(tokens[i]);
+      }
+    }
+    // First positional arg for manim is the Python scene script
+    if (positional[0] && /\.py$/i.test(positional[0])) {
+      const pyScript = resolveScriptToken(positional[0]);
+      if (!checkIn(pyScript)) return false;
+    }
+    return true;
+  }
+
+  // 3. Blender headless (--background --python ...)
+  if (exeBase === 'blender.exe' || exeBase === 'blender') {
+    if (readOnly) return false;
+    if (!tokens.some((t) => t === '--background' || t === '-b')) return false;
+    for (let i = 1; i < tokens.length; i++) {
+      const { flag, val, consumedNext } = parseFlagAt(tokens, i);
+      if (flag === '--python' || flag === '-P') {
+        if (!val) return false;
+        const pyAbs = resolveScriptToken(val);
+        if (!checkIn(pyAbs)) return false;
+        if (consumedNext) i++;
+      } else if (flag === '--output' || flag === '-o' || flag === '--blend-out' || flag === '--export-glb') {
+        if (!checkOut(val)) return false;
+        if (consumedNext) i++;
+      }
+    }
+    return true;
+  }
+
+  // 4. Remotion CLI inside shared runtime or project engines/remotion-studio
+  if (
+    exeBase === 'remotion.cmd' ||
+    exeBase === 'remotion' ||
+    ((exeBase === 'npx' || exeBase === 'npx.cmd') && String(tokens[1] || '').toLowerCase() === 'remotion')
+  ) {
+    if (readOnly) return false;
+    const subIdx = exeRaw.includes('npx') ? 2 : 1;
+    const sub = String(tokens[subIdx] || '').toLowerCase();
+    if (!['render', 'still', 'compositions', 'browser'].includes(sub)) return false;
+    if ((sub === 'render' || sub === 'still') && tokens[subIdx + 3] && !tokens[subIdx + 3].startsWith('-')) {
+      if (!checkOut(tokens[subIdx + 3])) return false;
+    }
+    for (let i = subIdx + 1; i < tokens.length; i++) {
+      const { flag, val, consumedNext } = parseFlagAt(tokens, i);
+      if (flag === '--props' && val && (val.endsWith('.json') || /[\\/]/.test(val))) {
+        if (!checkIn(val)) return false;
+        if (consumedNext) i++;
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
 
 const CATASTROPHIC_COMMAND_RX =
-  /\b(?:rm\s+-rf\s+(?:\/|~|[a-z]:\\|\.\.)|format\s+[a-z]:|mkfs\b|del\s+\/s\s+\/q\s+[a-z]:\\|rmdir\s+\/s\s+\/q\s+[a-z]:\\|diskpart\b|reg\s+delete\s+hklm)\b/i;
+  /\b(?:rm\s+-rf\s+(?:\/|~|[a-z]:\\|\.\.)(?=$|[\s"';|&])|format\s+[a-z]:|mkfs\b|del\s+\/s\s+\/q\s+[a-z]:\\|rmdir\s+\/s\s+\/q\s+[a-z]:\\|diskpart\b|reg\s+delete\s+hklm)/i;
 
 const EXFIL_COMMAND_RX =
   /\b(?:curl|wget|invoke-webrequest|iwr)\b[\s\S]{0,160}(?:API[_-]?KEY|GEMINI_API_KEY|GOOGLE_GENERATIVE_AI_API_KEY|OPENROUTER_API_KEY|GITHUB_PERSONAL_ACCESS_TOKEN|SUPABASE_ACCESS_TOKEN|VERCEL_TOKEN|vault\.json)/i;
@@ -139,15 +464,138 @@ function ruleMatches(pattern, category, target, command) {
   return hay.includes(pLower);
 }
 
+function extractShellPaths(command) {
+  const cmd = String(command || '').trim();
+  if (!cmd) return [];
+  const found = new Set();
+  // Quoted or unquoted Windows drive paths (e.g. C:\foo\bar, M:/DoZY)
+  const winRx = /(?:"([A-Za-z]:[\\/][^"]+)"|'([A-Za-z]:[\\/][^']+)'|(?<=[\s=])([A-Za-z]:[\\/][^\s"'|;&<>]+))/g;
+  let m;
+  while ((m = winRx.exec(cmd)) !== null) {
+    const p = (m[1] || m[2] || m[3] || '').trim();
+    if (p) found.add(p);
+  }
+  // Parent traversal segments (e.g. ../other-repo or ..\secret)
+  const travRx = /(?:^|[\s"'=])((?:\.\.[\\/])+[^\s"'|;&<>]*)/g;
+  while ((m = travRx.exec(cmd)) !== null) {
+    const p = (m[1] || '').trim();
+    if (p) found.add(p);
+  }
+  return Array.from(found);
+}
+
+const MUTATING_SHELL_RX =
+  /\b(?:rm|del|erase|rmdir|rd|move|mv|copy|cp|xcopy|robocopy|remove-item|set-content|add-content|out-file|new-item|git\s+(?:clone|checkout|reset|clean|push|commit|init)|mkdir|md|touch|sed\s+-i)\b/i;
+
+function normalizeAuthorizedWorkspaces(authorizedWorkspaces = []) {
+  if (!Array.isArray(authorizedWorkspaces)) return [];
+  return authorizedWorkspaces
+    .map((entry) => {
+      if (!entry) return null;
+      if (typeof entry === 'string') {
+        const clean = entry.trim();
+        return clean ? { path: clean, readOnly: false } : null;
+      }
+      if (typeof entry === 'object' && entry.path) {
+        return {
+          path: String(entry.path).trim(),
+          readOnly: entry.readOnly === true || entry.access === 'read-only',
+          name: entry.name ? String(entry.name) : undefined
+        };
+      }
+      return null;
+    })
+    .filter(Boolean);
+}
+
+function resolveRealSafe(p) {
+  const abs = path.resolve(String(p || ''));
+  try {
+    if (fs.existsSync(abs)) return fs.realpathSync(abs);
+  } catch {}
+  return abs;
+}
+
+function validateWorkspaceBoundary({ activeWorkspaceDir, requestedPath, authorizedWorkspaces = [] } = {}) {
+  if (!activeWorkspaceDir) {
+    return { allowed: false, reason: 'No authorized active workspace is set.' };
+  }
+  if (!requestedPath) {
+    return { allowed: false, reason: 'No target path provided.' };
+  }
+  if (isSensitivePath(requestedPath)) {
+    return { allowed: false, reason: `Sensitive path blocked: ${requestedPath}` };
+  }
+  const absCandidate = path.isAbsolute(String(requestedPath))
+    ? path.resolve(String(requestedPath))
+    : path.resolve(activeWorkspaceDir, String(requestedPath));
+  const realCandidate = resolveRealSafe(absCandidate);
+  const realActive = resolveRealSafe(activeWorkspaceDir);
+
+  if (isPathInsideDir(realActive, realCandidate)) {
+    return { allowed: true, scope: 'active', workspaceRoot: activeWorkspaceDir, readOnly: false };
+  }
+  const normAuth = normalizeAuthorizedWorkspaces(authorizedWorkspaces);
+  for (const ws of normAuth) {
+    const realRoot = resolveRealSafe(ws.path);
+    if (isPathInsideDir(realRoot, realCandidate)) {
+      return {
+        allowed: true,
+        scope: 'authorized_secondary',
+        workspaceRoot: ws.path,
+        readOnly: Boolean(ws.readOnly)
+      };
+    }
+  }
+  return {
+    allowed: false,
+    reason: `Path is outside the authorized workspace boundary: ${requestedPath}`
+  };
+}
+
+function mergeWorkspacePermissionRules(projectDirs = []) {
+  const merged = { allow: [], ask: [], deny: [] };
+  let foundAny = false;
+  for (const dir of projectDirs) {
+    const r = loadWorkspacePermissionRules(dir);
+    if (!r) continue;
+    foundAny = true;
+    merged.allow.push(...(r.allow || []));
+    merged.ask.push(...(r.ask || []));
+    merged.deny.push(...(r.deny || []));
+  }
+  return foundAny ? merged : null;
+}
+
 /**
  * Evaluates a permission request using strict Deny > Ask > Allow precedence.
+ * Supports primary + authorized secondary workspaces (read-write or read-only).
  * Workspace rules can tighten permissions or allow safe non-sensitive actions,
- * but can NEVER override built-in Deny or Irreversible safeguards.
+ * but can NEVER override built-in Deny, read-only locks, or Irreversible safeguards.
  */
-function evaluatePermission({ permission, preset = 'auto', projectDir = '', workspaceRules = undefined } = {}) {
+function evaluatePermission({
+  permission,
+  preset = 'auto',
+  projectDir = '',
+  authorizedWorkspaces = [],
+  workspaceRules = undefined,
+  readOnly = false
+} = {}) {
   const { target, command, patterns } = extractTargetAndCommand(permission);
   const category = classifyAction(permission);
   const combinedHay = `${permission?.title || ''} ${patterns.join(' ')} ${command}`;
+  const normAuth = normalizeAuthorizedWorkspaces(authorizedWorkspaces);
+  const writableAuthDirs = normAuth.filter((w) => !w.readOnly).map((w) => w.path);
+  const isMutatingCategory = ['create', 'edit', 'delete', 'deploy', 'irreversible'].includes(category);
+
+  // 0. Hard Read-Only Session Enforcement (cannot be overridden by Turbo or workspace allow rules)
+  if (readOnly && isMutatingCategory) {
+    return {
+      decision: 'deny',
+      category,
+      reason: `Blocked ${category} action because this turn is strictly read-only.`
+    };
+  }
 
   // 1. Hard Built-In DENY (cannot be overridden by Turbo or workspace allow rules)
   if (CATASTROPHIC_COMMAND_RX.test(command || combinedHay)) {
@@ -161,20 +609,110 @@ function evaluatePermission({ permission, preset = 'auto', projectDir = '', work
     if (category !== 'terminal' && category !== 'browser' && isSensitivePath(t)) {
       return { decision: 'deny', category, reason: `Blocked access to sensitive path: ${t}` };
     }
-    if (category !== 'terminal' && category !== 'browser' && category !== 'external' && isOutsideWorkspace(projectDir, t)) {
-      return { decision: 'deny', category, reason: `Blocked path outside active project folder: ${t}` };
+    const isStagedAttachmentRead = category === 'read' && isPathInsideDir(ATTACHMENTS_DIR, path.resolve(projectDir || APP_ROOT, t));
+    if (category !== 'terminal' && category !== 'browser' && category !== 'external' && !isStagedAttachmentRead) {
+      const boundary = validateWorkspaceBoundary({
+        activeWorkspaceDir: projectDir,
+        requestedPath: t,
+        authorizedWorkspaces: normAuth
+      });
+      if (!boundary.allowed) {
+        return { decision: 'deny', category, reason: `Blocked path outside active/attached project folder: ${t}` };
+      }
+      if (boundary.readOnly && isMutatingCategory) {
+        return {
+          decision: 'deny',
+          category,
+          reason: `Blocked ${category} action inside read-only attached workspace: ${t}`
+        };
+      }
     }
   }
-  if (category === 'terminal' && command && /\b(?:\.vault\.json|gemini-keys\.vault\.json|\.env\b(?!\.example|\.template))/i.test(command)) {
+  const safeDocWorkerCmd = category === 'terminal' && isSafeGravityDocWorkerCommand(command, projectDir, { readOnly, authorizedWorkspaces: normAuth });
+  const safeVideoWorkerCmd = category === 'terminal' && isSafeGravityVideoWorkerCommand(command, projectDir, { readOnly, authorizedWorkspaces: normAuth });
+  const safeCreativeEngineCmd = category === 'terminal' && isSafeCreativeEngineCommand(command, projectDir, { readOnly, authorizedWorkspaces: normAuth });
+  const safeLocalWorkerCmd = safeDocWorkerCmd || safeVideoWorkerCmd || safeCreativeEngineCmd;
+  if (category === 'terminal' && command && !safeLocalWorkerCmd && /(?:docWorker|videoWorker)\.py/i.test(command)) {
+    const toks = tokenizeCommandLine(command);
+    const outFlags = new Set(['--output', '--export-text', '--export-pdf', '--contact-sheet', '--export-gif', '--export-srt']);
+    const allowedOutRoots = [QUICK_CHATS_OUTPUTS_DIR, projectDir, ...writableAuthDirs].filter(Boolean);
+    for (let i = 0; i < toks.length; i++) {
+      const eq = toks[i].indexOf('=');
+      const fl = eq > 0 ? toks[i].slice(0, eq) : toks[i];
+      if (outFlags.has(fl)) {
+        const val = eq > 0 ? toks[i].slice(eq + 1) : toks[++i];
+        if (!val || !allowedOutRoots.some((r) => isPathInsideDir(resolveRealSafe(r), resolveRealSafe(path.resolve(projectDir || APP_ROOT, val))))) {
+          return { decision: 'deny', category: 'terminal', reason: `Blocked local worker output outside authorized workspace folder: ${val || '(missing)'}` };
+        }
+      }
+    }
+  }
+  if (
+    category === 'terminal' &&
+    command &&
+    /(?:^|[\s"'/\\=])(?:\.vault\.json|gemini-keys\.vault\.json|\.env(?:\.(?!example\b|template\b)[^/\s"';|&]+)?)(?=$|[\s"';|&])/i.test(command)
+  ) {
     return { decision: 'deny', category: 'terminal', reason: 'Blocked shell command referencing secret/vault file.' };
+  }
+  if (category === 'terminal' && command && projectDir && !safeLocalWorkerCmd) {
+    const shellPaths = extractShellPaths(command);
+    for (const sp of shellPaths) {
+      if (isSensitivePath(sp)) {
+        return { decision: 'deny', category: 'terminal', reason: `Blocked shell command targeting sensitive path: ${sp}` };
+      }
+      if (isPathInsideDir(ATTACHMENTS_DIR, path.resolve(projectDir || APP_ROOT, sp))) {
+        const lowerCmd = String(command || '').toLowerCase();
+        const quotedOrNorm = String(sp || '').toLowerCase();
+        const mutatesAttachment =
+          /\b(?:rm|del|erase|rmdir|rd|move|mv|remove-item|set-content|add-content|out-file|new-item|sed\s+-i)\b/i.test(command) ||
+          new RegExp(`(?:-y\\s+|-o\\s+|--output(?:=|\\s+)|>\\s*)["']?${quotedOrNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(lowerCmd);
+        if (mutatesAttachment) {
+          return {
+            decision: 'deny',
+            category: 'terminal',
+            reason: `Blocked modifying or deleting staged user attachment: ${sp}`
+          };
+        }
+        continue;
+      }
+      const spBoundary = validateWorkspaceBoundary({
+        activeWorkspaceDir: projectDir,
+        requestedPath: sp,
+        authorizedWorkspaces: normAuth
+      });
+      if (!spBoundary.allowed) {
+        if (MUTATING_SHELL_RX.test(command)) {
+          return {
+            decision: 'deny',
+            category: 'terminal',
+            reason: `Blocked mutating command targeting path outside the active workspace: ${sp}`
+          };
+        }
+        return {
+          decision: 'ask',
+          category: 'terminal',
+          reason: `Command references a path outside the active workspace (${sp}) — requires explicit approval.`
+        };
+      }
+      if (spBoundary.readOnly && MUTATING_SHELL_RX.test(command)) {
+        return {
+          decision: 'deny',
+          category: 'terminal',
+          reason: `Blocked mutating command targeting read-only attached workspace: ${sp}`
+        };
+      }
+    }
   }
 
   // 1b. Hard Built-In Guard against destructive full-file `write` overwrites on existing code files
   const rawType = String(permission?.type || permission?.name || '').toLowerCase();
   const isFullFileWrite = /^write(?:_file)?$/.test(rawType) || (category === 'create' && /\bwrite\b/.test(rawType));
-  if (isFullFileWrite && projectDir && target && !isOutsideWorkspace(projectDir, target) && isCodeFile(target)) {
+  const writeBoundary = isFullFileWrite && projectDir && target
+    ? validateWorkspaceBoundary({ activeWorkspaceDir: projectDir, requestedPath: target, authorizedWorkspaces: normAuth })
+    : null;
+  if (isFullFileWrite && writeBoundary?.allowed && !writeBoundary.readOnly && isCodeFile(target)) {
     try {
-      const absPath = path.resolve(projectDir, target);
+      const absPath = path.resolve(writeBoundary.workspaceRoot || projectDir, target);
       if (fs.existsSync(absPath)) {
         const stat = fs.statSync(absPath);
         if (stat.isFile() && stat.size <= 2 * 1024 * 1024) {
@@ -222,8 +760,9 @@ function evaluatePermission({ permission, preset = 'auto', projectDir = '', work
     };
   }
 
-  // 3. Workspace rules (.agents/permissions.json) with strict Deny > Ask > Allow precedence
-  const rules = workspaceRules === undefined ? loadWorkspacePermissionRules(projectDir) : workspaceRules;
+  // 3. Workspace rules (.agents/permissions.json) with strict Deny > Ask > Allow precedence across primary + linked workspaces
+  const ruleDirs = [projectDir, ...normAuth.map((w) => w.path)].filter(Boolean);
+  const rules = workspaceRules === undefined ? mergeWorkspacePermissionRules(ruleDirs) : workspaceRules;
   if (rules) {
     if (rules.deny.some((p) => ruleMatches(p, category, target, command))) {
       return { decision: 'deny', category, reason: 'Blocked by project .agents/permissions.json deny rule.' };
@@ -250,6 +789,9 @@ function evaluatePermission({ permission, preset = 'auto', projectDir = '', work
     if (category === 'create' || category === 'edit') {
       return { decision: 'allow', category, reason: 'Auto mode allows safe edits inside the active workspace.' };
     }
+    if (category === 'terminal' && safeLocalWorkerCmd) {
+      return { decision: 'allow', category: 'terminal', reason: safeVideoWorkerCmd ? 'Allowed Gravity Studio local video engine within authorized output folder.' : 'Allowed Gravity Studio local document/OCR worker within authorized output folder.' };
+    }
     if (category === 'terminal' && SAFE_TERMINAL_RX.test(command)) {
       return { decision: 'allow', category, reason: 'Auto mode allows safe verification and read-only commands.' };
     }
@@ -257,6 +799,9 @@ function evaluatePermission({ permission, preset = 'auto', projectDir = '', work
   }
 
   // Turbo: automates safe edits, non-destructive terminal & browser inside workspace
+  if (category === 'terminal' && safeLocalWorkerCmd) {
+    return { decision: 'allow', category: 'terminal', reason: safeVideoWorkerCmd ? 'Allowed Gravity Studio local video engine within authorized output folder.' : 'Allowed Gravity Studio local document/OCR worker within authorized output folder.' };
+  }
   if (category === 'create' || category === 'edit' || category === 'terminal' || category === 'browser') {
     return { decision: 'allow', category, reason: 'Turbo mode allows non-destructive workspace actions.' };
   }
@@ -268,5 +813,19 @@ module.exports = {
   evaluatePermission,
   loadWorkspacePermissionRules,
   isSensitivePath,
-  isOutsideWorkspace
+  isOutsideWorkspace,
+  extractShellPaths,
+  validateWorkspaceBoundary,
+  normalizeAuthorizedWorkspaces,
+  mergeWorkspacePermissionRules,
+  isSafeGravityDocWorkerCommand,
+  isSafeGravityVideoWorkerCommand,
+  isSafeCreativeEngineCommand,
+  DOC_VENV_PYTHON,
+  DOC_WORKER_SCRIPT,
+  VIDEO_WORKER_SCRIPT,
+  MANIM_VENV_DIR,
+  NODE_VIDEO_STUDIO_DIR,
+  ATTACHMENTS_DIR,
+  QUICK_CHATS_OUTPUTS_DIR
 };

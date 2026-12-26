@@ -1,0 +1,171 @@
+{
+  "timestamp": "2026-12-26T03:44:29.714Z",
+  "summary": {
+    "total": 13,
+    "passed": 13,
+    "failed": 0
+  },
+  "results": [
+    {
+      "id": "V0",
+      "label": "videoWorker health & bundled FFmpeg encoders",
+      "status": "PASS",
+      "ms": 7285,
+      "detail": {
+        "ffmpeg": "ffmpeg.exe",
+        "offlineTts": true,
+        "edgeTts": true
+      }
+    },
+    {
+      "id": "V1",
+      "label": "Realistic cinematic (Ken Burns + golden-hour + music + offline TTS)",
+      "status": "PASS",
+      "ms": 11158,
+      "detail": {
+        "w": 854,
+        "h": 480,
+        "dur": 3,
+        "audio": "aac",
+        "vo": true,
+        "motion": 6.886
+      }
+    },
+    {
+      "id": "V2",
+      "label": "Cartoon cel-shaded (bouncing hero + blinking eyes + speech + playful music)",
+      "status": "PASS",
+      "ms": 2666,
+      "detail": {
+        "w": 854,
+        "h": 480,
+        "dur": 3,
+        "motion": 14.87
+      }
+    },
+    {
+      "id": "V3",
+      "label": "Paper-plane origami craft (textured layers + Bezier flight + trail)",
+      "status": "PASS",
+      "ms": 2540,
+      "detail": {
+        "w": 854,
+        "h": 480,
+        "dur": 3,
+        "motion": 2.835
+      }
+    },
+    {
+      "id": "V4",
+      "label": "Lit 3D perspective renderer (rotating 3D bars + floor shadow + cinematic)",
+      "status": "PASS",
+      "ms": 4472,
+      "detail": {
+        "w": 854,
+        "h": 480,
+        "dur": 3,
+        "motion": 3.235
+      }
+    },
+    {
+      "id": "V5",
+      "label": "2D motion graphics (screenshot demo + cursor click ripple + upbeat)",
+      "status": "PASS",
+      "ms": 5150,
+      "detail": {
+        "w": 854,
+        "h": 480,
+        "dur": 3,
+        "motion": 2.864
+      }
+    },
+    {
+      "id": "V6",
+      "label": "Nonlinear edit battery (trim, mismatched concat xfade, reframe 9:16 blur-bg, speed 2.5x/0.4x, overlay, noir, captions+SRT, GIF)",
+      "status": "PASS",
+      "ms": 24085,
+      "detail": {
+        "trimDur": 1.5,
+        "concatDur": 2.75,
+        "reelDims": "480x854",
+        "fastDur": 1.3,
+        "slowDur": 3.71,
+        "srtBytes": 133,
+        "gifBytes": 193107
+      }
+    },
+    {
+      "id": "V7",
+      "label": "attachmentProcessor probes video & adapts contact-sheet for vision vs text-only models",
+      "status": "PASS",
+      "ms": 6445,
+      "detail": {
+        "visAttached": 1,
+        "textOnlyRawBlocked": true
+      }
+    },
+    {
+      "id": "V8",
+      "label": "Edge cases (missing/corrupt/bad trim), videoWorker permissions & video-director routing",
+      "status": "PASS",
+      "ms": 3099,
+      "detail": {
+        "edgeErrors": "clean",
+        "security": "denied-outside",
+        "routing": "video-director"
+      }
+    },
+    {
+      "id": "V9",
+      "label": "Cinematic documentary style + one-pass polish edit with loudness metrics",
+      "status": "PASS",
+      "ms": 12028,
+      "detail": {
+        "cinDur": 4,
+        "polDur": 2.5,
+        "meanVolDb": -15,
+        "motion": 8.48
+      }
+    },
+    {
+      "id": "V10",
+      "label": "Negative & positive permissionPolicy checks (relative studio_engine.py, --flag=value, out-of-workspace reject)",
+      "status": "PASS",
+      "ms": 5,
+      "detail": {
+        "relativeScript": "ok",
+        "inlineFlagRejected": "ok",
+        "blenderRejected": "ok",
+        "manimRejected": "ok"
+      }
+    },
+    {
+      "id": "V11",
+      "label": "runQuickVideoOp reframe & export-gif + ops[] pipeline in videoWorker.py",
+      "status": "PASS",
+      "ms": 9997,
+      "detail": {
+        "quickReframe": "720x1280",
+        "gifBytes": 686914,
+        "opsChain": [
+          "trim",
+          "reframe"
+        ]
+      }
+    },
+    {
+      "id": "V12",
+      "label": "Profile-aware QA, listBrandsAndPresets, discoverWorkspaceAgents(11 VPS agents), MCP 27 tools & Revise Plan loop",
+      "status": "PASS",
+      "ms": 1700,
+      "detail": {
+        "qaGates": 15,
+        "qaProfiles": 7,
+        "brands": 2,
+        "workspaceAgents": 12,
+        "mcpTools": 27,
+        "reviseLoop": "verified"
+      }
+    }
+  ]
+}

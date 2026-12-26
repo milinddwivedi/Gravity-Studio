@@ -7,6 +7,7 @@ const DATA_DIR = path.resolve(__dirname, '..', 'data');
 const PROFILES_FILE = path.join(DATA_DIR, 'local-model-capability-profiles.json');
 const AUTO_MODEL_KEY = 'gravity/auto';
 const { isExcludedModelKey } = require('./modelCatalogPolicy.cjs');
+const { modelSupportsVision } = require('./attachmentProcessor.cjs');
 
 function loadProfiles(filePath = PROFILES_FILE) {
   try {
@@ -25,13 +26,15 @@ function saveProfiles(profiles, filePath = PROFILES_FILE) {
   return profiles;
 }
 
-function classifyTask(prompt, { hasImage = false } = {}) {
+function classifyTask(prompt, { hasImage = false, hasDocuments = false } = {}) {
   const text = String(prompt || '').toLowerCase();
-  if (hasImage || /\b(screenshot|image|picture|visual|ui screenshot|png|jpg)\b/.test(text)) return 'vision';
+  if (hasImage) return 'vision';
+  if (!hasDocuments && /\b(screenshot|image|picture|visual|ui screenshot|png|jpg)\b/.test(text)) return 'vision';
+  if (hasDocuments && /\b(screenshot|embedded image|diagram|chart|photo|picture|visual layout)\b/.test(text)) return 'vision';
   if (/\b(review|audit|diff|critic|security|edge cases?)\b/.test(text) && !/\b(and fix|then fix|fix it)\b/.test(text)) return 'review';
   if (/\b(plan|architecture|design|compare|reason|strategy|trade.?off|propose)\b/.test(text)) return 'planning';
   if (/\b(multi.?file|across the project|refactor|build a new|dashboard|feature|implement)\b/.test(text)) return 'multiFile';
-  if (/\b(fix|change|edit|modify|debug|test|verify|code|swap|rename|update|button|package|executable|installer|script|pdf|excel|xlsx|docx|csv|json|python|html|css|sql|git|push|commit|publish|readme|export|generate)\b/.test(text)) return 'coding';
+  if (/\b(fix|change|edit|modify|debug|test|verify|code|swap|rename|update|button|package|executable|installer|script|pdf|excel|xlsx|docx|pptx|csv|json|python|html|css|sql|git|push|commit|publish|readme|export|generate)\b/.test(text)) return 'coding';
   if (text.length < 100 && /\b(what|why|how|explain|hello|hi|quick|short|summarize)\b/.test(text)) return 'fast';
   return 'everyday';
 }
@@ -48,8 +51,21 @@ function getEffectiveTierView(profile, activeGeminiTier = 'free', isGoogle = fal
  * Honest capability tier classification:
  * 'verified' | 'partial' | 'chat-only' | 'unsupported' | 'failed' | 'not-tested'
  */
-function getModelCapabilityTier(profile, task = 'coding', { activeGeminiTier = 'free', isGoogle = false, category = '' } = {}) {
+function getModelCapabilityTier(profile, task = 'coding', { activeGeminiTier = 'free', isGoogle = false, category = '', model = null } = {}) {
   const view = getEffectiveTierView(profile, activeGeminiTier, isGoogle);
+  if (task === 'vision') {
+    const caps = view?.capabilities || {};
+    if (caps.vision?.passed) return 'verified';
+    if (caps.vision?.status && /not advertised|unsupported/i.test(String(caps.vision.status))) return 'unsupported';
+    const isBlockedFree = Boolean(view?.freeTierZeroQuota && activeGeminiTier !== 'paid' && isGoogle);
+    const isRetired = Boolean(profile?.retired || view?.retired);
+    const convFailed = view?.status === 'tested' && !caps.conversation?.passed && !caps.uiEditTask?.passed && !caps.projectTask?.passed;
+    if (!isBlockedFree && !isRetired && !convFailed && model && (model.vision === true || modelSupportsVision(model.key, model))) {
+      return 'vision-advertised';
+    }
+    if (!view || view.status !== 'tested') return 'not-tested';
+    return 'unsupported';
+  }
   if (!view || view.status !== 'tested') return 'not-tested';
   const caps = view.capabilities || {};
   const isCodingTask = ['coding', 'multiFile', 'review'].includes(task);
@@ -60,11 +76,6 @@ function getModelCapabilityTier(profile, task = 'coding', { activeGeminiTier = '
   );
   const convPassed = Boolean(caps.conversation?.passed || caps.uiEditTask?.passed || projectPassed);
 
-  if (task === 'vision') {
-    if (caps.vision?.passed) return 'verified';
-    if (caps.vision?.status && /not advertised|unsupported/i.test(String(caps.vision.status))) return 'unsupported';
-    return 'not-tested';
-  }
   if (['specialized', 'research'].includes(category)) {
     return convPassed ? 'chat-only' : view.freeTierZeroQuota && activeGeminiTier !== 'paid' ? 'unsupported' : 'failed';
   }
@@ -88,7 +99,7 @@ function getModelCapabilityTier(profile, task = 'coding', { activeGeminiTier = '
 
 function profileSupports(profile, task, opts = {}) {
   const tier = getModelCapabilityTier(profile, task, opts);
-  if (task === 'vision') return tier === 'verified';
+  if (task === 'vision') return tier === 'verified' || tier === 'vision-advertised';
   if (task === 'coding' || task === 'multiFile') return tier === 'verified';
   if (task === 'planning' || task === 'review') return tier === 'verified' || tier === 'partial';
   return tier === 'verified' || tier === 'chat-only';
@@ -99,9 +110,10 @@ function scoreCandidateForTask(model, profile, task, activeGeminiTier, effort = 
   const tier = getModelCapabilityTier(profile, task, {
     activeGeminiTier,
     isGoogle: model.providerID === 'google',
-    category: model.category || ''
+    category: model.category || '',
+    model
   });
-  let score = tier === 'verified' ? 1000 : tier === 'partial' ? 500 : tier === 'chat-only' ? 200 : 0;
+  let score = tier === 'verified' ? 1000 : tier === 'vision-advertised' ? 880 : tier === 'partial' ? 500 : tier === 'chat-only' ? 200 : 0;
   const s = view.scores || {};
   score += Number(s[task] || s.coding || s.everyday || 0);
   if (view.capabilities?.uiEditTask?.passed) score += 80;
@@ -110,7 +122,10 @@ function scoreCandidateForTask(model, profile, task, activeGeminiTier, effort = 
     score += effort === 'deep' ? 150 : 120;
   }
   if (view.capabilities?.planning?.passed && effort === 'deep') score += 70;
-  if (view.capabilities?.vision?.passed && task === 'vision') score += 150;
+  if (task === 'vision') {
+    if (view.capabilities?.vision?.passed) score += 180;
+    else if (model.vision === true || modelSupportsVision(model.key, model)) score += 120;
+  }
   if (view.capabilities?.review?.passed && task === 'review') score += 100;
   // Prefer faster verified models for quick/fast/everyday; stronger for complex/planning/multiFile
   const durationMs = Number(view.metrics?.taskDurationMs || view.capabilities?.uiEditTask?.durationMs || 60000);
@@ -141,7 +156,7 @@ function buildRoleModels(models, profiles, preference, activeGeminiTier, effort 
       .filter((m) => preference === 'either' || (preference === 'offline') === Boolean(m.isOffline))
       .filter((m) => (m.isOffline ? m.runtimeReady !== false : true))
       .filter((m) => !(m.providerID === 'google' && activeGeminiTier !== 'paid' && (m.freeTierZeroQuota || profiles[m.key]?.freeTierZeroQuota)))
-      .filter((m) => profileSupports(profiles[m.key], task, { activeGeminiTier, isGoogle: m.providerID === 'google', category: m.category || '' }))
+      .filter((m) => profileSupports(profiles[m.key], task, { activeGeminiTier, isGoogle: m.providerID === 'google', category: m.category || '', model: m }))
       .sort((a, b) => scoreCandidateForTask(b, profiles[b.key], task, activeGeminiTier, effort) - scoreCandidateForTask(a, profiles[a.key], task, activeGeminiTier, effort));
     return allowed[0]?.key || fallbackKey;
   };
@@ -162,9 +177,11 @@ function recommendModel({
   preference = 'either',
   activeGeminiTier = 'free',
   hasImage = false,
+  hasDocuments = false,
+  allowOcrFallback = false,
   effort = 'standard'
 } = {}) {
-  const task = classifyTask(prompt, { hasImage });
+  const task = classifyTask(prompt, { hasImage, hasDocuments });
   const allowedPreference = ['offline', 'online'].includes(preference) ? preference : 'either';
   const eligible = models
     .filter((model) => model?.key && model.key !== AUTO_MODEL_KEY && !isExcludedModelKey(model.key))
@@ -175,12 +192,53 @@ function recommendModel({
       profileSupports(profiles[model.key], task, {
         activeGeminiTier,
         isGoogle: model.providerID === 'google',
-        category: model.category || ''
+        category: model.category || '',
+        model
       })
     )
     .sort((a, b) => scoreCandidateForTask(b, profiles[b.key], task, activeGeminiTier, effort) - scoreCandidateForTask(a, profiles[a.key], task, activeGeminiTier, effort));
 
   if (eligible.length === 0) {
+    // Graceful OCR fallback for vision tasks ONLY when caller opts in (e.g., chat turns backed by local RapidOCR)
+    if (task === 'vision' && allowOcrFallback) {
+      const ocrFallbackPool = models
+        .filter((model) => model?.key && model.key !== AUTO_MODEL_KEY && !isExcludedModelKey(model.key))
+        .filter((model) => allowedPreference === 'either' || (allowedPreference === 'offline') === Boolean(model.isOffline))
+        .filter((model) => (model.isOffline ? model.runtimeReady !== false : true))
+        .filter((model) => !(model.providerID === 'google' && activeGeminiTier !== 'paid' && (model.freeTierZeroQuota || profiles[model.key]?.freeTierZeroQuota)))
+        .filter((model) =>
+          profileSupports(profiles[model.key], 'everyday', {
+            activeGeminiTier,
+            isGoogle: model.providerID === 'google',
+            category: model.category || '',
+            model
+          }) ||
+          profileSupports(profiles[model.key], 'coding', {
+            activeGeminiTier,
+            isGoogle: model.providerID === 'google',
+            category: model.category || '',
+            model
+          })
+        )
+        .sort((a, b) => scoreCandidateForTask(b, profiles[b.key], 'everyday', activeGeminiTier, effort) - scoreCandidateForTask(a, profiles[a.key], 'everyday', activeGeminiTier, effort));
+      if (ocrFallbackPool.length > 0) {
+        const chosenFallback = ocrFallbackPool[0];
+        const roleModelsFallback = buildRoleModels(models, profiles, allowedPreference, activeGeminiTier, effort, chosenFallback.key);
+        return {
+          ok: true,
+          task,
+          ocrFallback: true,
+          preference: allowedPreference,
+          activeGeminiTier,
+          effort,
+          model: chosenFallback.key,
+          modelName: chosenFallback.name,
+          runnerUp: ocrFallbackPool[1] ? { key: ocrFallbackPool[1].key, name: ocrFallbackPool[1].name } : null,
+          roleModels: roleModelsFallback,
+          reason: `Using ${chosenFallback.name} with Gravity Studio's local offline OCR (no vision model available on this tier).`
+        };
+      }
+    }
     const taskLabel =
       task === 'vision'
         ? 'image understanding'

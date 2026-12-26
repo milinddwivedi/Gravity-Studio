@@ -9,7 +9,19 @@ export interface ThemeColorConfig {
   accent: string;
 }
 export type ColorSeed = 'google-blue' | 'emerald' | 'amethyst' | 'terracotta';
-export type NavSection = 'projects' | 'chats' | 'agents' | 'skills' | 'plugins' | 'files' | 'parity' | 'settings';
+export type NavSection = 'projects' | 'chats' | 'agents' | 'skills' | 'plugins' | 'files' | 'video-studio' | 'parity' | 'settings';
+export type WorkspaceAccessMode = 'read-write' | 'read-only';
+export interface LinkedWorkspaceGrant {
+  projectId: string;
+  access: WorkspaceAccessMode;
+}
+export interface AttachedWorkspaceInfo {
+  id: string;
+  name: string;
+  path: string;
+  access: WorkspaceAccessMode;
+  isPrimary?: boolean;
+}
 export type RightTab = 'team' | 'plan' | 'notepad' | 'browser' | 'files' | 'customize';
 export type WorkbenchTabKind =
   | 'launcher'
@@ -32,6 +44,7 @@ export interface WorkbenchTab {
   title: string;
   closable?: boolean;
   filePath?: string;
+  workspaceRoot?: string;
   startLine?: number;
   endLine?: number;
   imageDataUrl?: string;
@@ -52,7 +65,7 @@ export interface BackgroundTaskEntry {
   source: 'terminal' | 'verification' | 'side-agent';
   sideAgentId?: string;
 }
-export type IntelligenceMode = 'fast' | 'orchestrated' | 'council';
+export type IntelligenceMode = 'auto' | 'fast' | 'orchestrated' | 'council';
 export type EffortLevel = 'quick' | 'standard' | 'deep';
 export type PermissionPreset = 'review' | 'auto' | 'turbo';
 
@@ -126,6 +139,10 @@ export interface ProjectOverrideSettings {
   defaultEffort?: EffortLevel | 'inherit';
   defaultPermissionPreset?: PermissionPreset | 'inherit';
   defaultAgentId?: string;
+  defaultLinkedProjects?: LinkedWorkspaceGrant[];
+  networkPolicy?: 'inherit' | 'either' | 'offline' | 'online';
+  customVerifyCommand?: string;
+  readOnlyWorkspace?: boolean;
 }
 
 export interface PluginIntegrationItem {
@@ -140,7 +157,20 @@ export interface PluginIntegrationItem {
   mcpEnabled: boolean;
   mcpServerName?: string;
   mcpUrl?: string;
-  authType: 'gh-cli' | 'token-and-mcp' | 'mcp-only';
+  authType: 'gh-cli' | 'token-and-mcp' | 'mcp-only' | 'google-oauth';
+  googleDriveAuth?: {
+    hasClient: boolean;
+    clientIdMasked?: string;
+    hasTokens: boolean;
+    hasRefreshToken: boolean;
+    email?: string;
+    displayName?: string;
+    usageGb?: number;
+    limitGb?: number;
+    localSyncPath?: string;
+    tokenExpiresAt?: number | null;
+    authMode?: 'oauth' | 'token' | 'none';
+  };
   authNote?: string;
   runtimeStatus?: 'connected' | 'needs_auth' | 'error' | 'cli_only' | 'saved_not_loaded' | 'disabled' | 'not_configured';
   runtimeError?: string;
@@ -184,6 +214,7 @@ export interface StudioSettings {
   autoFailover: boolean;
   autoModelNetworkPreference?: 'offline' | 'online' | 'either';
   intelligenceMode: IntelligenceMode;
+  workflowAutoDefaultV1?: boolean;
   effortLevel: EffortLevel;
   permissionPreset: PermissionPreset;
   requirePlanApproval: boolean;
@@ -196,6 +227,7 @@ export interface StudioSettings {
   archivedSessionIds?: string[];
   sessionTitles: Record<string, string>;
   sessionOrderByProject?: Record<string, string[]>;
+  sessionLinkedProjectsBySession?: Record<string, LinkedWorkspaceGrant[]>;
   projectSettingsById?: Record<string, ProjectOverrideSettings>;
   collapsedProjectIds?: string[];
   browserTabsByProject: Record<string, ProjectBrowserState>;
@@ -266,7 +298,7 @@ export interface ModelInfo {
 export interface SkillItem {
   id: string;
   slug: string;
-  scope: 'project' | 'global' | 'antigravity' | 'plugin' | 'builtin';
+  scope: 'project' | 'global' | 'antigravity' | 'plugin' | 'builtin' | 'studio';
   readOnly?: boolean;
   pluginName?: string | null;
   sourceLabel?: string;
@@ -293,6 +325,7 @@ export interface EngineStatus {
 export interface AssistantPart {
   type: 'text' | 'reasoning' | 'tool';
   text?: string;
+  intermediate?: boolean;
   id?: string;
   name?: string;
   executed?: boolean;
@@ -306,11 +339,32 @@ export interface AssistantPart {
   };
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  kind: 'image' | 'video' | 'audio' | 'pdf' | 'docx' | 'xlsx' | 'csv' | 'pptx' | 'zip' | 'text' | 'code' | 'binary';
+  mime: string;
+  sizeBytes: number;
+  stagedPath?: string;
+  previewDataUrl?: string;
+  dataUrl?: string;
+  pageCount?: number;
+  embeddedImageCount?: number;
+  sheetCount?: number;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  mediaUrl?: string;
+  contextText?: string;
+  extractionNote?: string;
+  visionSent?: boolean;
+}
+
 export interface SessionMessage {
   id: string;
   type: 'user' | 'assistant' | 'system' | 'idle' | string;
   text?: string;
-  files?: Array<{ uri: string; name?: string }>;
+  files?: Array<{ uri?: string; data?: string; mime?: string; name?: string }>;
   skills?: Array<{ id: string }>;
   metadata?: {
     displayPrompt?: string;
@@ -320,6 +374,8 @@ export interface SessionMessage {
     attachedNoteTitle?: string;
     attachedBrowserUrl?: string;
     screenshotPreview?: string;
+    attachments?: ChatAttachment[];
+    attachmentWarnings?: string[];
     activeSkills?: Array<{ slug: string; name: string; autoMatched?: boolean }>;
     planArtifactId?: string;
     turnGroupId?: string;
@@ -411,16 +467,79 @@ export interface OrchestrationCheckSummary {
   summary?: string;
 }
 
+export interface ExecutionSummary {
+  runId: string;
+  sessionId: string;
+  workspaceId: string;
+  workspaceRoot: string;
+  workspaceName: string;
+  additionalWorkspaceRoots?: string[];
+  readOnly: boolean;
+  seq: number;
+  authoritativeStatus: string;
+  activeOperations: Array<{
+    operationId: string;
+    toolName: string;
+    operationType: string;
+    target: string;
+    status: string;
+    startedAt: number;
+  }>;
+  operationsCount: number;
+  inspectedFiles: string[];
+  editedFiles: string[];
+  toolsExecuted: Array<{
+    operationId: string;
+    toolName: string;
+    operationType: string;
+    target: string;
+    status: string;
+    error?: string;
+  }>;
+  verification: {
+    performed: boolean;
+    passed: boolean | null;
+    summary: string;
+    checks: Array<{ name: string; ok: boolean; summary: string }>;
+    timestamp: number | null;
+  };
+  outstandingIssues: Array<{ operationId: string; toolName: string; status: string; reason: string }>;
+  unverifiedClaims: Array<{ kind: string; excerpt: string; reason: string }>;
+}
+
 export interface OrchestrationStatus {
   runId: string;
   sessionID: string;
   projectDir?: string;
+  additionalWorkspaceRoots?: string[];
   userPrompt?: string;
   mode: IntelligenceMode;
   effort?: EffortLevel;
   permissionPreset?: PermissionPreset;
   intent?: string;
+  workflowKind?: 'video' | 'code' | 'general';
   executionPattern?: string;
+  autoFastTracked?: boolean;
+  videoDeliverables?: Array<{
+    name: string;
+    path: string;
+    width?: number;
+    height?: number;
+    fps?: number;
+    durationSec?: number;
+    hasAudio?: boolean;
+    meanVolumeDb?: number | null;
+    maxVolumeDb?: number | null;
+    motionDelta?: number;
+    verdict?: string;
+    contactSheetPath?: string;
+    qaReportPath?: string;
+    gates?: VideoQaGate[];
+    profile?: string;
+  }>;
+  eventSeq?: number;
+  authoritativeStatus?: string;
+  executionSummary?: ExecutionSummary;
   metrics?: {
     timeToFirstResponseMs?: number | null;
     modelCallCount?: number;
@@ -448,6 +567,9 @@ export interface OrchestrationStatus {
   hooksTriggered?: string[];
   reviewVerdict?: string;
   reviewSummary?: string;
+  consumedFollowUpIds?: string[];
+  pendingFollowUpCount?: number;
+  connectedRunContext?: Record<string, any> | null;
   verificationSummary?: {
     ok: boolean;
     summary: string;
@@ -612,4 +734,219 @@ export interface GeminiVaultState {
   activeLabel: string | null;
   paidAutoFallback: boolean;
   alwaysResetToFreeOnLaunch: boolean;
+}
+
+export type SwarmWorkerStatus = 'queued' | 'working' | 'waiting' | 'done' | 'error' | 'cancelled' | 'interrupted';
+export type SwarmStatus = 'planning' | 'running' | 'synthesizing' | 'done' | 'done_with_issues' | 'error' | 'cancelled' | 'interrupted';
+
+export interface SwarmWorker {
+  name: string;
+  role: string;
+  phase: number;
+  canEdit: boolean;
+  brief: string;
+  model: string;
+  status: SwarmWorkerStatus;
+  summary: string;
+  fullOutput: string;
+  error?: string;
+  turns?: SideAgentTurn[];
+  createdAt: number;
+  startedAt?: number | null;
+  completedAt?: number | null;
+}
+
+export interface SwarmBoardPost {
+  id: string;
+  author: string;
+  authorRole?: string;
+  mentions: string[];
+  kind: 'brief' | 'update' | 'result' | 'error' | 'status' | 'user' | 'system' | 'synthesis';
+  text: string;
+  createdAt: number;
+}
+
+export interface SwarmRecord {
+  id: string;
+  sessionID?: string | null;
+  projectDir?: string;
+  additionalWorkspaceRoots?: string[];
+  isQuickChat?: boolean;
+  goal: string;
+  domain: 'code' | 'video' | 'research';
+  status: SwarmStatus;
+  workers: SwarmWorker[];
+  board: SwarmBoardPost[];
+  modelsUsed: string[];
+  allowPaidModels?: boolean;
+  networkPreference?: 'offline' | 'online' | 'either';
+  verification?: { ok: boolean; summary: string } | null;
+  finalSynthesis: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number | null;
+}
+
+export type LearningScope = 'project' | 'global';
+export type LearningKind = 'rule' | 'memory' | 'skill';
+
+export interface LearningEntry {
+  id: string;
+  slug: string;
+  title: string;
+  content: string;
+  kind: LearningKind;
+  scope: LearningScope;
+  projectDir?: string | null;
+  enabled: boolean;
+  mirrorPath?: string | null;
+  sourceSessionId?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface LearningCandidate {
+  id: string;
+  title: string;
+  content: string;
+  scope: LearningScope;
+  kind: LearningKind;
+  reason: string;
+}
+
+export interface QueuedFollowUp {
+  id: string;
+  text: string;
+  attachments?: ChatAttachment[];
+  status?: 'queued' | 'steered';
+  injectedRunId?: string;
+}
+
+export interface VideoQaGate {
+  id?: string;
+  name?: string;
+  gate?: string;
+  status: 'PASS' | 'WARN' | 'FAIL' | string;
+  detail?: string;
+  value?: unknown;
+}
+
+export interface VideoQaReport {
+  gates?: VideoQaGate[];
+  checks?: Record<string, any>;
+  overall?: string;
+  verdict?: string;
+  passed?: boolean;
+  profile?: string;
+  metrics?: Record<string, any>;
+  probe?: Record<string, any>;
+  [key: string]: any;
+}
+
+export interface VideoPickClipResult {
+  ok: boolean;
+  canceled?: boolean;
+  attachments: ChatAttachment[];
+  errors?: Array<{ name?: string; error: string }>;
+}
+
+export interface VideoReadQaReportResult {
+  ok: boolean;
+  report?: VideoQaReport | null;
+  reportPath?: string;
+  contactSheetPath?: string;
+  error?: string;
+}
+
+export interface VideoPresetsAndBrandsResult {
+  ok: boolean;
+  studioDir?: string;
+  brands?: Array<{ slug: string; name: string; path: string }>;
+  qaProfiles?: Array<{ name: string; description?: string }>;
+  presets?: string[];
+  luts?: Array<{ name: string; path: string }>;
+  remotionCompositions?: string[];
+  error?: string;
+}
+
+export interface VideoExportOtioResult {
+  ok: boolean;
+  outputPath?: string;
+  error?: string;
+}
+
+export interface VideoStudioEngines {
+  studioDir?: string;
+  ffmpeg?: string | boolean;
+  remotionBin?: string | boolean;
+  remotionCompositions?: string[];
+  hasThreeJs?: boolean;
+  blender?: string | boolean;
+  manim?: string | boolean;
+  hasHyperFrames?: boolean;
+  hasHyperFramesStudio?: boolean;
+  hasKokoro?: boolean;
+  hasFasterWhisper?: boolean;
+  hasLibvmaf?: boolean;
+  hasRembg?: boolean;
+  hasDepthAnything?: boolean;
+  hasBrands?: boolean;
+  hasQaProfiles?: boolean;
+  opentimelineio?: boolean;
+  videoSkillsCount?: number;
+  [key: string]: any;
+}
+
+export interface VideoStudioStatus {
+  ok?: boolean;
+  engines?: VideoStudioEngines;
+  workerHealth?: any;
+  nvencAvailable?: boolean;
+}
+
+export interface VideoRunOpOptions {
+  profile?: string;
+  brand?: string;
+  composition?: string;
+  props?: Record<string, any>;
+  durationSec?: number;
+  preset?: string;
+  aspect?: string;
+  mode?: string;
+  fps?: number;
+  width?: number;
+  lutPath?: string;
+  musicPath?: string;
+  music?: string;
+  voiceoverPath?: string;
+  srtPath?: string;
+  cpu?: boolean;
+  heroHex?: string;
+  accentHex?: string;
+  scene?: string;
+  quality?: string;
+  [key: string]: any;
+}
+
+export interface VideoRunOpPayload {
+  op: string;
+  inputPath?: string;
+  outputPath?: string;
+  projectDir?: string;
+  options?: VideoRunOpOptions;
+  jobId?: string;
+}
+
+export interface GravityVideoAPI {
+  pickVideoClip?: () => Promise<VideoPickClipResult>;
+  readVideoQaReport?: (payload: { reportPath?: string; inputPath?: string }) => Promise<VideoReadQaReportResult>;
+  getVideoPresetsAndBrands?: (projectDir?: string) => Promise<VideoPresetsAndBrandsResult>;
+  exportVideoOtio?: (payload: { inputPath: string; outputPath?: string; projectDir?: string }) => Promise<VideoExportOtioResult>;
+  runVideoOp?: (payload: VideoRunOpPayload) => Promise<any>;
+  runVideoQa?: (payload: { inputPath: string; allowSilent?: boolean; profile?: string }) => Promise<any>;
+  probeVideo?: (payload: { inputPath: string; contactSheetPath?: string; frames?: number }) => Promise<any>;
+  listVideoOutputs?: (projectDirs?: string[]) => Promise<any[]>;
+  listVideoAssets?: (projectDir?: string) => Promise<any>;
+  getVideoStudioStatus?: (projectDir?: string) => Promise<VideoStudioStatus>;
+  cancelVideoJob?: (jobId: string) => Promise<any>;
 }

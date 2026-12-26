@@ -17,9 +17,30 @@
  * 5. Zero external dependencies, cached roster index, sub-millisecond routing.
  */
 
+const fs = require('fs');
+const path = require('path');
+
 const MIN_SPECIALIST_SCORE = 8;
 const HIGH_CONFIDENCE_SCORE = 16;
 const MAX_INDEX_CACHE = 8;
+const DEFAULT_AUTO_SKILL_CAP = 2;
+const VIDEO_AUTO_SKILL_CAP = 4;
+const MEDIA_VIDEO_EXT_RX = /(?:^|[\s"'(/\\])(?:[a-z0-9._-]*)\.(?:mp4|mov|webm|otio(?:\.json)?|cube|srt|blend|glb)\b/i;
+const VIDEO_SIGNAL_RX = /\b(?:video|videos|reel|reels|short|shorts|ffmpeg|remotion|hyperframes|blender|manim|three\.js|threejs|storyboard|shot\s*list|voiceover|narration|subtitles?|captions?|color\s*grad(?:e|ing)|lut|luts|foley|sfx|lufs|loudnorm|ducking|matting|chromakey|rembg|turntable|cutaway|otio|prores|hdr10|tonemap|dead\s*air|auto-?cut|cinematography|motion\s*graphics|parallax|vfx|qa\s*profile|brand\s*kit|animat(?:e|ion|ed))\b/i;
+const VPS_AGENT_IDS = new Set([
+  'video-director',
+  'research-fact-checker',
+  'creative-director',
+  'storyboard-shot-planner',
+  'cinematographer-lighting',
+  '3d-blender-artist',
+  'motion-designer',
+  'vfx-compositor',
+  'video-editor',
+  'sound-engineer',
+  'colorist-packager',
+  'video-qa-critic'
+]);
 
 const STOP_WORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'but', 'if', 'then', 'else', 'when', 'where',
@@ -56,7 +77,8 @@ const AGENT_BOILERPLATE_WORDS = new Set([
   'ask', 'asks', 'asking', 'keep', 'keeps', 'inspect', 'inspects', 'report',
   'reports', 'build', 'builds', 'building', 'finish', 'finishing', 'done',
   'carefully', 'methodical', 'proper', 'properly', 'consistent', 'message',
-  'messages', 'output', 'outputs', 'result', 'results', 'tool', 'tools'
+  'messages', 'output', 'outputs', 'result', 'results', 'tool', 'tools',
+  'fix', 'fixed', 'fixes', 'fixing', 'test', 'tests', 'testing'
 ]);
 
 const DOMAIN_SYNONYMS = {
@@ -124,7 +146,7 @@ const BUILTIN_ROUTING_PROFILES = {
       'environment variable', 'environment variables', 'supabase table', 'supabase tables',
       'supabase auth', 'rls policy', 'row level security', 'live site', 'custom domain',
       'database migration', 'postgres migration', 'preview url', 'deploy failed',
-      'deployment failed', 'ci cd', 'github.com', 'push to github', 'publish to github',
+      'deployment failed', 'ci cd', 'push to github', 'publish to github',
       'publish my', 'publish this', 'git push', 'git commit', 'git status', 'git remote',
       'default branch', 'master branch', 'main branch', 'push local', 'remote main'
     ],
@@ -242,8 +264,12 @@ const BUILTIN_ROUTING_PROFILES = {
       'margin', 'alignment', 'contrast', 'color', 'colors', 'palette', 'icon', 'icons',
       'animation', 'motion', 'radius', 'composer', 'card', 'cards', 'modal', 'tooltip'
     ],
-    negativePhrases: ['console error', '500 error', 'vercel deployment', 'supabase table', 'pull request'],
-    negativeKeywords: ['traceback', 'stacktrace', 'migration', 'supabase'],
+    negativePhrases: [
+      'console error', '500 error', 'vercel deployment', 'supabase table', 'pull request',
+      'video production', 'video production studio', 'cinematic video', 'cinematography',
+      'sound engineering', 'foley', 'color grading', 'shot list', 'edit this video', 'polish this video'
+    ],
+    negativeKeywords: ['traceback', 'stacktrace', 'migration', 'supabase', 'ffmpeg', 'blender', 'remotion', 'foley', 'cinematography', 'mp4'],
     intentBoosts: {}
   },
   'requirements-coach': {
@@ -305,6 +331,125 @@ const BUILTIN_ROUTING_PROFILES = {
       'commit', 'push', 'publish', 'remote'
     ],
     intentBoosts: {}
+  },
+  'business-consultant': {
+    label: 'Strategy & functional consulting',
+    strongPhrases: [
+      'gap analysis', 'business requirement', 'business requirements', 'functional spec',
+      'functional design', 'merchandise hierarchy', 'erp mapping', 'solution design',
+      'sdd', 'configuration guide', 'implementation guide', 'stakeholder deck',
+      'executive summary', 'operating model', 'business case', 'process audit',
+      'risk matrix', 'decision matrix', 'integration test', 'go live', 'netsuite',
+      'wfx', 'mapping logic', 'linkage rule', 'linkage rules', 'acceptance criteria'
+    ],
+    keywords: [
+      'consultant', 'consulting', 'strategy', 'strategic', 'stakeholder', 'roadmap',
+      'workflow', 'process', 'erp', 'netsuite', 'wfx', 'sdd', 'requirement',
+      'requirements', 'governance', 'compliance', 'policy', 'sop', 'framework',
+      'kpi', 'okr', 'pricing', 'hierarchy', 'mapping', 'recommendation', 'vendor'
+    ],
+    negativePhrases: [
+      'stack trace', 'console error', 'css layout', 'border radius', 'git push',
+      'vercel deploy', 'supabase table', 'pull request', 'typeerror', 'npm test'
+    ],
+    negativeKeywords: ['css', 'scss', 'tailwind', 'traceback', 'stacktrace', 'npm', 'react', 'typescript'],
+    intentBoosts: { explain: 1, plan: 2, review: 1.5 }
+  },
+  'data-doc-analyst': {
+    label: 'Data, spreadsheet & document analysis',
+    strongPhrases: [
+      'reconcile', 'cross-reference', 'cross reference', 'cross-check', 'cross check',
+      'row count', 'pivot table', 'executive summary sheet', 'excel workbook',
+      'spreadsheet', 'compare csv', 'compare excel', 'field ids', 'source nodes',
+      'exact mapping', 'formula', 'data quality', 'mismatch', 'mismatches',
+      'discrepancy', 'discrepancies', 'missing rows', 'duplicate rows'
+    ],
+    keywords: [
+      'excel', 'xlsx', 'xlsm', 'csv', 'tsv', 'spreadsheet', 'workbook', 'sheet',
+      'sheets', 'column', 'columns', 'rows', 'reconcile', 'reconciliation',
+      'discrepancy', 'mismatch', 'dataset', 'metrics', 'chart', 'totals', 'sum',
+      'count', 'pdf', 'docx', 'table', 'tables', 'ocr', 'extract'
+    ],
+    negativePhrases: [
+      'console error', 'css layout', 'border radius', 'git push', 'vercel deploy',
+      'pull request', 'supabase migration'
+    ],
+    negativeKeywords: ['css', 'scss', 'traceback', 'stacktrace', 'react', 'webpack', 'vite'],
+    intentBoosts: { explain: 0.5, review: 1.5 }
+  },
+  'creative-director': {
+    label: 'Creative direction, brand & content',
+    strongPhrases: [
+      'brand voice', 'brand identity', 'creative brief', 'campaign concept',
+      'marketing campaign', 'social media', 'video script', 'youtube script',
+      'reel script', 'storyboard', 'moodboard', 'pitch deck', 'visual direction',
+      'art direction', 'visual critique', 'product launch', 'ad copy',
+      'content calendar', 'storytelling', 'slogan', 'positioning statement'
+    ],
+    keywords: [
+      'creative', 'campaign', 'brand', 'branding', 'storyboard', 'script',
+      'narrative', 'voice', 'aesthetic', 'critique', 'messaging', 'positioning',
+      'audience', 'persona', 'concept', 'slogan', 'poster', 'thumbnail',
+      'instagram', 'linkedin', 'deck', 'presentation', 'pptx', 'hook', 'angle'
+    ],
+    negativePhrases: [
+      '500 error', '404 error', 'stack trace', 'git push', 'vercel deploy',
+      'supabase table', 'pull request', 'unit test', 'typeerror'
+    ],
+    negativeKeywords: ['traceback', 'stacktrace', 'migration', 'postgres', 'sql', 'npm', 'jest', 'vitest'],
+    intentBoosts: {}
+  },
+  'research-synthesizer': {
+    label: 'Research & executive synthesis',
+    strongPhrases: [
+      'compare these', 'synthesize', 'key takeaways', 'executive brief',
+      'literature review', 'summarize all', 'summarize these', 'research brief',
+      'pros and cons', 'trade-offs', 'trade offs', 'findings across', 'briefing doc'
+    ],
+    keywords: [
+      'synthesize', 'synthesis', 'takeaway', 'takeaways', 'briefing', 'insight',
+      'insights', 'compare', 'comparison', 'findings', 'consensus', 'digest',
+      'notes', 'summary', 'summarize', 'citations'
+    ],
+    negativePhrases: [
+      'console error', 'css layout', 'git push', 'vercel deploy', 'fix the bug',
+      'review this diff'
+    ],
+    negativeKeywords: ['css', 'traceback', 'stacktrace', 'npm', 'refactor'],
+    intentBoosts: { explain: 1.5 }
+  },
+  'video-director': {
+    label: 'Video creation, animation & editing',
+    strongPhrases: [
+      'create a video', 'make a video', 'generate a video', 'edit video', 'edit this video',
+      'polish this video', 'optimize this video', 'video production', 'video production studio',
+      'cinematic video', 'sound engineering', 'color grading', 'motion graphics',
+      'paper plane video', 'paper-plane video', 'cartoon video', '3d video', '2d video',
+      '2d animation', '3d animation', 'realistic video', 'trim video', 'trim clip',
+      'add subtitles', 'add captions', 'vertical reel', 'youtube short', 'export gif',
+      'render mp4', 'add voiceover', 'video montage', 'stitch videos', 'merge videos',
+      'reframe video', '9:16 reel', 'slow motion', '10 second video', '10s video',
+      'shot list', 'cinematography', 'color lut', 'dead air', 'auto-cut', 'auto cut',
+      'qa profile', 'brand kit', '3d turntable', 'three.js', 'render html', 'hyperframes',
+      'audio master', 'music ducking', 'chroma key', 'export otio'
+    ],
+    keywords: [
+      'video', 'videos', 'mp4', 'webm', 'mov', 'otio', 'cube', 'srt', 'blend', 'glb',
+      'animation', 'animate', 'animated', 'cartoon', 'origami', 'storyboard', 'reel',
+      'reels', 'shorts', 'tiktok', 'subtitle', 'subtitles', 'captions', 'voiceover',
+      'narration', 'ffmpeg', 'trim', 'reframe', 'timelapse', 'slowmo', 'watermark',
+      'montage', 'gif', 'cinematography', 'cinematic', 'blender', 'remotion',
+      'hyperframes', 'manim', 'foley', 'sfx', 'vfx', 'colorist', 'footage', 'lut',
+      'luts', 'compositing', 'kokoro', 'whisper', 'vmaf', 'libvmaf', 'rembg', 'prores',
+      'hdr10', 'tonemap', 'chromakey', 'matting', 'parallax', 'lufs', 'loudnorm',
+      'ducking', 'karaoke', 'cutaway', 'turntable', 'broll'
+    ],
+    negativePhrases: [
+      'css layout', 'console error', '500 error', 'git push', 'vercel deploy',
+      'supabase table', 'pull request', 'sql query', 'excel workbook', 'gap analysis'
+    ],
+    negativeKeywords: ['sql', 'postgres', 'supabase', 'vercel', 'traceback', 'stacktrace', 'xlsx', 'csv', 'erp', 'netsuite'],
+    intentBoosts: {}
   }
 };
 
@@ -314,7 +459,8 @@ const FILE_EXT_BOOSTS = [
   { rx: /\.(?:sql|prisma)$/i, agentId: 'deploy-cloud-helper', score: 4 },
   { rx: /(?:^|\/)(?:vercel\.json|supabase\/|\.github\/)/i, agentId: 'deploy-cloud-helper', score: 5 },
   { rx: /(?:^|\/)(?:playwright\.config|\.spec\.|\.e2e\.)/i, agentId: 'browser-ui-agent', score: 4 },
-  { rx: /(?:^|\/)readme(?:\.md)?$/i, agentId: 'content-docs-writer', score: 5 }
+  { rx: /(?:^|\/)readme(?:\.md)?$/i, agentId: 'content-docs-writer', score: 5 },
+  { rx: /\.(?:mp4|mov|webm|otio(?:\.json)?|cube|srt|blend|glb)$/i, agentId: 'video-director', score: 7 }
 ];
 
 const _indexCache = new Map();
@@ -426,7 +572,7 @@ function buildAgentRoutingIndex(customAgents = []) {
     const name = String(agent.name || id);
     const rawTagline = String(agent.tagline || agent.description || '');
     const { positiveText: tagline, extractedNegatives } = extractInlineNegativeClauses(rawTagline);
-    const promptHead = String(agent.systemPrompt || '').slice(0, 600);
+    const promptHead = String(agent.systemPrompt || agent.prompt || '').slice(0, 600);
 
     const explicitWhenPhrases = [
       ...splitListField(agent.whenToUse),
@@ -522,6 +668,48 @@ function expandPromptTokens(baseTokens) {
   return expanded;
 }
 
+function isVideoTaskSignal(userPrompt, opts = {}) {
+  if (opts.isVideoTask === true) return true;
+  if (opts.isVideoTask === false) return false;
+  const agentId = String(opts.agentId || '').toLowerCase();
+  if (agentId && (agentId === 'video-director' || (opts.agentScope === 'studio' && VPS_AGENT_IDS.has(agentId)))) {
+    return true;
+  }
+  const kinds = Array.isArray(opts.attachedFileKinds)
+    ? opts.attachedFileKinds.map((k) => String(k || '').toLowerCase())
+    : [];
+  if (kinds.includes('video') || kinds.includes('audio')) return true;
+
+  const files = Array.isArray(opts.mentionedFiles) ? opts.mentionedFiles : [];
+  if (files.some((f) => /\.(?:mp4|mov|webm|otio(?:\.json)?|cube|srt|blend|glb)$/i.test(String(f || '')))) {
+    return true;
+  }
+
+  const text = String(userPrompt || '');
+  if (MEDIA_VIDEO_EXT_RX.test(text) || VIDEO_SIGNAL_RX.test(text)) {
+    return true;
+  }
+
+  if (opts.projectDir) {
+    try {
+      const abs = path.resolve(String(opts.projectDir));
+      const envStudio = process.env.GRAVITY_VIDEO_STUDIO_DIR || 'M:\\VIDEO PRODUCTION STUDIO';
+      if (envStudio && abs.toLowerCase() === path.resolve(envStudio).toLowerCase()) {
+        return true;
+      }
+      if (fs.existsSync(path.join(abs, 'scripts', 'studio_engine.py'))) {
+        return true;
+      }
+    } catch {}
+  }
+
+  return false;
+}
+
+function getAutoSkillCap(userPrompt, opts = {}) {
+  return isVideoTaskSignal(userPrompt, opts) ? VIDEO_AUTO_SKILL_CAP : DEFAULT_AUTO_SKILL_CAP;
+}
+
 function fallbackAgentObject() {
   return {
     id: 'everyday-coder',
@@ -566,14 +754,20 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
     : expandedTokens;
   const intent = String(opts.intent || '').toLowerCase();
   const inferredFiles = [];
-  const fileMentionRx = /\b(?:readme\.md|[a-z0-9._/-]+\.(?:tsx?|jsx?|cjs|mjs|css|scss|sass|less|sql|prisma|md|mdx|txt))\b/gi;
+  const fileMentionRx = /\b(?:readme\.md|[a-z0-9._/-]+\.(?:tsx?|jsx?|cjs|mjs|css|scss|sass|less|sql|prisma|md|mdx|txt|mp4|mov|webm|otio(?:\.json)?|cube|srt|blend|glb))\b/gi;
   let fm;
   while ((fm = fileMentionRx.exec(rawPrompt)) !== null) {
-    if (inferredFiles.length < 8) inferredFiles.push(fm[0]);
+    if (inferredFiles.length < 10) inferredFiles.push(fm[0]);
   }
-  const mentionedFiles = Array.isArray(opts.mentionedFiles) && opts.mentionedFiles.length > 0
-    ? opts.mentionedFiles
-    : inferredFiles;
+  const mentionedFiles = Array.from(
+    new Set([
+      ...(Array.isArray(opts.mentionedFiles) ? opts.mentionedFiles : []),
+      ...inferredFiles
+    ].filter(Boolean))
+  );
+  const hasMediaExtMention =
+    MEDIA_VIDEO_EXT_RX.test(rawPrompt) ||
+    mentionedFiles.some((fp) => /\.(?:mp4|mov|webm|otio(?:\.json)?|cube|srt|blend|glb)$/i.test(String(fp || '')));
   const previousAgentId = opts.previousAgentId ? String(opts.previousAgentId) : '';
   const connectedMcps = new Set(
     (Array.isArray(opts.connectedMcps) ? opts.connectedMcps : []).map((n) => String(n || '').toLowerCase())
@@ -587,7 +781,16 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
 
   const isGrillCommand = Boolean(opts.grillOnly) || /(?:^|\s)\/grill\b/i.test(rawPrompt);
   const isSelfEnhance = Boolean(opts.isSelfEnhance) || /(?:^|\s)\/enhance\b/i.test(rawPrompt);
-  const hasScreenshot = Boolean(opts.hasScreenshot);
+  const conversationKind = opts.conversationKind === 'quick' ? 'quick' : 'project';
+  const attachedFileKinds = Array.isArray(opts.attachedFileKinds)
+    ? opts.attachedFileKinds.map((k) => String(k || '').toLowerCase()).filter(Boolean)
+    : [];
+  const hasActualImage = Boolean(opts.hasImage || (opts.hasScreenshot && attachedFileKinds.every((k) => k === 'image')));
+  const hasUiBrowserQaCue = /\b(?:browser|webpage|web\s*page|localhost|console\s*error|visual\s*qa|playwright|click|form|navbar|modal|button|layout|ui|ux|screen|css|overlap|clip|align|responsive)\b/i.test(rawPrompt);
+  const hasCreativeCue = /\b(?:brand|campaign|poster|ad\s+copy|moodboard|storyboard|creative|social\s+media|thumbnail|pitch\s+deck)\b/i.test(rawPrompt);
+  const hasDocBusinessCue = /\b(?:erp|netsuite|wfx|sdd|mapping|workflow|business|consultant|policy|sop|requirement|stakeholder|guide|audit|configuration|integration\s+test|crux|hierarchy)\b/i.test(rawPrompt);
+  const allowScreenshotBrowserBoost =
+    hasActualImage && !hasCreativeCue && ((conversationKind === 'project' && hasUiBrowserQaCue) || /\b(?:browser|webpage|web\s*page|localhost|playwright|console\s*error|visual\s*qa)\b/i.test(rawPrompt));
 
   const scored = index.entries.map((entry) => {
     let score = 0;
@@ -737,9 +940,33 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
         }
       }
 
-      if (hasScreenshot && profile.requiresScreenshotBoost) {
+      if (allowScreenshotBrowserBoost && profile.requiresScreenshotBoost) {
         score += profile.requiresScreenshotBoost;
-        signals.push('screenshot attached');
+        signals.push('UI screenshot attached');
+      }
+
+      // Attachment-type boosts (non-coding file awareness)
+      if (attachedFileKinds.length > 0) {
+        const hasSheet = attachedFileKinds.some((k) => k === 'xlsx' || k === 'csv');
+        const hasRichDoc = attachedFileKinds.some((k) => k === 'docx' || k === 'pdf' || k === 'pptx');
+        const hasVideoOrAudio = attachedFileKinds.includes('video') || attachedFileKinds.includes('audio');
+        const isCodeOrDeployTask = /\b(?:fix|bug|crash|traceback|typeerror|git|push|commit|deploy|vercel|supabase|css|react|typescript)\b/i.test(matchText);
+        // Always preserve video/audio attachment boost even when prompt mentions fix/code words
+        if (entry.id === 'video-director' && hasVideoOrAudio) {
+          score += 12;
+          signals.push('video/audio media attached');
+        } else if (!isCodeOrDeployTask) {
+          if (entry.id === 'data-doc-analyst' && hasSheet) {
+            score += 6;
+            signals.push('spreadsheet attached');
+          } else if (entry.id === 'business-consultant' && hasRichDoc && hasDocBusinessCue) {
+            score += 6.5;
+            signals.push('business/spec doc attached');
+          } else if (entry.id === 'creative-director' && attachedFileKinds.includes('pptx') && !hasDocBusinessCue) {
+            score += 4.5;
+            signals.push('presentation attached');
+          }
+        }
       }
 
       // ── Signal 4: Intent alignment ──
@@ -747,19 +974,48 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
         score += profile.intentBoosts[intent];
         signals.push(`intent:${intent}`);
       }
+
+      // Avoid hijacking read-only GitHub repository audits into Deploy & Cloud Helper
+      if (entry.id === 'deploy-cloud-helper') {
+        const isRepoAuditOrReview =
+          intent === 'review' ||
+          /\b(?:audit|product\s+architect|architecture|codebase\s+discovery|review\s+(?:this|the|my)?\s*(?:repo|repository|codebase|code|app))\b/i.test(matchText);
+        const hasCloudDeployAction =
+          /\b(?:deploy|vercel|supabase|netlify|cloudflare|push\s+to|publish\s+to|publish\s+(?:my|this|the|local)|git\s+(?:push|commit|remote|status)|pull\s+request|github\s+actions|env\s*vars?|rls\s+policy|migration|domain|dns)\b/i.test(matchText);
+        if (isRepoAuditOrReview && !hasCloudDeployAction) {
+          score -= 12;
+          signals.push('audit penalty (non-deploy)');
+        }
+      }
     }
 
     // ── Signal 5: Live MCP connection awareness ──
-    if (connectedMcps.size > 0 && domainKwHits > 0) {
+    const hasVideoAttachment = attachedFileKinds.includes('video') || attachedFileKinds.includes('audio');
+    if (connectedMcps.size > 0) {
       if (
+        domainKwHits > 0 &&
         entry.id === 'deploy-cloud-helper' &&
         (connectedMcps.has('github') || connectedMcps.has('vercel') || connectedMcps.has('supabase'))
       ) {
         score += 2.0;
         signals.push('live MCP connected');
-      } else if (entry.id === 'browser-ui-agent' && connectedMcps.has('playwright')) {
+      } else if (domainKwHits > 0 && entry.id === 'browser-ui-agent' && connectedMcps.has('playwright')) {
         score += 2.0;
         signals.push('live MCP connected');
+      } else if (
+        connectedMcps.has('gravity-tools') &&
+        entry.id === 'video-director' &&
+        (domainKwHits > 0 || hasVideoAttachment || hasMediaExtMention)
+      ) {
+        score += 2.5;
+        signals.push('live gravity-tools MCP connected');
+      } else if (
+        connectedMcps.has('gravity-tools') &&
+        entry.agent?.scope === 'studio' &&
+        (domainKwHits > 0 || hasVideoAttachment || hasMediaExtMention)
+      ) {
+        score += 2.0;
+        signals.push('live gravity-tools MCP connected');
       }
     }
 
@@ -776,8 +1032,8 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
     }
 
     // File extension alignment
+    let fileBonus = 0;
     if (mentionedFiles.length > 0) {
-      let fileBonus = 0;
       for (const fp of mentionedFiles) {
         const normPath = String(fp || '').replace(/\\/g, '/');
         for (const rule of FILE_EXT_BOOSTS) {
@@ -790,6 +1046,10 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
         score += fileBonus;
         signals.push('file type match');
       }
+    }
+    if (fileBonus === 0 && entry.id === 'video-director' && MEDIA_VIDEO_EXT_RX.test(matchText)) {
+      score += 6;
+      signals.push('media extension match');
     }
 
     // Subtle bonus for custom/newly added specialists when tied closely on a real match
@@ -832,18 +1092,49 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
       (best.score < MIN_SPECIALIST_SCORE || best.entry.id === 'everyday-coder'));
 
   if (useFallback) {
-    const picked = findById('everyday-coder') || fallbackEntry?.entry?.agent || list[0] || fallbackAgentObject();
+    let picked = null;
+    let fallbackReason = 'General coding & implementation (default fallback)';
+    if (conversationKind === 'quick') {
+      const hasSheet = attachedFileKinds.some((k) => k === 'xlsx' || k === 'csv');
+      const hasRichDoc = attachedFileKinds.some((k) => k === 'docx' || k === 'pdf' || k === 'pptx');
+      if (hasSheet && findById('data-doc-analyst')) {
+        picked = findById('data-doc-analyst');
+        fallbackReason = 'Spreadsheet & data analysis (Quick Chat default)';
+      } else if (hasRichDoc && hasDocBusinessCue && findById('business-consultant')) {
+        picked = findById('business-consultant');
+        fallbackReason = 'Functional & strategy consulting (Quick Chat default)';
+      } else if (hasCreativeCue && findById('creative-director')) {
+        picked = findById('creative-director');
+        fallbackReason = 'Creative & content strategy (Quick Chat default)';
+      } else if (findById('research-synthesizer')) {
+        picked = findById('research-synthesizer');
+        fallbackReason = 'General analysis & synthesis (Quick Chat default)';
+      }
+    }
+    if (!picked) {
+      picked = findById('everyday-coder') || fallbackEntry?.entry?.agent || list[0] || fallbackAgentObject();
+    }
     const runnerUpCandidate = scored.find((s) => s.entry.id !== picked.id && s.score > 0);
+    const fallbackIsVideo = isVideoTaskSignal(rawPrompt, {
+      agentId: picked?.id,
+      agentScope: picked?.scope,
+      attachedFileKinds,
+      mentionedFiles,
+      projectDir: opts.projectDir
+    });
     return {
       agent: picked,
-      reason: 'General coding & implementation (default fallback)',
+      reason: fallbackReason,
       confidence: 'fallback',
       score: best ? best.score : 0,
       consideredCount: list.length,
       runnerUp: runnerUpCandidate
         ? { id: runnerUpCandidate.entry.id, name: runnerUpCandidate.entry.name, score: runnerUpCandidate.score }
         : null,
-      candidates: topCandidates
+      candidates: topCandidates,
+      isVideoTask: fallbackIsVideo,
+      maxAutoSkills: fallbackIsVideo ? VIDEO_AUTO_SKILL_CAP : DEFAULT_AUTO_SKILL_CAP,
+      recommendedMcps: fallbackIsVideo ? ['gravity-tools'] : []
     };
   }
 
@@ -862,6 +1153,14 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
       ? `${profile.label} (${whyTag})`
       : `Matched ${best.entry.name} (${whyTag})`;
 
+  const routedIsVideo = isVideoTaskSignal(rawPrompt, {
+    agentId: best.entry.id,
+    agentScope: best.entry.agent?.scope,
+    attachedFileKinds,
+    mentionedFiles,
+    projectDir: opts.projectDir
+  });
+
   return {
     agent: best.entry.agent,
     reason,
@@ -871,7 +1170,10 @@ function selectAutoAgent(userPrompt, customAgents = [], opts = {}) {
     runnerUp: runnerUpItem
       ? { id: runnerUpItem.entry.id, name: runnerUpItem.entry.name, score: runnerUpItem.score }
       : null,
-    candidates: topCandidates
+    candidates: topCandidates,
+    isVideoTask: routedIsVideo,
+    maxAutoSkills: routedIsVideo ? VIDEO_AUTO_SKILL_CAP : DEFAULT_AUTO_SKILL_CAP,
+    recommendedMcps: routedIsVideo ? ['gravity-tools'] : []
   };
 }
 
@@ -890,7 +1192,12 @@ module.exports = {
   buildAgentRoutingIndex,
   explainRoutingDecision,
   extractInlineNegativeClauses,
+  isVideoTaskSignal,
+  getAutoSkillCap,
   BUILTIN_ROUTING_PROFILES,
+  MEDIA_VIDEO_EXT_RX,
+  DEFAULT_AUTO_SKILL_CAP,
+  VIDEO_AUTO_SKILL_CAP,
   normalizeToken,
   MIN_SPECIALIST_SCORE
 };

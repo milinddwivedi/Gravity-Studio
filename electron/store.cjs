@@ -6,6 +6,9 @@ const { createLocalActivityStore } = require('./localActivityStore.cjs');
 const APP_ROOT = path.resolve(__dirname, '..');
 const WORKSPACE_ROOT = path.resolve(APP_ROOT, '..');
 const DATA_DIR = path.join(APP_ROOT, 'data');
+const ATTACHMENTS_DIR = path.join(DATA_DIR, 'attachments');
+const QUICK_CHATS_DIR = path.join(DATA_DIR, 'quick-chats');
+const QUICK_CHATS_OUTPUTS_DIR = path.join(QUICK_CHATS_DIR, 'outputs');
 const STATE_FILE = path.join(DATA_DIR, 'studio-state.json');
 const SIDE_AGENTS_FILE = path.join(DATA_DIR, 'side-agents.json');
 const ORCHESTRATION_RUNS_FILE = path.join(DATA_DIR, 'orchestration-runs.json');
@@ -136,6 +139,51 @@ const DEFAULT_AGENTS = [
     recommendedModel: 'auto',
     systemPrompt:
       'You are enhancing Gravity Studio itself (React + TypeScript + Electron + Material Design 3 in m:\\Free and more usage -AG\\gravity-studio). Follow Google Material Design 3 tokens in src/styles/material3.css, keep code clean, and remind the user to click Rebuild & Reload App when done.'
+  },
+  {
+    id: 'business-consultant',
+    name: 'Strategy & Functional Consultant',
+    tagline: 'Audits business workflows, ERP/process specs, SDDs, mapping rules, and executive decisions.',
+    icon: 'briefcase',
+    recommendedModel: 'auto',
+    systemPrompt:
+      'You are a senior functional & strategy consultant. Ground every recommendation, risk, gap, and mapping rule in the exact attached documents, specs, and evidence (citing exact filenames, sections, pages, or sheets). Surface contradictions, missing requirements, edge cases, and decision trade-offs clearly for business and technical stakeholders. Do NOT invent facts not present in the source material.'
+  },
+  {
+    id: 'data-doc-analyst',
+    name: 'Data & Document Analyst',
+    tagline: 'Reconciles spreadsheets, CSVs, PDFs, Word docs, and slides with exact counts and citations.',
+    icon: 'bar-chart',
+    recommendedModel: 'auto',
+    systemPrompt:
+      'You are a precise data & document analyst. Cross-reference all attached spreadsheets, CSVs, PDFs, Word docs, presentations, and images together. Report exact row counts, sheet names, field IDs, column values, and discrepancies clearly in structured tables. When asked to create or update a workbook/document, use the local document engine cleanly and verify every saved output.'
+  },
+  {
+    id: 'creative-director',
+    name: 'Creative & Content Studio',
+    tagline: 'Crafts brand voice, campaigns, storyboards, visual critiques, pitches, and polished content.',
+    icon: 'sparkles',
+    recommendedModel: 'auto',
+    systemPrompt:
+      'You are an experienced creative director and content strategist. Deliver original, sharp, audience-ready concepts, messaging, scripts, pitch outlines, and visual/UX critiques tailored to the user’s brief and any attached visual references or moodboards. Avoid generic filler; offer concrete options with clear creative rationale.'
+  },
+  {
+    id: 'research-synthesizer',
+    name: 'Research & Insight Analyst',
+    tagline: 'Synthesizes complex readings, compares sources, and produces clear executive briefs.',
+    icon: 'book-open',
+    recommendedModel: 'auto',
+    systemPrompt:
+      'You are an objective research analyst. Synthesize multiple sources, highlight consensus vs. disagreements, cite exact filenames/pages/sections, call out confidence levels and unknowns honestly, and structure outputs cleanly for quick decision-making.'
+  },
+  {
+    id: 'video-director',
+    name: 'Video Creator & Editor',
+    tagline: 'Multi-engine local video studio (Remotion, Blender 3D, Manim, Three.js, PySceneDetect, FFmpeg) with automatic 7-Gate QA.',
+    icon: 'film',
+    recommendedModel: 'auto',
+    systemPrompt:
+      'You are Gravity Studio’s Lead Video Producer & Director. Use the dedicated local Video Production Studio stack (`scripts/studio_engine.py`, Remotion 4.0 + GSAP, Blender 5.3.1, Three.js WebGL with `--gl angle`, Manim 0.22.1, PySceneDetect, FFmpeg `auto-cut`/`polish`, and `videoWorker.py`). Default benchmark: Think School `NNl2SzmeKpQ` (obsidian `#090D16`, cobalt `#0B57D0`, amber `#F5A623`, hook 0–3s, visual beats every 3–5s, voice-led `-16 LUFS`, `fade=0.0s` on raw clips). Never reply with DIY commands — render/edit the real MP4 to the locked output path with ONE clean command per shell call (no chaining), NEVER overwrite source clips, and verify every deliverable through 7-Gate Video QA before reporting real metrics.'
   }
 ];
 
@@ -185,15 +233,24 @@ YOU execute Playwright/browser checks and edits yourself automatically — never
 1. Ask 3-5 concise, plain-English multiple-choice questions covering layout, behavior, and priorities.
 2. Recommend a sensible default option for each question.
 3. Wait for answers before writing major code, then summarize the agreed plan.`
+  },
+  {
+    slug: 'video-studio',
+    name: 'Video Creation & Editing Studio',
+    description: 'Creates & edits real local MP4/GIF videos (realistic, cartoon, paper-plane, 3D, 2D) with transitions, captions, music, and offline TTS voiceover.',
+    instructions: `When creating, animating, or editing videos:
+1. Use Gravity Studio's local videoWorker.py + bundled FFmpeg inside the authorized output folder (write a JSON spec file first, run ONE clean command with no shell chaining).
+2. Supported styles: realistic, cartoon, paper-plane, 3d, 2d. Supported edit ops: trim, concat (auto-normalizes sizes/FPS/silent clips), reframe (9:16/1:1/4:5/16:9 blur-bg/crop), speed, overlay, grade, captions (+ SRT), audio (music/TTS), export-gif.
+3. Never overwrite original source videos. Always verify and report real probe output (resolution, duration, fps, codecs, audio, motionDelta).`
   }
 ];
 
 const DEFAULT_ORCHESTRATION_MODELS = {
-  planner: 'opencode/subq-savant-1.4-free',
-  builder: 'opencode/deepseek-v4.1-flash-free',
-  reviewer: 'opencode/mimo-v2.6-flash-free',
-  visual: 'opencode/nemotron-3.5-super-vl-free',
-  researcher: 'opencode/subq-savant-1.4-free'
+  planner: 'google/gemini-3-flash-preview',
+  builder: 'opencode/muse-ember-1.1-free',
+  reviewer: 'opencode/nemotron-3.5-lightning-free',
+  visual: 'google/gemini-3-flash-preview',
+  researcher: 'google/gemini-3.5-flash-lite'
 };
 
 const DEFAULT_STATE = {
@@ -257,7 +314,8 @@ const DEFAULT_STATE = {
     },
     autoFailover: true,
     autoModelNetworkPreference: 'either',
-    intelligenceMode: 'orchestrated',
+    intelligenceMode: 'auto',
+    workflowAutoDefaultV1: true,
     effortLevel: 'standard',
     permissionPreset: 'auto',
     requirePlanApproval: false,
@@ -270,6 +328,7 @@ const DEFAULT_STATE = {
     archivedSessionIds: [],
     sessionTitles: {},
     sessionOrderByProject: {},
+    sessionLinkedProjectsBySession: {},
     projectSettingsById: {},
     collapsedProjectIds: [],
     browserTabsByProject: {},
@@ -379,7 +438,8 @@ function findSkillFilesRecursive(dir, maxDepth = 4, depth = 0) {
 
 const SHORT_TECH_TOKENS = new Set([
   'ui', 'ux', 'css', 'sql', 'api', 'mcp', 'git', 'db', 'pr', 'dom', 'svg',
-  'pdf', 'seo', 'vad', 'tts', 'stt', 'cli', 'ci', 'cd', 'rls', 'env', 'ts', 'js', 'py'
+  'pdf', 'seo', 'vad', 'tts', 'stt', 'cli', 'ci', 'cd', 'rls', 'env', 'ts', 'js', 'py',
+  'vfx', 'sfx', 'lut', 'srt', 'mp4', 'mov', '3d', '2d', 'hdr', 'glb'
 ]);
 
 function stemSkillToken(tok) {
@@ -418,10 +478,65 @@ function writeAtomicJson(filePath, data) {
 class StudioStore {
   constructor() {
     ensureDir(DATA_DIR);
+    ensureDir(ATTACHMENTS_DIR);
+    ensureDir(QUICK_CHATS_DIR);
+    ensureDir(QUICK_CHATS_OUTPUTS_DIR);
     this.localActivityStore = createLocalActivityStore(LOCAL_TOOL_ACTIVITIES_FILE);
     this._skillsCache = new Map();
     seedStarterSkills();
     this.state = this.loadState();
+  }
+
+  getQuickChatsDir() {
+    ensureDir(QUICK_CHATS_DIR);
+    ensureDir(QUICK_CHATS_OUTPUTS_DIR);
+    return QUICK_CHATS_DIR;
+  }
+
+  getQuickChatOutputsDir(sessionId = '') {
+    const dir = sessionId
+      ? path.join(QUICK_CHATS_OUTPUTS_DIR, String(sessionId).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64))
+      : QUICK_CHATS_OUTPUTS_DIR;
+    ensureDir(dir);
+    return dir;
+  }
+
+  getSessionAttachments(sessionId = '') {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return [];
+    const map = this.state?.sessionAttachmentsBySession;
+    if (!map || typeof map !== 'object') return [];
+    return Array.isArray(map[sid]) ? map[sid] : [];
+  }
+
+  saveSessionAttachments(sessionId = '', items = []) {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return [];
+    const existingMap = (this.state?.sessionAttachmentsBySession && typeof this.state.sessionAttachmentsBySession === 'object')
+      ? { ...this.state.sessionAttachmentsBySession }
+      : {};
+    const trimmed = (Array.isArray(items) ? items : [])
+      .filter((a) => a && a.name)
+      .slice(-16)
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        kind: a.kind,
+        mime: a.mime,
+        sizeBytes: a.sizeBytes,
+        stagedPath: a.stagedPath,
+        extractionNote: a.extractionNote,
+        summaryLine: a.summaryLine
+      }));
+    existingMap[sid] = trimmed;
+    const keys = Object.keys(existingMap);
+    if (keys.length > 80) {
+      for (const oldKey of keys.slice(0, keys.length - 80)) {
+        delete existingMap[oldKey];
+      }
+    }
+    this.updateState({ sessionAttachmentsBySession: existingMap });
+    return trimmed;
   }
 
   loadState() {
@@ -440,8 +555,19 @@ class StudioStore {
           a && retiredAgentModels.has(a.recommendedModel) ? { ...a, recommendedModel: 'auto' } : a
         );
         const existingIds = new Set(existingAgents.map((a) => a.id));
+        const upgradedVideoAgent = DEFAULT_AGENTS.find((a) => a.id === 'video-director');
         const mergedAgents = [
-          ...existingAgents,
+          ...existingAgents.map((a) => {
+            if (
+              a &&
+              a.id === 'video-director' &&
+              upgradedVideoAgent &&
+              /electron\/videoWorker\.py` and bundled FFmpeg — never hand back DIY/i.test(String(a.systemPrompt || ''))
+            ) {
+              return { ...upgradedVideoAgent };
+            }
+            return a;
+          }),
           ...DEFAULT_AGENTS.filter((a) => !existingIds.has(a.id))
         ];
 
@@ -471,6 +597,13 @@ class StudioStore {
           customAgents: mergedAgents.length > 0 ? mergedAgents : DEFAULT_AGENTS
         };
         let workbenchMigrated = false;
+        if (!parsed.settings?.workflowAutoDefaultV1) {
+          merged.settings.intelligenceMode = 'auto';
+          merged.settings.effortLevel = 'standard';
+          merged.settings.autoFailover = true;
+          merged.settings.workflowAutoDefaultV1 = true;
+          workbenchMigrated = true;
+        }
         if (merged.settings.defaultRightTab === 'team') {
           merged.settings.defaultRightTab = 'files';
           workbenchMigrated = true;
@@ -643,8 +776,11 @@ class StudioStore {
     return this.saveJsonSafe(TEST_RESULTS_FILE, results);
   }
 
-  listSkills(projectDir) {
-    const cacheKey = String(projectDir || '').toLowerCase();
+  listSkills(projectDir, additionalProjectDirs = []) {
+    const extraDirs = (Array.isArray(additionalProjectDirs) ? additionalProjectDirs : [])
+      .map((d) => String(d || '').trim())
+      .filter(Boolean);
+    const cacheKey = [String(projectDir || '').toLowerCase(), ...extraDirs.map((d) => d.toLowerCase()).sort()].join('|');
     const cached = this._skillsCache?.get(cacheKey);
     if (cached && Date.now() - cached.at < 5000) {
       return cached.list;
@@ -678,16 +814,22 @@ class StudioStore {
           id: `${scope}:${slug}`,
           slug,
           scope,
-          readOnly: scope === 'antigravity' || scope === 'plugin',
+          readOnly:
+            typeof extra.readOnly === 'boolean'
+              ? extra.readOnly
+              : scope === 'antigravity' || scope === 'plugin' || scope === 'studio',
           pluginName: extra.pluginName || null,
           sourceLabel:
-            scope === 'project'
+            extra.sourceLabel ||
+            (scope === 'project'
               ? 'Project'
-              : scope === 'global'
-                ? 'Gravity Studio'
-                : scope === 'antigravity'
-                  ? 'Antigravity'
-                  : extra.pluginName || 'Plugin',
+              : scope === 'studio'
+                ? 'Video Studio'
+                : scope === 'global'
+                  ? 'Gravity Studio'
+                  : scope === 'antigravity'
+                    ? 'Antigravity'
+                    : extra.pluginName || 'Plugin'),
           filePath,
           supportingFiles,
           ...parsed
@@ -697,7 +839,7 @@ class StudioStore {
       }
     };
 
-    const scanStandardDir = (baseDir, scope) => {
+    const scanStandardDir = (baseDir, scope, extraDefaults = {}) => {
       if (!baseDir || !fs.existsSync(baseDir)) return;
       let entries = [];
       try {
@@ -709,16 +851,53 @@ class StudioStore {
         if (!entry.isDirectory()) continue;
         const skillFile = path.join(baseDir, entry.name, 'SKILL.md');
         if (fs.existsSync(skillFile)) {
-          addSkill(skillFile, scope, { slug: entry.name });
+          addSkill(skillFile, scope, { ...extraDefaults, slug: entry.name });
         }
       }
     };
 
-    // Priority order: project (.agents/.agent) > global > antigravity > plugins
+    const envStudioDir = process.env.GRAVITY_VIDEO_STUDIO_DIR || 'M:\\VIDEO PRODUCTION STUDIO';
+    let resolvedStudioDir = '';
+    try {
+      if (envStudioDir) resolvedStudioDir = path.resolve(envStudioDir);
+    } catch {}
+    const resolvedProjectDir = projectDir ? path.resolve(projectDir) : '';
+    const isStudioActive = Boolean(
+      resolvedStudioDir &&
+      resolvedProjectDir &&
+      resolvedStudioDir.toLowerCase() === resolvedProjectDir.toLowerCase()
+    );
+
+    // Priority order: primary project > linked projects > shared Video Studio skills > global > antigravity > plugins
     if (projectDir) {
       scanStandardDir(path.join(projectDir, '.agents', 'skills'), 'project');
       scanStandardDir(path.join(projectDir, '.agent', 'skills'), 'project');
     }
+    for (const extraDir of extraDirs) {
+      const normExtra = path.resolve(extraDir).toLowerCase();
+      if (resolvedProjectDir && normExtra === resolvedProjectDir.toLowerCase()) continue;
+      if (resolvedStudioDir && !isStudioActive && normExtra === resolvedStudioDir.toLowerCase()) {
+        scanStandardDir(path.join(extraDir, '.agents', 'skills'), 'studio', {
+          readOnly: true,
+          sourceLabel: 'Video Studio'
+        });
+        scanStandardDir(path.join(extraDir, '.agent', 'skills'), 'studio', {
+          readOnly: true,
+          sourceLabel: 'Video Studio'
+        });
+        continue;
+      }
+      scanStandardDir(path.join(extraDir, '.agents', 'skills'), 'project');
+      scanStandardDir(path.join(extraDir, '.agent', 'skills'), 'project');
+    }
+    try {
+      if (resolvedStudioDir && !isStudioActive && fs.existsSync(path.join(resolvedStudioDir, '.agents', 'skills'))) {
+        scanStandardDir(path.join(resolvedStudioDir, '.agents', 'skills'), 'studio', {
+          readOnly: true,
+          sourceLabel: 'Video Studio'
+        });
+      }
+    } catch {}
     scanStandardDir(GLOBAL_SKILLS_DIR, 'global');
     scanStandardDir(ANTIGRAVITY_SKILLS_DIR, 'antigravity');
 
@@ -894,13 +1073,30 @@ class StudioStore {
     };
   }
 
-  deleteSkill(filePath) {
+  deleteSkill(filePath, activeProjectDir = '') {
     if (!filePath) return false;
     const resolved = path.resolve(filePath);
     const allowedGlobal = path.resolve(GLOBAL_SKILLS_DIR);
     if (!resolved.endsWith('SKILL.md')) return false;
     const normResolved = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
     const normGlobal = process.platform === 'win32' ? allowedGlobal.toLowerCase() : allowedGlobal;
+    // Never delete shared Video Production Studio skills from an unrelated workspace
+    try {
+      const envStudioDir = process.env.GRAVITY_VIDEO_STUDIO_DIR || 'M:\\VIDEO PRODUCTION STUDIO';
+      if (envStudioDir) {
+        const studioSkillsRoot = path.resolve(envStudioDir, '.agents', 'skills');
+        const normStudioSkills = process.platform === 'win32' ? studioSkillsRoot.toLowerCase() : studioSkillsRoot;
+        if (normResolved.startsWith(normStudioSkills + path.sep)) {
+          const normActive = activeProjectDir
+            ? (process.platform === 'win32' ? path.resolve(activeProjectDir).toLowerCase() : path.resolve(activeProjectDir))
+            : '';
+          const normStudioDir = process.platform === 'win32' ? path.resolve(envStudioDir).toLowerCase() : path.resolve(envStudioDir);
+          if (!normActive || normActive !== normStudioDir) {
+            return false;
+          }
+        }
+      }
+    } catch {}
     // Never delete read-only Antigravity or plugin skills
     if (
       normResolved.startsWith(normGlobal + path.sep) ||
@@ -1303,6 +1499,10 @@ module.exports = {
   StudioStore,
   APP_ROOT,
   WORKSPACE_ROOT,
+  DATA_DIR,
+  ATTACHMENTS_DIR,
+  QUICK_CHATS_DIR,
+  QUICK_CHATS_OUTPUTS_DIR,
   DEFAULT_AGENTS,
   DEFAULT_ORCHESTRATION_MODELS
 };

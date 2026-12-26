@@ -483,11 +483,17 @@ function invalidateRepoMapCache(projectDir) {
 function getRepoMapDirStamp(projectDir) {
   try {
     const rootMtime = fs.statSync(projectDir).mtimeMs;
+    const rootCount = fs.readdirSync(projectDir).length;
     const srcDir = path.join(projectDir, 'src');
-    const srcMtime = fs.existsSync(srcDir) ? fs.statSync(srcDir).mtimeMs : 0;
+    let srcMtime = 0;
+    let srcCount = 0;
+    if (fs.existsSync(srcDir)) {
+      srcMtime = fs.statSync(srcDir).mtimeMs;
+      srcCount = fs.readdirSync(srcDir).length;
+    }
     const memFile = path.join(projectDir, 'PROJECT_MEMORY.md');
     const memMtime = fs.existsSync(memFile) ? fs.statSync(memFile).mtimeMs : 0;
-    return `${rootMtime}|${srcMtime}|${memMtime}`;
+    return `${rootMtime}:${rootCount}|${srcMtime}:${srcCount}|${memMtime}`;
   } catch {
     return '';
   }
@@ -608,6 +614,36 @@ async function runVerificationGate(projectDir, effort = 'standard', options = {}
         output: `Checked ${safetyGuard.checkedCount} modified source file(s) — no truncation or lost imports.`
       });
     }
+  }
+
+  // Step 0.5: Optional per-project custom verification command
+  const customVerifyCmd = typeof options?.customVerifyCommand === 'string' ? options.customVerifyCommand.trim() : '';
+  if (customVerifyCmd && projectDir && fs.existsSync(projectDir)) {
+    const startedCustom = Date.now();
+    const res = await new Promise((resolve) => {
+      const child = spawn(customVerifyCmd, {
+        cwd: projectDir,
+        shell: true,
+        windowsHide: true,
+        env: { ...process.env, CI: 'true' }
+      });
+      let output = '';
+      let settled = false;
+      const done = (p) => { if (!settled) { settled = true; resolve(p); } };
+      const timer = setTimeout(() => { killPidTree(child.pid); done({ ok: false, exitCode: -1, durationMs: Date.now() - startedCustom, output: output + '\n[Timed out]' }); }, 120000);
+      child.stdout.on('data', (d) => { output += d.toString('utf8'); if (output.length > 48000) output = output.slice(-48000); });
+      child.stderr.on('data', (d) => { output += d.toString('utf8'); if (output.length > 48000) output = output.slice(-48000); });
+      child.on('close', (code) => { clearTimeout(timer); done({ ok: code === 0, exitCode: code, durationMs: Date.now() - startedCustom, output: output.trim() }); });
+      child.on('error', (err) => { clearTimeout(timer); done({ ok: false, exitCode: -1, durationMs: Date.now() - startedCustom, output: err.message }); });
+    });
+    checks.push({
+      name: 'custom_verify',
+      command: customVerifyCmd,
+      ok: res.ok,
+      exitCode: res.exitCode,
+      durationMs: res.durationMs,
+      output: res.output.slice(-4000)
+    });
   }
 
   if (pkgPath && fs.existsSync(pkgPath)) {
@@ -735,8 +771,98 @@ async function runVerificationGate(projectDir, effort = 'standard', options = {}
   };
 }
 
+async function getMultiWorkspaceGitDiff(workspaceDirs = []) {
+  const unique = Array.from(new Set((Array.isArray(workspaceDirs) ? workspaceDirs : []).filter(Boolean).map((d) => path.resolve(d))));
+  const results = [];
+  for (const dir of unique) {
+    const diff = await getFullGitDiff(dir);
+    results.push({ workspaceRoot: dir, workspaceName: path.basename(dir), ...diff });
+  }
+  const changedFiles = [];
+  const diffChunks = [];
+  for (const r of results) {
+    for (const f of r.changedFiles || []) {
+      changedFiles.push(unique.length > 1 ? `[${r.workspaceName}] ${f}` : f);
+    }
+    if (r.fullDiff) {
+      diffChunks.push(unique.length > 1 ? `=== WORKSPACE: ${r.workspaceName} (${r.workspaceRoot}) ===\n${r.fullDiff}` : r.fullDiff);
+    }
+  }
+  return {
+    isGit: results.some((r) => r.isGit),
+    changedFiles,
+    fullDiff: diffChunks.join('\n\n'),
+    workspaces: results
+  };
+}
+
+async function runMultiWorkspaceVerificationGate(workspaceDirs = [], effort = 'standard', options = {}) {
+  const unique = Array.from(new Set((Array.isArray(workspaceDirs) ? workspaceDirs : []).filter(Boolean).map((d) => path.resolve(d))));
+  if (unique.length === 0) return { ok: true, effort, checks: [], gitDiff: { isGit: false, changedFiles: [], fullDiff: '' }, summary: 'No workspaces to verify.', timestamp: Date.now() };
+  if (unique.length === 1) return runVerificationGate(unique[0], effort, options);
+  const perWorkspace = [];
+  const allChecks = [];
+  const allChanged = [];
+  const diffParts = [];
+  const allViolations = [];
+  const allRestored = [];
+  let totalChecked = 0;
+  for (let idx = 0; idx < unique.length; idx++) {
+    const dir = unique[idx];
+    const wsName = path.basename(dir);
+    const rootBaseline = options?.multiBaseline?.roots?.get(dir.toLowerCase())?.baseline || (idx === 0 ? options.baseline : null);
+    const res = await runVerificationGate(dir, effort, {
+      ...options,
+      baseline: rootBaseline,
+      customVerifyCommand: idx === 0 ? (options?.customVerifyCommand || '') : ''
+    });
+    perWorkspace.push({ workspaceRoot: dir, workspaceName: wsName, ...res });
+    for (const c of res.checks || []) {
+      allChecks.push({ ...c, name: `${wsName}:${c.name}` });
+    }
+    for (const f of res.gitDiff?.changedFiles || []) {
+      allChanged.push(`[${wsName}] ${f}`);
+    }
+    if (res.gitDiff?.fullDiff) {
+      diffParts.push(`=== WORKSPACE: ${wsName} ===\n${res.gitDiff.fullDiff}`);
+    }
+    if (res.safetyGuard) {
+      totalChecked += Number(res.safetyGuard.checkedCount || 0);
+      for (const v of res.safetyGuard.violations || []) {
+        allViolations.push({ ...v, workspaceRoot: dir, relPath: `${wsName}/${v.relPath}` });
+      }
+      for (const rf of res.safetyGuard.restoredFiles || []) {
+        allRestored.push(`${wsName}/${rf}`);
+      }
+    }
+  }
+  const combinedSafetyGuard = {
+    ok: allViolations.length === 0,
+    violations: allViolations,
+    restoredFiles: allRestored,
+    checkedCount: totalChecked
+  };
+  return {
+    ok: perWorkspace.every((w) => w.ok),
+    effort,
+    checks: allChecks,
+    safetyGuard: combinedSafetyGuard,
+    gitDiff: {
+      isGit: perWorkspace.some((w) => w.gitDiff?.isGit),
+      statusSummary: perWorkspace.map((w) => `${w.workspaceName}: ${w.gitDiff?.changedFiles?.length || 0} changed`).join(' | '),
+      changedFiles: allChanged,
+      fullDiff: diffParts.join('\n\n')
+    },
+    workspaces: perWorkspace,
+    summary: perWorkspace.map((w) => `${w.workspaceName}: ${w.summary}`).join(' || '),
+    timestamp: Date.now()
+  };
+}
+
 module.exports = {
   isGitRepo,
+  getMultiWorkspaceGitDiff,
+  runMultiWorkspaceVerificationGate,
   getFullGitDiff,
   createGitCheckpoint,
   getRepoMap,

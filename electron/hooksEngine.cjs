@@ -160,7 +160,7 @@ function runHookProcess(command, cwd, payload, timeoutMs = 8000) {
   });
 }
 
-async function runPreActionHooks({ action, target = '', command = '', permission = null, projectDir = '', preset = 'auto' } = {}) {
+async function runPreActionHooks({ action, target = '', command = '', permission = null, projectDir = '', authorizedWorkspaces = [], preset = 'auto', readOnly = false } = {}) {
   const hookLogs = [];
   const permObj = permission || {
     type: action,
@@ -168,7 +168,7 @@ async function runPreActionHooks({ action, target = '', command = '', permission
     pattern: command || target,
     metadata: { path: target, command }
   };
-  const policy = evaluatePermission({ permission: permObj, preset, projectDir });
+  const policy = evaluatePermission({ permission: permObj, preset, projectDir, authorizedWorkspaces, readOnly });
   hookLogs.push({
     hook: 'builtin-workspace-guard',
     phase: 'preToolUse',

@@ -1,7 +1,7 @@
 {
-  "version": "1.5.0",
+  "version": "1.6.0",
   "referenceVersion": "Antigravity 44.9.1",
-  "updatedAt": "2026-12-20T06:40:00Z",
+  "updatedAt": "2026-12-25T07:00:00Z",
   "releaseDefects": {
     "P0": 0,
     "P1": 0,
@@ -212,6 +212,42 @@
       "evidence": "npm.cmd run verify PASS; --quick 20/20 PASS (2 skipped) incl. T-21 & T-22; visual audit 19/20 PASS (CONSOLE_ERRORS=0, hasExcludedModels=false, hoverAndFriendlyError=true, turnGrouping=true) + screenshots 25/26; RW-01..RW-10 10/10 PASS; RW-11 6/6 free cloud PASS.",
       "missing": "ollama/qwen3-coder:30b offline RW-11 failed assertion after 19m53s; free-cloud S14 PNG vision failed; agentActivityRecovery needs seeded CLI run IDs",
       "testId": "T-01..T-22"
+    },
+    {
+      "id": "AG-PROJ-01",
+      "category": "Multi-Project",
+      "name": "Multi-Project per Conversation (RW/RO Workspaces)",
+      "reference": "Attach multiple repositories/folders to a single conversation with isolated boundaries",
+      "current": "Persisted sessionLinkedProjectsBySession, header ConversationWorkspacesPopover (RW/RO toggle, attach/detach, browse new folder), LeftDrawer +N badge & Attach to Current Chat, defaultLinkedProjects seeding + cleanup, symlink-safe validateWorkspaceBoundary, multi-root rules/@Project/file context, localToolFallback, multi-root fileSafetyGuard & verifier, and Files/Review/Terminal workspace switchers.",
+      "status": "Working",
+      "severity": "P1",
+      "evidence": "T-31 PASS (boundary=ok, safetyGuardMulti=ok, contextMulti=ok, localToolMulti=ok, verifyMulti=ok) and T-06 newSurfacesAudit popover screenshot 30.",
+      "missing": "",
+      "testId": "T-06, T-31"
+    },
+    {
+      "id": "AG-SCHED-01",
+      "category": "Automation",
+      "name": "Mission Control & Scheduled Tasks",
+      "reference": "Cross-workspace active runs hub & persisted scheduled automations",
+      "current": "MissionControlSection inside Agents shows live runs/swarms/helpers across all workspaces plus CRUD Scheduled Tasks backed by electron/schedulerEngine.cjs (once/interval/daily/weekly, toggle, runNow, run logs, data/schedules.json persistence), @rule:<name> resolution, and per-project customVerifyCommand/networkPolicy/readOnlyWorkspace overrides.",
+      "status": "Working",
+      "severity": "P2",
+      "evidence": "T-33 PASS (scheduler=ok, ruleMention=ok, customVerify=ok) and T-06 (mcFound=true, schedFound=true, screenshot 29).",
+      "missing": "",
+      "testId": "T-06, T-33"
+    },
+    {
+      "id": "AG-VID-01",
+      "category": "Video Studio",
+      "name": "Dedicated Video Production Studio Workspace & MCP",
+      "reference": "Agent-orchestrated video creation/editing workspace with FFmpeg, Blender, Remotion, Manim, Three.js, HyperFrames & OTIO",
+      "current": "Hybrid integrated Studio nav tab (VideoStudioView.tsx) powered by electron/videoEngine.cjs + M:\\VIDEO PRODUCTION STUDIO: 1-click Create/Edit/Polish/LUT/Auto-Cut/7-Gate QA, live <video> preview, 9/9 engines ready, 17 recent renders, CC0 audio previews, 6 gravity-tools MCP video tools with workspace boundary, recursive output discovery, global 13-skill discovery, and nvencAvailable fix.",
+      "status": "Working",
+      "severity": "P1",
+      "evidence": "run_video_studio_suite.mjs 10/10 PASS, T-34 PASS (engines=ok, assets=24, templates=8, mcpVideoTools=6, recursiveDiscover=ok, skills=113), T-06 Light/Dark screenshots 27/28.",
+      "missing": "",
+      "testId": "T-06, T-34, V0..V9"
     },
     {
       "id": "AG-VOICE-01",

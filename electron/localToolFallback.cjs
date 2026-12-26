@@ -173,11 +173,53 @@ function isInside(root, target) {
   return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
 }
 
-function resolveWorkspacePath(workspaceDir, requestedPath, allowMissing = false) {
+function resolveWorkspacePath(workspaceDir, requestedPath, allowMissing = false, { authorizedWorkspaces = [], isWrite = false } = {}) {
   if (!workspaceDir) throw new Error('This session has no confirmed project folder, so the local tool was blocked.');
-  const root = fs.realpathSync(workspaceDir);
-  const resolved = path.resolve(root, requestedPath || '.');
-  if (!isInside(root, resolved)) throw new Error('That path points outside the open project. The local tool was blocked.');
+  const rawReq = String(requestedPath || '.').trim();
+  const normAuth = (Array.isArray(authorizedWorkspaces) ? authorizedWorkspaces : [])
+    .map((w) => (typeof w === 'string' ? { path: w, readOnly: false } : w))
+    .filter((w) => w && w.path && fs.existsSync(w.path));
+
+  let candidateRoot = workspaceDir;
+  let candidateRel = rawReq;
+  let targetReadOnly = false;
+
+  if (path.isAbsolute(rawReq)) {
+    const absReq = path.resolve(rawReq);
+    const primaryReal = fs.realpathSync(workspaceDir);
+    if (isInside(primaryReal, absReq)) {
+      candidateRoot = workspaceDir;
+      candidateRel = path.relative(primaryReal, absReq) || '.';
+    } else {
+      const matched = normAuth.find((w) => {
+        try { return isInside(fs.realpathSync(w.path), absReq); } catch { return false; }
+      });
+      if (matched) {
+        candidateRoot = matched.path;
+        candidateRel = path.relative(fs.realpathSync(matched.path), absReq) || '.';
+        targetReadOnly = Boolean(matched.readOnly || matched.access === 'read-only');
+      }
+    }
+  } else {
+    const cleanSlash = rawReq.replace(/\\/g, '/');
+    const firstSeg = cleanSlash.split('/')[0] || '';
+    const matchedByName = firstSeg
+      ? normAuth.find((w) => (w.name || path.basename(w.path)).toLowerCase() === firstSeg.toLowerCase())
+      : null;
+    if (matchedByName) {
+      candidateRoot = matchedByName.path;
+      candidateRel = cleanSlash.slice(firstSeg.length + 1) || '.';
+      targetReadOnly = Boolean(matchedByName.readOnly || matchedByName.access === 'read-only');
+    }
+  }
+
+  if (isWrite && targetReadOnly) {
+    throw new Error(`That file is inside read-only attached workspace "${path.basename(candidateRoot)}". Edits are blocked.`);
+  }
+
+  const root = fs.realpathSync(candidateRoot);
+  const resolved = path.resolve(root, candidateRel || '.');
+  if (!isInside(root, resolved)) throw new Error('That path points outside the open/attached project. The local tool was blocked.');
 
   const relativeParts = path.relative(root, resolved).split(path.sep);
   if (relativeParts.some((part) => isSensitiveSegment(part))) {
@@ -185,13 +227,13 @@ function resolveWorkspacePath(workspaceDir, requestedPath, allowMissing = false)
   }
   if (fs.existsSync(resolved)) {
     const actual = fs.realpathSync(resolved);
-    if (!isInside(root, actual)) throw new Error('That file is a link outside the open project. The local tool was blocked.');
-    return { root, resolved: actual, relative: path.relative(root, actual) };
+    if (!isInside(root, actual)) throw new Error('That file is a link outside the open/attached project. The local tool was blocked.');
+    return { root, resolved: actual, relative: path.relative(root, actual), readOnly: targetReadOnly };
   }
   if (!allowMissing) throw new Error(`The project file “${path.relative(root, resolved)}” does not exist.`);
   const parent = fs.realpathSync(path.dirname(resolved));
-  if (!isInside(root, parent)) throw new Error('That file location resolves outside the open project. The local tool was blocked.');
-  return { root, resolved, relative: path.relative(root, resolved) };
+  if (!isInside(root, parent)) throw new Error('That file location resolves outside the open/attached project. The local tool was blocked.');
+  return { root, resolved, relative: path.relative(root, resolved), readOnly: targetReadOnly };
 }
 
 function listFiles(root, maxResults) {
@@ -246,7 +288,7 @@ function searchWorkspaceFiles(root, query, filePattern, maxResults) {
   return results;
 }
 
-async function executeWorkspaceTool(request, { workspaceDir, approved = false, isCancelled = null } = {}) {
+async function executeWorkspaceTool(request, { workspaceDir, authorizedWorkspaces = [], approved = false, isCancelled = null } = {}) {
   if (!request?.ok || !request.tool || !isRecord(request.arguments)) {
     return { ok: false, error: 'The structured tool request was not validated.' };
   }
@@ -260,7 +302,10 @@ async function executeWorkspaceTool(request, { workspaceDir, approved = false, i
       }
       return await runProjectVerification(check.root, check.script, check.command, { isCancelled });
     }
-    const target = resolveWorkspacePath(workspaceDir, args.path, request.tool === 'edit_file');
+    const target = resolveWorkspacePath(workspaceDir, args.path, request.tool === 'edit_file', {
+      authorizedWorkspaces,
+      isWrite: request.tool === 'edit_file'
+    });
     if (request.tool === 'read_file') {
       const stat = fs.statSync(target.resolved);
       if (!stat.isFile() || stat.size > 250_000) throw new Error('This file is too large or is not a regular file.');

@@ -1,0 +1,163 @@
+{
+  "timestamp": "2026-12-21T17:59:03.359Z",
+  "allowPaidModels": false,
+  "downloadsUntouched": true,
+  "downloadsFiles": [
+    "RD_MH_Exact_Mapping.csv",
+    "RD_MH_Exact_Mapping.xlsx",
+    "RD_MH_Exact_Mapping_Logic.docx",
+    "RD_WFX_MH_Configuration_Guide.docx",
+    "RD_WFX_NS_MH_SDD.docx",
+    "RE_DONE_WFX_NetSuite_Merchandise_Hierarchy_Crux_Report.pdf"
+  ],
+  "summary": {
+    "total": 8,
+    "passed": 7,
+    "failed": 1
+  },
+  "results": [
+    {
+      "id": "U1",
+      "label": "All 6 M:\\Downloads files · Consultant Cross-File Audit (Quick Chat · DeepSeek)",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "mode": "fast (quick)",
+      "agent": "read_only",
+      "elapsedMs": 123324,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "mentionsAll6Sheets": true,
+        "hasRowCount": true,
+        "citesDocs": true,
+        "substantial": true
+      },
+      "replyPreview": "**Executive summary:** All six files reconcile on the core numbers: the workbook and CSV contain the same **227 valid leaf mappings**, matching the PDF’s **227 paths (222 Level-4 + 5 Level-3) out of 272 nodes**, with **32 linkage rules**, **20 documented tests (10 pass / 10 fail)**, and **7 proposed error codes**. The key takeaway from the PDF crux report is that the integration is **not yet approved or built**: three prerequisites remain open—draft document approval, activation/verification of mandatory MH Division, and Sandbox/version eligibility checks—and the work is positioned as a **billable change request/SOW**.\n\n> **PDF reading limita",
+      "extra": {
+        "sheetHits": [
+          "Read Me",
+          "Exact Mapping",
+          "Source Nodes",
+          "Linkage Rules",
+          "Field IDs",
+          "Integration Tests"
+        ]
+      }
+    },
+    {
+      "id": "U2",
+      "label": "Real XLSX Modification Deliverable in Quick Chat (Nemotron text-only)",
+      "model": "opencode/nemotron-3.5-lightning-free",
+      "mode": "fast (quick)",
+      "agent": "",
+      "elapsedMs": 485595,
+      "verdict": "FAIL",
+      "checks": {
+        "ok": false,
+        "outputExists": false,
+        "reopensCleanly": false,
+        "hasSummarySheet": false,
+        "preservesOriginalSheets": false,
+        "hasFormulas": false
+      },
+      "replyPreview": "",
+      "extra": {
+        "outputPath": "M:\\Free and more usage -AG\\gravity-studio\\data\\quick-chats\\outputs\\ses_d6648b03fffewx1Vb5ZASS1xiV\\RD_MH_Exact_Mapping_with_Summary.xlsx"
+      }
+    },
+    {
+      "id": "U3",
+      "label": "Clarification /grill with real SDD + Config Guide (SubQ Savant)",
+      "model": "opencode/subq-savant-1.4-free",
+      "mode": "grill",
+      "agent": "grill",
+      "elapsedMs": 24553,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "asksQuestions": true,
+        "groundedInDocs": true
+      },
+      "replyPreview": "Read both attached documents together: `RD_WFX_NS_MH_SDD.docx` (solution design) and `RD_WFX_MH_Configuration_Guide.docx` (configuration & maintenance). Before writing the rollout checklist, I need your decisions on four points that the documents leave open or treat differently.\n\n**1. What should the checklist treat as the gate for Mandatory Division?**\nBoth documents say Mandatory Division is the intended handover configuration but that activation and enforcement are *not yet verified* (SDD §6; Guide §1 and §6).\n- **A. Hard gate** — no handover or UAT sign-off until activation and enforcement are verified in WFX with evidence attached. **(Re"
+    },
+    {
+      "id": "U4",
+      "label": "Multi-Turn Follow-Up Attachment Memory without re-attaching (MiMo)",
+      "model": "opencode/mimo-v2.6-flash-free",
+      "mode": "fast (multi-turn memory)",
+      "agent": "read_only",
+      "elapsedMs": 77160,
+      "verdict": "PASS",
+      "checks": {
+        "turn1Ok": true,
+        "turn2Ok": true,
+        "recallsFieldIds": true,
+        "recallsIntegrationTests": true
+      },
+      "replyPreview": "Verified directly from `RD_MH_Exact_Mapping.xlsx` (opened via local `xlsx-read` tool this turn — full sheet data confirmed, `truncated: false` for both sheets):\n\n## Sheet: `Field IDs` — 5 rows × 4 columns (1 header + 4 data rows, 0 formulas)\n\n**Headers:** `WFX Attribute` | `Name ID` | `Code ID` | `Mandatory at handover`\n\n| WFX Attribute | Name ID | Code ID | Mandatory at handover |\n|---|---|---|---|\n| MH Division | `article_cust_mhdivision_name` | `article_cust_mhdivision_code` | Yes |\n| MH Department | `article_cust_mhdepartment_name` | `article_cust_mhdepartment_code` | No |\n| MH Subdepartment | `article_cust_mhsubdepartment_name` | `articl"
+    },
+    {
+      "id": "U5",
+      "label": "Creative & Visual Critique on 2 real UI screenshots (DeepSeek Vision)",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "mode": "fast (vision)",
+      "agent": "read_only",
+      "elapsedMs": 77046,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "comparesBoth": true,
+        "noImageError": true,
+        "substantial": true
+      },
+      "replyPreview": "## Executive Summary\n\nScreenshot 1 (`media_1797757031613_1a71b91a.png`) is a full light-theme app shell whose chat answer appears as raw, unrendered Markdown. Screenshot 2 (`media_1797862605976_12b3dca9.png`) is a dark-theme crop of a single turn that already uses structured progress and summary cards. The two highest-leverage polish moves are: render structured Markdown in the chat bubble, then give errors/progress states proper visual hierarchy.\n\n## What Each Screenshot Shows\n\n### Screenshot 1 — `media_1797757031613_1a71b91a.png` (Light theme, full shell)\n- **Chrome and layout:** Three-pane \"Gravity Studio v1.0.0\" workspace. Left sidebar ha"
+    },
+    {
+      "id": "U6",
+      "label": "Project Coding + Attached Spec in Plan & Build (Mixed Free Models)",
+      "model": "mixed (subq + deepseek + mimo)",
+      "mode": "orchestrated (Plan & Build)",
+      "agent": "",
+      "elapsedMs": 78235,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "updatedRule": true,
+        "verificationPassed": true
+      },
+      "replyPreview": "I updated the discount calculation to 15% as the spec requires, added a brief notes file, and the project's test now passes.\n\n## What I inspected and changed\n\n| File | Before | After |\n|---|---|---|\n| `calc.js` (line 1) | `return price * 0.05;` (5%) | `return price * 0.15;` (15%) |\n| `SHORT_NOTES.md` | did not exist | Created with the VIP‑2027 rule, formula, source, and change note |\n| `test.js`, `package.json` | Already matched the spec | Untouched |\n\n**Discrepancy found:** `calc.js` was using 0.05, which conflicted with `discount-spec.txt` (\"VIP-2027 discount rate is strictly 15% (0.15) of price\") and with `test.js` (expects `computeDiscoun"
+    },
+    {
+      "id": "U7",
+      "label": "Max Team · Standard in Quick Chat (PDF + DOCX + XLSX · Mixed Free)",
+      "model": "mixed (max team)",
+      "mode": "council (deep)",
+      "agent": "single_agent",
+      "elapsedMs": 122302,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "citesSources": true,
+        "hasRisks": true,
+        "substantial": true
+      },
+      "replyPreview": "# Executive Readiness & Risk Brief\n**RE/DONE WFX → NetSuite Merchandise Hierarchy**\n\n**Files analyzed:** `RE_DONE_WFX_NetSuite_Merchandise_Hierarchy_Crux_Report.pdf` (Crux Report, 3 pages), `RD_WFX_NS_MH_SDD.docx` (SDD, 6 sections, 3 tables), `RD_MH_Exact_Mapping.xlsx` (Mapping Workbook, 6 sheets, 573 rows including headers / 567 data rows, 0 formulas).\n\n> **PDF handling note:** My model cannot accept a native PDF attachment, so I extracted and verified the complete 3-page text layer with the local PDF reader. The PDF contains no embedded images per the attachment metadata and all 3 pages extracted cleanly.\n\n## Executive Verdict\n**Not go-live"
+    },
+    {
+      "id": "U8",
+      "label": "Creative Strategy + PPTX & Embedded-Image DOCX on Text-Only Model (Nemotron)",
+      "model": "opencode/nemotron-3.5-lightning-free",
+      "mode": "fast (creative + OCR)",
+      "agent": "single_agent",
+      "elapsedMs": 58082,
+      "verdict": "PASS",
+      "checks": {
+        "ok": true,
+        "hasSlideContent": true,
+        "hasSpeakerNote": true,
+        "hasEmbeddedDocxOcr": true,
+        "noImageError": true
+      },
+      "replyPreview": "## Executive Summary\n\nI've analyzed both attached files. The **Aurora Launch Deck (PPTX)** reveals: a launch window of **Q1 2027**, targeting **mid-market apparel brands**, with a deck titled \"Aurora Launch Deck.\" The **Campaign Visual Spec (DOCX)** specifies the primary channel as **LinkedIn carousel + 30s launch reel**, and the embedded image OCR extracts the tagline key: **TAGLINE-KEY:BOLD-2027**.\n\nBelow are two original LinkedIn launch post concepts that fuse these elements into audience-ready formats.\n\n---\n\n## Concept 1: \"The Bold Opening\"\n\n**Format:** LinkedIn carousel (3–4 cards) + embedded link to a 30s launch reel  \n**Core Message:**"
+    }
+  ]
+}

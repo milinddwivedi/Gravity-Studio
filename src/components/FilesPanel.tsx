@@ -24,7 +24,9 @@ interface FilesPanelProps {
   sessionID: string | null;
   targetFileToOpen?: { path: string; nonce: number } | null;
   onInsertMention?: (relPath: string) => void;
-  onOpenInTab?: (relPath: string) => void;
+  onOpenInTab?: (relPath: string, workspaceRoot?: string) => void;
+  onOpenReview?: () => void;
+  attachedWorkspaces?: Array<{ id: string; name: string; path: string; access: 'read-write' | 'read-only'; isPrimary?: boolean }>;
   onWorkspaceFilesChanged?: () => void;
   onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
 }
@@ -72,9 +74,13 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
   targetFileToOpen,
   onInsertMention,
   onOpenInTab,
+  onOpenReview,
+  attachedWorkspaces = [],
   onWorkspaceFilesChanged,
   onNotify
 }) => {
+  const [activeBrowseRoot, setActiveBrowseRoot] = useState(projectPath);
+  const browseRoot = activeBrowseRoot || projectPath;
   const [subTab, setSubTab] = useState<'tree' | 'diffs'>('tree');
   const [tree, setTree] = useState<FileNode[]>([]);
   const [filterText, setFilterText] = useState('');
@@ -101,13 +107,17 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    setActiveBrowseRoot(projectPath);
+  }, [projectPath]);
+
   const loadFiles = async () => {
-    if (!projectPath) {
+    if (!browseRoot) {
       setTree([]);
       return;
     }
     try {
-      const nodes = await window.gravityAPI.listFiles(projectPath);
+      const nodes = await window.gravityAPI.listFiles(browseRoot);
       setTree(Array.isArray(nodes) ? nodes : []);
     } catch (err: any) {
       onNotify?.(err?.message || 'Failed to load files', 'info');
@@ -118,7 +128,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
     try {
       const [sessList, repoDiff] = await Promise.all([
         sessionID ? window.gravityAPI.getDiffs(sessionID).catch(() => []) : Promise.resolve([]),
-        projectPath ? window.gravityAPI.getFullGitDiff(projectPath).catch(() => null) : Promise.resolve(null)
+        browseRoot ? window.gravityAPI.getFullGitDiff(browseRoot).catch(() => null) : Promise.resolve(null)
       ]);
       setDiffs(Array.isArray(sessList) ? sessList : []);
       setGitDiff(repoDiff);
@@ -136,11 +146,11 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
     setBinaryNotice(null);
     setDirty(false);
     setPendingSwitchPath(null);
-  }, [projectPath]);
+  }, [browseRoot]);
 
   useEffect(() => {
     if (subTab === 'diffs') loadDiffs();
-  }, [subTab, sessionID, projectPath]);
+  }, [subTab, sessionID, browseRoot]);
 
   const performOpenFile = async (filePath: string) => {
     const seq = ++openSeqRef.current;
@@ -236,9 +246,9 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
   };
 
   const handleDeleteSelectedFile = async () => {
-    if (!selectedPath || !projectPath) return;
+    if (!selectedPath || !browseRoot) return;
     try {
-      await window.gravityAPI.deleteFile({ projectDir: projectPath, filePath: selectedPath });
+      await window.gravityAPI.deleteFile({ projectDir: browseRoot, filePath: selectedPath });
       const deletedName = selectedPath.split(/[\\/]/).pop() || selectedPath;
       setSelectedPath(null);
       setFileContent('');
@@ -256,14 +266,14 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
 
   const handleCreateFile = async () => {
     const clean = newFileName.trim();
-    if (!clean || !projectPath) return;
+    if (!clean || !browseRoot) return;
     if (/^[\\/]/.test(clean) || /[<>:"|?*\x00-\x1f]/.test(clean)) {
       onNotify?.('Invalid file name or path.', 'error');
       return;
     }
     try {
       const createdPath = await window.gravityAPI.createFile({
-        dirPath: projectPath,
+        dirPath: browseRoot,
         relativePath: clean,
         initialContent: ''
       });
@@ -271,7 +281,11 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
       setNewFileName('');
       await loadFiles();
       onWorkspaceFilesChanged?.();
-      await performOpenFile(createdPath);
+      if (onOpenInTab) {
+        onOpenInTab(relPathOf(createdPath), browseRoot);
+      } else {
+        await performOpenFile(createdPath);
+      }
       onNotify?.(`Created ${clean}`, 'success');
     } catch (err: any) {
       setSaveMsg(err?.message || 'Could not create file');
@@ -296,8 +310,8 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
   };
 
   const relPathOf = (fullPath: string) =>
-    projectPath && fullPath.startsWith(projectPath)
-      ? fullPath.slice(projectPath.length).replace(/^[\\/]+/, '')
+    browseRoot && fullPath.startsWith(browseRoot)
+      ? fullPath.slice(browseRoot.length).replace(/^[\\/]+/, '')
       : fullPath;
 
   const q = filterText.trim().toLowerCase();
@@ -353,7 +367,13 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
         <button
           key={node.path}
           className="ag-row-hover"
-          onClick={() => openFile(node.path)}
+          onClick={() => {
+            if (onOpenInTab) {
+              onOpenInTab(relPathOf(node.path), browseRoot);
+            } else {
+              openFile(node.path);
+            }
+          }}
           style={{
             width: '100%',
             display: 'flex',
@@ -391,9 +411,13 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
             Files
           </button>
           <button
-            className={`m3-chip ${subTab === 'diffs' ? 'active' : ''}`}
+            className={`m3-chip ${!onOpenReview && subTab === 'diffs' ? 'active' : ''}`}
             style={{ height: 26, fontSize: 11.5, borderRadius: 9999, padding: '0 10px' }}
-            onClick={() => setSubTab('diffs')}
+            onClick={() => {
+              if (onOpenReview) onOpenReview();
+              else setSubTab('diffs');
+            }}
+            title={onOpenReview ? 'Open Changes in Review tab' : 'View uncommitted changes'}
           >
             Changes ({gitDiff?.changedFiles?.length ?? diffs.length})
           </button>
@@ -402,7 +426,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
           <button
             className="m3-icon-btn"
             style={{ width: 28, height: 28 }}
-            disabled={!projectPath}
+            disabled={!browseRoot}
             onClick={() => setCreatingFile((v) => !v)}
             title="New File in Project"
           >
@@ -411,7 +435,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
           <button
             className="m3-icon-btn"
             style={{ width: 28, height: 28 }}
-            disabled={!projectPath}
+            disabled={!browseRoot}
             onClick={subTab === 'tree' ? loadFiles : loadDiffs}
             title="Refresh"
           >
@@ -419,6 +443,26 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {attachedWorkspaces.length > 1 && (
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          {attachedWorkspaces.map((ws) => {
+            const active = ws.path === browseRoot;
+            return (
+              <button
+                key={ws.id}
+                type="button"
+                className={`m3-chip ${active ? 'active' : ''}`}
+                style={{ height: 23, fontSize: 10.5, borderRadius: 9999, padding: '0 8px' }}
+                onClick={() => setActiveBrowseRoot(ws.path)}
+                title={`${ws.path} (${ws.access})`}
+              >
+                {ws.name}{ws.access === 'read-only' ? ' · RO' : ''}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {creatingFile && (
         <div style={{ display: 'flex', gap: 5 }}>

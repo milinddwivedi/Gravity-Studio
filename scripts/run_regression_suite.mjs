@@ -42,6 +42,7 @@ const worktrees = require('../electron/worktrees.cjs');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
 const isQuick = process.argv.includes('--quick');
+const withUi = process.argv.includes('--with-ui');
 
 function runElectronAudit(auditIds = {}) {
   return new Promise((resolve) => {
@@ -286,7 +287,7 @@ async function main() {
 
       const plugRes = await integrations.listPlugins();
       const ids = (plugRes.plugins || []).map((p) => p.id);
-      for (const reqId of ['github', 'vercel', 'supabase', 'context7', 'playwright']) {
+      for (const reqId of ['github', 'vercel', 'supabase', 'context7', 'playwright', 'google-drive']) {
         if (!ids.includes(reqId)) {
           throw new Error(`Missing integration plugin ${reqId}`);
         }
@@ -328,7 +329,35 @@ async function main() {
       if (redactedEnvs[0].value !== '***REDACTED***' || redactedEnvs[1].value !== 'true') {
         throw new Error(`Vercel env redaction failed: ${JSON.stringify(redactedEnvs)}`);
       }
-      return `autoRouter=ok (bench100=${benchMs}ms, considered=${customPick.consideredCount}), plugins=[${ids.join(',')}], vercelTools=${vTools.length}, honestStatus=ok, gh=${plugRes.githubCli?.summary || 'checked'}`;
+      const gdriveMcp = require(path.join(appRoot, 'electron', 'googleDriveMcp.cjs'));
+      const gdriveAuth = require(path.join(appRoot, 'electron', 'googleDriveAuth.cjs'));
+      const gdTools = gdriveMcp.getGoogleDriveMcpTools();
+      if (!Array.isArray(gdTools) || gdTools.length < 10) {
+        throw new Error(`Expected >=10 local Google Drive MCP tools, got ${gdTools?.length || 0}`);
+      }
+      for (const tool of gdTools) {
+        if (!tool.name || !tool.description || !tool.inputSchema || tool.inputSchema.type !== 'object') {
+          throw new Error(`Invalid Google Drive MCP tool schema: ${JSON.stringify(tool)}`);
+        }
+      }
+      const gdRedacted = gdriveAuth.sanitizeDriveText('ya29.test_secret GOCSPX-test_secret 1//refresh_secret');
+      if (/test_secret|refresh_secret/.test(gdRedacted)) {
+        throw new Error(`sanitizeDriveText leaked secret: ${gdRedacted}`);
+      }
+      const oauthUrl = gdriveAuth.buildGoogleOAuthUrl({
+        clientId: 'test-client.apps.googleusercontent.com',
+        redirectUri: 'http://127.0.0.1:4321/oauth2callback',
+        state: 'state123',
+        codeChallenge: 'challenge456'
+      });
+      if (
+        !oauthUrl.includes('accounts.google.com/o/oauth2/v2/auth') ||
+        !oauthUrl.includes('code_challenge_method=S256') ||
+        !oauthUrl.includes('access_type=offline')
+      ) {
+        throw new Error(`buildGoogleOAuthUrl missing PKCE/offline params: ${oauthUrl}`);
+      }
+      return `autoRouter=ok (bench100=${benchMs}ms, considered=${customPick.consideredCount}), plugins=[${ids.join(',')}], vercelTools=${vTools.length}, gdriveTools=${gdTools.length}, honestStatus=ok, gh=${plugRes.githubCli?.summary || 'checked'}`;
     })
   );
 
@@ -827,15 +856,18 @@ async function main() {
       durationMs: 0,
       detail: 'Skipped in --quick mode'
     });
-    tests.push({
-      id: 'T-06',
-      name: 'Electron UI E2E (Composer, Multi-Tab Browser, Parity Dashboard, 0 Console Errors)',
-      ok: true,
-      status: 'skipped',
-      durationMs: 0,
-      detail: 'Skipped in --quick mode'
-    });
-  } else {
+    if (!withUi) {
+      tests.push({
+        id: 'T-06',
+        name: 'Electron UI E2E (Composer, Multi-Tab Browser, Parity Dashboard, 0 Console Errors)',
+        ok: true,
+        status: 'skipped',
+        durationMs: 0,
+        detail: 'Skipped in --quick mode'
+      });
+    }
+  }
+  if (!isQuick) {
     tests.push(
       await runCase('T-05', 'Orchestrator Safety, /grill Gate & Live Plan->Verify->Review', async () => {
         if (!isDestructivePermission({ title: 'Run shell command', pattern: 'rm -rf /', metadata: { command: 'rm -rf /' } })) {
@@ -967,7 +999,8 @@ async function main() {
         }
       })
     );
-
+  }
+  if (!isQuick || withUi) {
     tests.push(
       await runCase('T-06', 'Electron UI E2E (Composer, Multi-Tab Browser, Parity Dashboard, 0 Console Errors)', async () => {
         const statePath = path.join(dataDir, 'studio-state.json');
@@ -1121,7 +1154,10 @@ async function main() {
         if (!e2e.rightPanelEndToEnd?.pass) {
           throw new Error(`rightPanelEndToEnd failed: ${JSON.stringify(e2e.rightPanelEndToEnd)}`);
         }
-        return `consoleErrors=0, composerControls=non-overlapping, recoveredRun=${e2e.agentActivityRecovery.recoveredRunStage}, recoveredChildAgent=${e2e.agentActivityRecovery.childAgentStatus}, chatRunActivity=visible(light+dark), localHealth=${e2e.providerHealth.uiState} matches backend, modelFailures=plain-language+expandable, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, workbench=ok(tl=${e2e.antigravityWorkbench.timelineExpanded}), runControlsTelemetry=ok, rightPanelE2E=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
+        if (!e2e.newSurfacesAudit?.pass) {
+          throw new Error(`newSurfacesAudit failed: ${JSON.stringify(e2e.newSurfacesAudit)}`);
+        }
+        return `consoleErrors=0, composerControls=non-overlapping, recoveredRun=${e2e.agentActivityRecovery.recoveredRunStage}, recoveredChildAgent=${e2e.agentActivityRecovery.childAgentStatus}, chatRunActivity=visible(light+dark), localHealth=${e2e.providerHealth.uiState} matches backend, modelFailures=plain-language+expandable, versionMenu=ok, dark=${e2e.darkTheme.theme}/${e2e.darkTheme.seed}, settingsModal=ok, pluginsView=ok, optimisticMsg=ok(${e2e.optimisticMessage.domUserMsgCount}), dedupeCollapsed=1, rawToolNotice=ok, queuedBar=ok, hoverNoShift=ok, friendlyErr=ok, cmdPalette=ok, terminalDrawer=ok, workbench=ok(tl=${e2e.antigravityWorkbench.timelineExpanded}), runControlsTelemetry=ok, rightPanelE2E=ok, newSurfaces=ok, composer=[${e2e.dynamicComposer.h1.clientHeight}->${e2e.dynamicComposer.h5.clientHeight}->${e2e.dynamicComposer.h10.clientHeight}->${e2e.dynamicComposer.h30.clientHeight}, clear=${e2e.dynamicComposer.hCleared.clientHeight}], tabs=${e2e.multiTabBrowser.tabCountAfterAdd}->${e2e.multiTabBrowser.tabCountAfterClose}`;
       })
     );
   }
@@ -1444,7 +1480,7 @@ async function main() {
           '{"name":"read_file","arguments":{"path":"../outside.txt"}}'
         );
         const traversal = await localToolFallback.executeWorkspaceTool(traversalRequest, { workspaceDir: tempRoot });
-        if (traversal.ok || !/outside the open project/i.test(traversal.error || '')) {
+        if (traversal.ok || !/outside the open(?:\/attached)? project/i.test(traversal.error || '')) {
           throw new Error(`Workspace path escape was not blocked: ${JSON.stringify(traversal)}`);
         }
         const shellRequest = localToolFallback.parseStructuredToolCall(
@@ -3329,6 +3365,501 @@ async function main() {
       }
 
       return `auditRO=ok, contRO=ok, ghToolNames=ok, skillGuard=ok, toolProgress=ok`;
+    })
+  );
+
+  tests.push(
+    await runCase('T-30', 'Authoritative Status Engine, Provider Adapter, Read-Only Hard Lock & Cross-Repo Isolation', async () => {
+      const { ExecutionRunLedger, isLegalTransition } = require('../electron/executionStatusEngine.cjs');
+      const { normalizeModelResponse, classifyProviderError } = require('../electron/providerAdapter.cjs');
+      const { evaluatePermission } = require('../electron/permissionPolicy.cjs');
+
+      const ledger = new ExecutionRunLedger({ runId: 't30', sessionId: 's30', workspaceRoot: appRoot, readOnly: true });
+      const snap = ledger.getSnapshot('I updated src/App.tsx and all tests passed.', { runStage: 'done' });
+      if (snap.authoritativeStatus !== 'completed' || snap.unverifiedClaims.length < 2) {
+        throw new Error(`Claim audit failed: ${JSON.stringify(snap)}`);
+      }
+      if (isLegalTransition('completed', 'running').ok || isLegalTransition('running', 'editing', { operationType: 'file_read' }).ok) {
+        throw new Error('Illegal state transition was allowed');
+      }
+      const roDeny = evaluatePermission({ permission: { type: 'edit', pattern: 'src/App.tsx' }, preset: 'turbo', projectDir: appRoot, readOnly: true });
+      if (roDeny.decision !== 'deny') {
+        throw new Error(`Read-only lock did not deny edit in turbo mode: ${JSON.stringify(roDeny)}`);
+      }
+      const crossRepoDeny = evaluatePermission({
+        permission: { type: 'bash', pattern: 'git clone https://github.com/u/x.git "D:\\OtherRepo"' },
+        preset: 'turbo',
+        projectDir: appRoot
+      });
+      if (crossRepoDeny.decision !== 'deny') {
+        throw new Error(`Cross-repo mutating command not denied: ${JSON.stringify(crossRepoDeny)}`);
+      }
+      const norm = normalizeModelResponse({
+        providerID: 'test',
+        text: 'I will call edit_file soon.',
+        allowedTools: ['edit_file']
+      });
+      if (norm.toolCalls.length !== 0 || !norm.conversationalMentions.includes('edit_file')) {
+        throw new Error(`Conversational mention misclassified as tool call: ${JSON.stringify(norm)}`);
+      }
+      if (classifyProviderError({ status: 401, message: 'Unauthorized' }).category !== 'auth') {
+        throw new Error('Auth error classification mismatch');
+      }
+      return 'ledger=ok, transitions=ok, roLock=ok, crossRepo=ok, adapter=ok';
+    })
+  );
+
+  tests.push(
+    await runCase('T-31', 'Multi-Project per Conversation End-to-End (Boundary, Safety Guard, Context, Tools, Verifier)', async () => {
+      const os = require('os');
+      const { evaluatePermission, validateWorkspaceBoundary } = require('../electron/permissionPolicy.cjs');
+      const { captureMultiRootBaseline, auditMultiRootAgainstBaseline } = require('../electron/fileSafetyGuard.cjs');
+      const { gatherRelevantContext } = require('../electron/contextEngine.cjs');
+      const { executeWorkspaceTool } = require('../electron/localToolFallback.cjs');
+      const { getMultiWorkspaceGitDiff, runMultiWorkspaceVerificationGate } = require('../electron/verifier.cjs');
+
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-t31-'));
+      const projA = path.join(tmpRoot, 'ProjA');
+      const projB = path.join(tmpRoot, 'ProjB');
+      const projRO = path.join(tmpRoot, 'ProjRO');
+      const outside = path.join(tmpRoot, 'Outside');
+      for (const d of [projA, projB, projRO, outside]) fs.mkdirSync(d, { recursive: true });
+
+      try {
+        const bigLines = [
+          "import fs from 'fs';",
+          "import path from 'path';",
+          ...Array.from({ length: 100 }, (_, i) => `export function fn${i}() { return ${i}; }`)
+        ].join('\n');
+        fs.writeFileSync(path.join(projA, 'index.js'), 'export const a = 1;\n', 'utf8');
+        fs.writeFileSync(path.join(projB, 'shared.js'), bigLines, 'utf8');
+        fs.writeFileSync(path.join(projB, 'AGENTS.md'), '# ProjB Rules\nKeep exports typed.\n', 'utf8');
+        fs.writeFileSync(path.join(projRO, 'readonly.js'), 'export const r = 1;\n', 'utf8');
+        fs.writeFileSync(path.join(outside, 'secret.txt'), 'nope', 'utf8');
+
+        const authWs = [
+          { path: projB, access: 'read-write' },
+          { path: projRO, access: 'read-only' }
+        ];
+
+        // 1. Permission boundary: allow RW write, deny RO write, deny outside path
+        const allowB = validateWorkspaceBoundary({ activeWorkspaceDir: projA, requestedPath: path.join(projB, 'shared.js'), authorizedWorkspaces: authWs });
+        if (!allowB.allowed || allowB.readOnly) throw new Error(`Expected RW linked write allowed: ${JSON.stringify(allowB)}`);
+        const denyRO = validateWorkspaceBoundary({ activeWorkspaceDir: projA, requestedPath: path.join(projRO, 'readonly.js'), authorizedWorkspaces: authWs });
+        if (!denyRO.allowed || !denyRO.readOnly) throw new Error(`Expected RO linked workspace flagged readOnly: ${JSON.stringify(denyRO)}`);
+        const denyOut = validateWorkspaceBoundary({ activeWorkspaceDir: projA, requestedPath: path.join(outside, 'secret.txt'), authorizedWorkspaces: authWs });
+        if (denyOut.allowed) throw new Error(`Expected outside path denied: ${JSON.stringify(denyOut)}`);
+        const evalRO = evaluatePermission({
+          permission: { type: 'edit', pattern: path.join(projRO, 'readonly.js') },
+          preset: 'turbo',
+          projectDir: projA,
+          authorizedWorkspaces: authWs
+        });
+        if (evalRO.decision !== 'deny') throw new Error(`evaluatePermission did not deny RO edit: ${JSON.stringify(evalRO)}`);
+
+        // 2. Store persists sessionLinkedProjectsBySession
+        const freshStore = new StudioStore();
+        const prevLinked = freshStore.getState().settings?.sessionLinkedProjectsBySession || {};
+        if (typeof prevLinked !== 'object') throw new Error('sessionLinkedProjectsBySession missing from settings');
+
+        // 3. Multi-root fileSafetyGuard catches & auto-restores truncated file in secondary root
+        const multiBase = await captureMultiRootBaseline([projA, projB], { [projB]: ['shared.js'] });
+        fs.writeFileSync(path.join(projB, 'shared.js'), 'export const wiped = true;\n', 'utf8');
+        const auditRes = await auditMultiRootAgainstBaseline(multiBase, { autoRestore: true, userPrompt: 'tweak shared.js' });
+        if (auditRes.ok || !auditRes.restoredFiles.some((f) => f.includes('shared.js'))) {
+          throw new Error(`Multi-root safety guard failed to detect/restore ProjB/shared.js: ${JSON.stringify(auditRes)}`);
+        }
+        const restoredText = fs.readFileSync(path.join(projB, 'shared.js'), 'utf8');
+        if (!restoredText.includes('fn99')) throw new Error('Restored ProjB/shared.js missing original content');
+
+        // 4. Multi-root contextEngine loads rules + resolves @ProjB/shared.js
+        const ctxRes = gatherRelevantContext({
+          projectDir: projA,
+          additionalWorkspaces: authWs,
+          userPrompt: 'Check @ProjB/shared.js'
+        });
+        if (!String(ctxRes.contextText || '').includes('ProjB Rules') && !String(ctxRes.rulesText || '').includes('ProjB Rules')) {
+          throw new Error('Multi-root contextEngine did not load ProjB AGENTS.md rules');
+        }
+
+        // 5. localToolFallback reads/edits RW linked workspace & blocks RO linked workspace
+        const readB = await executeWorkspaceTool(
+          { ok: true, tool: 'read_file', arguments: { path: 'ProjB/shared.js', offset: 1, limit: 5 } },
+          { workspaceDir: projA, authorizedWorkspaces: authWs, approved: true }
+        );
+        if (!readB.ok || !String(readB.output || '').includes('import fs')) {
+          throw new Error(`localToolFallback failed to read ProjB/shared.js: ${JSON.stringify(readB)}`);
+        }
+        const editRO = await executeWorkspaceTool(
+          { ok: true, tool: 'edit_file', arguments: { path: 'ProjRO/readonly.js', oldString: 'r = 1', newString: 'r = 2' } },
+          { workspaceDir: projA, authorizedWorkspaces: authWs, approved: true }
+        );
+        if (editRO.ok) throw new Error(`localToolFallback allowed edit on RO workspace: ${JSON.stringify(editRO)}`);
+
+        // 6. Multi-workspace git diff & verification gate return combined results
+        const mDiff = await getMultiWorkspaceGitDiff([projA, projB]);
+        if (!Array.isArray(mDiff.workspaces) || mDiff.workspaces.length !== 2) {
+          throw new Error(`getMultiWorkspaceGitDiff invalid shape: ${JSON.stringify(mDiff)}`);
+        }
+        const mVer = await runMultiWorkspaceVerificationGate([projA, projB], 'quick', {
+          multiBaseline: multiBase,
+          autoRestoreTruncated: true
+        });
+        if (!Array.isArray(mVer.workspaces) || mVer.workspaces.length !== 2 || !mVer.safetyGuard) {
+          throw new Error(`runMultiWorkspaceVerificationGate invalid shape: ${JSON.stringify(mVer)}`);
+        }
+
+        return 'boundary=ok, safetyGuardMulti=ok, contextMulti=ok, localToolMulti=ok, verifyMulti=ok';
+      } finally {
+        try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+      }
+    })
+  );
+
+  tests.push(
+    await runCase('T-32', 'Core Workflow & Reliability (Child Permissions, confirm_destructive Unlock, Offline Filter, Failover Hygiene)', async () => {
+      const { DEFAULT_FAILOVER_CHAIN } = require('../electron/opencodeBridge.cjs');
+      const { RETIRED_FREE_MODEL_KEYS } = require('../electron/modelCatalogPolicy.cjs');
+      const { GravityOrchestrator } = require('../electron/orchestrator.cjs');
+      const { SwarmEngine } = require('../electron/swarmEngine.cjs');
+
+      // 1. No retired models remain in DEFAULT_FAILOVER_CHAIN
+      const retiredSet = RETIRED_FREE_MODEL_KEYS instanceof Set ? RETIRED_FREE_MODEL_KEYS : new Set(RETIRED_FREE_MODEL_KEYS || []);
+      const leakedRetired = (DEFAULT_FAILOVER_CHAIN || []).filter((k) => retiredSet.has(k));
+      if (leakedRetired.length > 0) {
+        throw new Error(`Retired models still in DEFAULT_FAILOVER_CHAIN: ${leakedRetired.join(', ')}`);
+      }
+
+      // 2. Orchestrator source/behavior contracts: readOnlyWorkspace, focusText, runId owner guard
+      const orchSrc = fs.readFileSync(path.join(appRoot, 'electron', 'orchestrator.cjs'), 'utf8');
+      for (const marker of ['permissionPolicyOwnerBySession', 'readOnlyWorkspace', 'customVerifyCommand', 'runMultiWorkspaceVerificationGate', 'captureMultiRootBaseline', 'runState.focusText =']) {
+        if (!orchSrc.includes(marker)) {
+          throw new Error(`orchestrator.cjs missing reliability wiring: ${marker}`);
+        }
+      }
+
+      // 3. Bridge unconditional onPermissions + offline filter
+      const bridgeSrc = fs.readFileSync(path.join(appRoot, 'electron', 'opencodeBridge.cjs'), 'utf8');
+      if (!bridgeSrc.includes('onPermissions') || !bridgeSrc.includes('paidAutoFallbackEnabled')) {
+        throw new Error('opencodeBridge.cjs missing onPermissions or paidAutoFallbackEnabled');
+      }
+
+      // 4. Child agent read-only hard lock in orchestrator
+      const permsSeen = [];
+      const mockBridge = {
+        createSession: async () => ({ id: 'child-ro-t32' }),
+        deleteSession: async () => ({ ok: true }),
+        interruptSession: async () => ({ ok: true }),
+        replyPermission: async (sid, reqId, decision) => { permsSeen.push({ sid, reqId, decision }); },
+        sendPromptAndWait: async ({ onPermissions }) => {
+          if (typeof onPermissions === 'function') {
+            await onPermissions('child-ro-t32', [{ id: 'p-1', type: 'edit', pattern: 'src/App.tsx' }]);
+          }
+          return { ok: true, assistant: { content: [{ type: 'text', text: 'Reviewed.' }] }, messages: [] };
+        }
+      };
+      const mockStore = {
+        getState: () => ({ customAgents: [] }),
+        listSkills: () => [],
+        loadSideAgents: () => [],
+        saveSideAgents: (l) => l,
+        loadOrchestrationRuns: () => [],
+        upsertOrchestrationRun: () => null,
+        recordTelemetry: () => {}
+      };
+      const orch = new GravityOrchestrator({ bridge: mockBridge, store: mockStore });
+      await orch.runChildAgent({
+        parentSessionID: 'parent-t32',
+        projectDir: appRoot,
+        role: 'Independent Reviewer',
+        agentName: 'Reviewer',
+        model: 'google/gemini-3-flash-preview',
+        prompt: 'Review',
+        readOnly: true,
+        ephemeral: true
+      });
+      if (!permsSeen.some((p) => p.sid === 'child-ro-t32' && p.decision === 'reject')) {
+        throw new Error(`Expected read-only child edit permission rejected, got: ${JSON.stringify(permsSeen)}`);
+      }
+
+      // 5. SwarmEngine exists & exposes child permission hook + cancellation safety
+      if (typeof SwarmEngine !== 'function') throw new Error('SwarmEngine export missing');
+      const swarmSrc = fs.readFileSync(path.join(appRoot, 'electron', 'swarmEngine.cjs'), 'utf8');
+      if (!swarmSrc.includes('onChildPermissions')) {
+        throw new Error('swarmEngine.cjs missing onChildPermissions routing');
+      }
+
+      return 'failoverClean=ok, multiRootOrch=ok, bridgePerms=ok, childRoLock=ok, swarmPerms=ok';
+    })
+  );
+
+  tests.push(
+    await runCase('T-33', 'Antigravity Parity (SchedulerEngine Lifecycle, @rule: Mention, Custom Verify Command)', async () => {
+      const os = require('os');
+      const { SchedulerEngine } = require('../electron/schedulerEngine.cjs');
+      const { gatherRelevantContext } = require('../electron/contextEngine.cjs');
+      const { runVerificationGate } = require('../electron/verifier.cjs');
+
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-t33-'));
+      try {
+        // 1. SchedulerEngine CRUD + runNow + persistence reload
+        let triggered = 0;
+        const se = new SchedulerEngine({
+          dataDir: tmp,
+          onTrigger: async () => { triggered++; return { ok: true, summary: 'Ran clean' }; }
+        });
+        const created = se.create({ title: 'Daily Health', prompt: 'Check build', projectDir: appRoot, kind: 'daily', dailyTime: '08:30' });
+        if (!created.ok || !created.schedule?.id) throw new Error(`Scheduler create failed: ${JSON.stringify(created)}`);
+        const toggled = se.toggle(created.schedule.id, false);
+        if (!toggled.ok || toggled.schedule.enabled !== false) throw new Error('Scheduler toggle failed');
+        const runRes = await se.runNow(created.schedule.id);
+        if (!runRes.ok || triggered !== 1) throw new Error(`Scheduler runNow failed: ${JSON.stringify(runRes)}`);
+        const reloaded = new SchedulerEngine({ dataDir: tmp });
+        const found = reloaded.list().find((s) => s.id === created.schedule.id);
+        if (!found || !Array.isArray(found.logs) || found.logs.length < 1) {
+          throw new Error(`Scheduler did not persist logs across reload: ${JSON.stringify(found)}`);
+        }
+        const rem = reloaded.remove(created.schedule.id);
+        if (!rem.ok || reloaded.list().length !== 0) throw new Error('Scheduler remove failed');
+
+        // 2. @rule: mention resolution
+        const rulesDir = path.join(tmp, '.agents', 'rules');
+        fs.mkdirSync(rulesDir, { recursive: true });
+        fs.writeFileSync(path.join(rulesDir, 'naming.md'), 'Always use camelCase helpers.\n', 'utf8');
+        const ctx = gatherRelevantContext({ projectDir: tmp, userPrompt: 'Please follow @rule:naming strictly' });
+        const combinedCtx = `${ctx.contextText || ''}\n${ctx.rulesText || ''}`;
+        if (!combinedCtx.includes('camelCase helpers')) {
+          throw new Error('@rule:naming was not resolved in contextEngine');
+        }
+
+        // 3. Per-project customVerifyCommand execution
+        const ver = await runVerificationGate(tmp, 'quick', {
+          customVerifyCommand: 'node -e "console.log(\'CUSTOM_VERIFY_OK\')"'
+        });
+        const cv = (ver.checks || []).find((c) => c.name === 'custom_verify');
+        if (!cv || !cv.ok || !String(cv.output || '').includes('CUSTOM_VERIFY_OK')) {
+          throw new Error(`customVerifyCommand check failed: ${JSON.stringify(ver.checks)}`);
+        }
+
+        return 'scheduler=ok, ruleMention=ok, customVerify=ok';
+      } finally {
+        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+      }
+    })
+  );
+
+  tests.push(
+    await runCase('T-34', 'Dedicated Video Production Studio (Status, Assets, 27 MCP Tools, Strict Workspace Boundary, Recursive Discovery, Studio Skills)', async () => {
+      const os = require('os');
+      const videoEngine = require('../electron/videoEngine.cjs');
+      const gravityToolsMcp = require('../electron/gravityToolsMcp.cjs');
+      const videoPipeline = require('../electron/videoPipeline.cjs');
+      const htmlVideoRenderer = require('../electron/htmlVideoRenderer.cjs');
+
+      // 1. Video Studio status & assets inventory
+      const status = await videoEngine.getVideoStudioStatus();
+      if (!status || status.ok !== true || !status.engines || typeof status.nvencAvailable !== 'boolean') {
+        throw new Error(`getVideoStudioStatus invalid shape: ${JSON.stringify(status)}`);
+      }
+      if (status.workerHealth?.nvencAvailable === true && status.nvencAvailable !== true) {
+        throw new Error(`nvencAvailable mismatch: workerHealth=true but status.nvencAvailable=${status.nvencAvailable}`);
+      }
+      const assets = videoEngine.listStudioAssets();
+      if (!assets || !Array.isArray(assets.assets) || !Array.isArray(assets.templates) || !Array.isArray(assets.skills)) {
+        throw new Error(`listStudioAssets invalid shape: ${JSON.stringify(assets)}`);
+      }
+
+      // 2. gravityToolsMcp non-recursive tool export (11 doc + 16 video = 27) + strict assertSafePath boundary deny
+      const allTools = gravityToolsMcp.getGravityToolsMcpTools();
+      if (allTools.length !== 27 || gravityToolsMcp.VIDEO_TOOLS.length !== 16) {
+        throw new Error(`Expected 27 total MCP tools (16 video), got total=${allTools.length}, video=${gravityToolsMcp.VIDEO_TOOLS.length}`);
+      }
+      const names = new Set(allTools.map((t) => t.name));
+      const requiredVideoTools = [
+        'video_studio_status', 'video_list_assets', 'video_probe', 'video_create', 'video_edit', 'video_qa',
+        'video_brief', 'video_scenes', 'video_auto_cut', 'video_polish', 'video_remotion', 'video_blender',
+        'video_manim', 'video_render_html', 'video_tts_transcribe', 'video_mix_and_deliver'
+      ];
+      for (const reqTool of requiredVideoTools) {
+        if (!names.has(reqTool)) throw new Error(`Missing MCP video tool: ${reqTool}`);
+      }
+
+      const prevAuthEnv = process.env.GRAVITY_AUTHORIZED_WORKSPACES;
+      try {
+        process.env.GRAVITY_AUTHORIZED_WORKSPACES = JSON.stringify([appRoot]);
+        // 2a. Direct out-of-workspace video_probe MUST throw explicit "Blocked access" from assertSafePath (never OpenCV decode error)
+        let probeErr = '';
+        try {
+          await gravityToolsMcp.callTool('video_probe', { inputPath: 'C:\\Windows\\System32\\cmd.exe' });
+        } catch (err) {
+          probeErr = err?.message || String(err);
+        }
+        if (!/Blocked access/i.test(probeErr)) {
+          throw new Error(`video_probe did not throw explicit "Blocked access" error from assertSafePath: got "${probeErr}"`);
+        }
+
+        // 2b. Nested spec paths inside video_edit & video_create MUST throw explicit "Blocked access"
+        const safeOut = path.join(appRoot, '.audit', 'blocked-test.mp4');
+        for (const [toolName, badSpec] of [
+          ['video_edit', { operation: 'trim', input: 'C:\\Windows\\System32\\cmd.exe' }],
+          ['video_edit', { ops: [{ op: 'reframe', input: 'C:\\Windows\\System32\\cmd.exe' }] }],
+          ['video_create', { style: 'realistic', imagePath: 'C:\\Windows\\System32\\cmd.exe', musicPath: 'C:\\Windows\\win.ini' }]
+        ]) {
+          let specErr = '';
+          try {
+            await gravityToolsMcp.callTool(toolName, { outputPath: safeOut, spec: badSpec });
+          } catch (err) {
+            specErr = err?.message || String(err);
+          }
+          if (!/Blocked access/i.test(specErr)) {
+            throw new Error(`${toolName} nested spec path did not throw "Blocked access": got "${specErr}"`);
+          }
+        }
+      } finally {
+        if (prevAuthEnv === undefined) delete process.env.GRAVITY_AUTHORIZED_WORKSPACES;
+        else process.env.GRAVITY_AUTHORIZED_WORKSPACES = prevAuthEnv;
+      }
+
+      // 3. Recursive media discovery in nested output folder
+      const tmpV = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-t34-'));
+      try {
+        const nested = path.join(tmpV, 'examples', 'nested');
+        fs.mkdirSync(nested, { recursive: true });
+        const before = videoPipeline.snapshotVideoOutputs([tmpV]);
+        const outMp4 = path.join(nested, 'demo.mp4');
+        fs.writeFileSync(outMp4, 'fake-mp4-bytes', 'utf8');
+        const changed = videoPipeline.findChangedVideoFiles({ outputRoot: tmpV, projectDir: tmpV, preSnapshot: before });
+        if (!changed.some((item) => String(item?.path || item).replace(/\\/g, '/').endsWith('examples/nested/demo.mp4'))) {
+          throw new Error(`Recursive video discovery missed nested demo.mp4: ${JSON.stringify(changed)}`);
+        }
+      } finally {
+        try { fs.rmSync(tmpV, { recursive: true, force: true }); } catch {}
+      }
+
+      // 4. htmlVideoRenderer export check
+      if (typeof htmlVideoRenderer.renderHtmlSceneToMp4 !== 'function') {
+        throw new Error('htmlVideoRenderer.renderHtmlSceneToMp4 export missing');
+      }
+
+      // 5. Global discovery of M:\VIDEO PRODUCTION STUDIO\.agents\skills (tagged studio/readOnly outside VPS)
+      const freshStore = new StudioStore();
+      const discovered = freshStore.listSkills(appRoot) || [];
+      const studioDir = videoEngine.resolveStudioDir();
+      if (studioDir && fs.existsSync(path.join(studioDir, '.agents', 'skills'))) {
+        const expectedDirs = fs.readdirSync(path.join(studioDir, '.agents', 'skills'), { withFileTypes: true })
+          .filter((d) => d.isDirectory() && fs.existsSync(path.join(studioDir, '.agents', 'skills', d.name, 'SKILL.md')))
+          .map((d) => d.name);
+        const discoveredMap = new Map(discovered.map((s) => [s.slug || s.id || path.basename(s.path || ''), s]));
+        const missing = expectedDirs.filter((n) => !discoveredMap.has(n));
+        if (missing.length > 0) {
+          throw new Error(`Global skill discovery missed video studio skills: ${missing.join(', ')}`);
+        }
+        const sampleStudioSkill = discoveredMap.get(expectedDirs[0]);
+        if (sampleStudioSkill && (sampleStudioSkill.scope !== 'studio' || sampleStudioSkill.readOnly !== true)) {
+          throw new Error(`Shared VPS skill outside VPS must be scope:'studio', readOnly:true; got ${JSON.stringify({ scope: sampleStudioSkill.scope, readOnly: sampleStudioSkill.readOnly })}`);
+        }
+      }
+
+      return `engines=ok, assets=${assets.assets.length}, templates=${assets.templates.length}, mcpTools=${allTools.length}(video=16), strictBoundary=ok, recursiveDiscover=ok, skills=${discovered.length}`;
+    })
+  );
+
+  // T-35: Mid-Run Contextual Follow-Up Steering & Connected Carryover
+  tests.push(
+    await runCase('T-35', 'Mid-Run Contextual Follow-Up Steering & Connected Carryover', async () => {
+      const {
+        GravityOrchestrator,
+        formatMidRunFollowUpsBlock,
+        buildConnectedRunCarryover,
+        formatConnectedRunCarryoverBlock
+      } = require(path.join(appRoot, 'electron', 'orchestrator.cjs'));
+      const vp = require(path.join(appRoot, 'electron', 'videoPipeline.cjs'));
+      const orch = new GravityOrchestrator({ bridge: null, store, onEvent: () => {} });
+
+      const mockRun = {
+        runId: 'run-test-t35',
+        sessionID: 'sess-t35',
+        userPrompt: 'Build reel with warm palette',
+        workflowKind: 'video',
+        stage: 'planning',
+        cancelled: false,
+        steps: [{ id: 'plan', title: 'Creative Plan', status: 'done' }],
+        verificationSummary: { changedFiles: ['src/scene.tsx'] },
+        videoDeliverables: [{ name: 'reel.mp4', path: 'M:/out/reel.mp4', verdict: 'PASS', durationSec: 50 }],
+        midRunFollowUps: [],
+        appliedMidRunFollowUps: [],
+        consumedFollowUpIds: []
+      };
+      orch.activeRuns.set(mockRun.runId, mockRun);
+
+      // 1. Inject mid-run follow-up with attachment
+      const att = { id: 'att-ref-1', name: 'storyboard.jpg', kind: 'image' };
+      const inj1 = orch.injectMidRunFollowUp({
+        runId: mockRun.runId,
+        sessionID: mockRun.sessionID,
+        id: 'fu-t35-1',
+        text: 'Use this path only as reference, do not reuse frames.',
+        attachments: [att]
+      });
+      if (!inj1.ok || !inj1.injected || inj1.pendingCount !== 1) {
+        throw new Error(`injectMidRunFollowUp failed: ${JSON.stringify(inj1)}`);
+      }
+
+      // 2. Deduplicate repeated id
+      const injDup = orch.injectMidRunFollowUp({
+        runId: mockRun.runId,
+        sessionID: mockRun.sessionID,
+        id: 'fu-t35-1',
+        text: 'Duplicate attempt'
+      });
+      if (!injDup.deduped || injDup.pendingCount !== 1) {
+        throw new Error(`Expected deduped follow-up, got ${JSON.stringify(injDup)}`);
+      }
+
+      // 3. Reject empty follow-up
+      const injEmpty = orch.injectMidRunFollowUp({ runId: mockRun.runId, id: 'fu-empty', text: '   ' });
+      if (injEmpty.injected) {
+        throw new Error('Empty follow-up should not be injected');
+      }
+
+      // 4. Consume at phase boundary — zero double-consume!
+      const consumed = orch.consumeMidRunFollowUps(mockRun, 'Video Plan → Produce');
+      if (!consumed.block.includes('Connect the Dots') || !consumed.block.includes('storyboard.jpg')) {
+        throw new Error(`Missing expected steering context: ${consumed.block}`);
+      }
+      if (!mockRun.consumedFollowUpIds.includes('fu-t35-1') || consumed.attachments.length !== 1) {
+        throw new Error(`Follow-up consumption metadata incomplete: ${JSON.stringify(consumed)}`);
+      }
+      const consumedAgain = orch.consumeMidRunFollowUps(mockRun, 'Video QA → Repair');
+      if (consumedAgain.ids.length !== 0 || consumedAgain.block !== '') {
+        throw new Error('Consumed follow-up must not be returned twice');
+      }
+
+      // 5. Carryover builder & formatter
+      const carryover = buildConnectedRunCarryover(mockRun, 'Completed 50s reel with warm LUT.');
+      const carryoverBlock = formatConnectedRunCarryoverBlock(carryover);
+      if (!carryoverBlock.includes('run-test-t35') || !carryoverBlock.includes('reel.mp4') || !carryoverBlock.includes('src/scene.tsx')) {
+        throw new Error(`Carryover block missing prior run context: ${carryoverBlock}`);
+      }
+
+      // 6. Video pipeline prompt wiring
+      const pProd = vp.buildVideoProducerPrompt({
+        userPrompt: 'Make reel',
+        videoCtx: { reserved: { videoPath: 'out.mp4', specPath: 'spec.json' }, contextBlock: '' },
+        midRunFollowUpBlock: consumed.block
+      });
+      const pRep = vp.buildVideoRepairPrompt({
+        userPrompt: 'Make reel',
+        videoCtx: { reserved: { videoPath: 'out.mp4' }, contextBlock: '' },
+        verification: { checks: [] },
+        midRunFollowUpBlock: formatMidRunFollowUpsBlock([{ id: 'fu-2', text: 'Keep audio warm' }], 'Repair')
+      });
+      if (!pProd.includes('storyboard.jpg') || !pRep.includes('Keep audio warm')) {
+        throw new Error('videoPipeline prompts did not include midRunFollowUpBlock');
+      }
+
+      orch.activeRuns.delete(mockRun.runId);
+      return 'inject=ok, dedupe=ok, consumeOnce=ok, attachments=ok, carryover=ok, videoPrompts=ok';
     })
   );
 

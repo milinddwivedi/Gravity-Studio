@@ -17,14 +17,12 @@ const { runPreActionHooks, runPostActionHooks } = require('./hooksEngine.cjs');
 const { EXCLUDED_MODEL_KEYS, isExcludedModelKey } = require('./modelCatalogPolicy.cjs');
 const { checkOllamaActiveModel } = require('./ollamaManager.cjs');
 const fileSafetyGuard = require('./fileSafetyGuard.cjs');
+const { extractErrorText, classifyProviderError } = require('./providerAdapter.cjs');
+const { modelSupportsVision } = require('./attachmentProcessor.cjs');
 
 const DEFAULT_FAILOVER_CHAIN = [
-  { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash Free' },
-  { providerID: 'opencode', id: 'subq-savant-1.4-free', label: 'SubQ Savant 1.4 Free' },
-  { providerID: 'opencode', id: 'mimo-v2.6-flash-free', label: 'MiMo V2.6 Flash Free' },
   { providerID: 'opencode', id: 'muse-ember-1.1-free', label: 'Muse Ember 1.1 Free' },
   { providerID: 'opencode', id: 'nemotron-3.5-lightning-free', label: 'Nemotron 3.5 Lightning Free' },
-  { providerID: 'opencode', id: 'nemotron-3.5-super-vl-free', label: 'Nemotron 3.5 Super VL Free' },
   { providerID: 'opencode', id: 'flint-v1.1-free', label: 'Flint 1.1 Free' },
   { providerID: 'opencode', id: 'hy4-flash-free', label: 'HY4 Flash Free' },
   { providerID: 'opencode', id: 'iceman-free', label: 'Iceman Free' },
@@ -79,7 +77,7 @@ function resolveOpencodeCli() {
 }
 
 function parseModelRef(modelStr) {
-  if (!modelStr) return { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' };
+  if (!modelStr) return { providerID: 'opencode', id: 'muse-ember-1.1-free' };
   if (typeof modelStr === 'object' && modelStr.providerID && modelStr.id) {
     return { providerID: modelStr.providerID, id: modelStr.id };
   }
@@ -127,7 +125,8 @@ function fingerprintMessages(messages, existingIds) {
           reasoning.length,
           reasoning.slice(-32),
           output.length,
-          part.state?.error ? String(part.state.error).slice(0, 48) : ''
+          part.state?.metadata?.error ? 'metaerr' : '',
+          part.state?.error ? extractErrorText(part.state.error).slice(0, 48) : ''
         ].join(':');
       }).join('|');
       return `${message.id}:${message.time?.updated || ''}:${message.time?.completed || ''}:${message.retry?.attempt || 0}:${parts}`;
@@ -205,7 +204,9 @@ function describeToolActivity(message, part, index = 0) {
   const command = String(input.command || input.cmd || '').trim();
   const description = String(input.description || '').trim();
   const rawStatus = String(state.status || '').toLowerCase();
-  const status = state.error || /error|fail/.test(rawStatus)
+  const errText = extractErrorText(state.error);
+  const metaErr = state.metadata?.error === true;
+  const status = errText || metaErr || /error|fail/.test(rawStatus)
     ? 'error'
     : /running|streaming|pending/.test(rawStatus)
       ? 'running'
@@ -229,15 +230,17 @@ function describeToolActivity(message, part, index = 0) {
     : state.output
       ? JSON.stringify(state.output)
       : '';
-  const result = String(state.error || rawOutput || (status === 'done' ? 'Completed' : '')).slice(0, 1000);
+  const result = String(errText || rawOutput || (status === 'done' ? 'Completed' : metaErr ? 'Tool reported an error.' : '')).slice(0, 1000);
   const technicalDetails = command || JSON.stringify(input, null, 2).slice(0, 1600);
   return {
     id: `${message?.id || 'assistant'}:${part?.id || index}`,
+    name: String(part?.name || 'tool'),
     title: String(title).slice(0, 180),
     status,
     target: target || undefined,
     technicalDetails,
     result,
+    ...(errText || metaErr ? { error: errText || 'Tool reported an error.' } : {}),
     startedAt: Number(state.time?.start || state.time?.created || Date.now()),
     updatedAt: Date.now(),
     ...(status === 'running' ? {} : { completedAt: Number(state.time?.end || Date.now()) })
@@ -823,8 +826,15 @@ class OpencodeBridge {
         testedAt: profile?.testedAt || null,
         testedCapabilities: profile?.capabilities || null,
         capabilityScore: profile?.scores || null,
-          rank: meta?.rank || (isOffline ? 65 : 50),
-          ...(modelCapabilities || {})
+        vision: Boolean(
+          modelCapabilities?.vision === true ||
+            isGoogle ||
+            key === 'opencode/deepseek-v4.1-flash-free' ||
+            key === 'opencode/mimo-v2.6-flash-free' ||
+            key === 'opencode/nemotron-3.5-super-vl-free'
+        ),
+        rank: meta?.rank || (isOffline ? 65 : 50),
+        ...(modelCapabilities || {})
       });
     };
 
@@ -1384,6 +1394,12 @@ class OpencodeBridge {
         this.getPermissions(sessionID).catch(() => [])
       ]);
 
+      if (Array.isArray(permissions) && permissions.length > 0 && typeof opts.onPermissions === 'function') {
+        try {
+          await opts.onPermissions(sessionID, permissions);
+        } catch {}
+      }
+
       if (emitSessionUpdates) {
         this.onEvent({
           type: 'session-messages-updated',
@@ -1716,15 +1732,18 @@ class OpencodeBridge {
     onActivity = null,
     onProgress = null,
     onModelChange = null,
+    onPermissions = null,
     networkPreference = 'either',
     allowPaidModels = false,
+    paidAutoFallbackEnabled = false,
     safetyGuard = null
   }) {
     const currentModel = parseModelRef(model);
     const requestedTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : null;
-    const candidates = [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];
-
-    const reqIsOffline = currentModel.providerID === 'ollama' || networkPreference === 'offline';
+    const reqIsOffline = networkPreference === 'offline' || currentModel.providerID === 'ollama';
+    const candidates = reqIsOffline && currentModel.providerID !== 'ollama'
+      ? []
+      : [{ ...currentModel, label: `${currentModel.providerID}/${currentModel.id}` }];
     const allowLocalBackups = networkPreference !== 'online';
     if (autoFailover) {
       const loadedProfiles = loadProfiles();
@@ -1782,15 +1801,49 @@ class OpencodeBridge {
       }
     }
 
-    const orderedCandidates = candidates
+    const hasVisualFiles = Array.isArray(files) && files.some((f) => typeof f?.uri === 'string' && /^data:(?:image\/|application\/pdf)/i.test(f.uri));
+    const filteredCandidates = reqIsOffline
+      ? candidates.filter((c) => c.providerID === 'ollama')
+      : candidates;
+    if (reqIsOffline && filteredCandidates.length === 0) {
+      let localFallbackTag = 'qwen3-coder:30b';
+      try {
+        const status = await fetchOllamaTags(1500);
+        const found = (status.models || [])
+          .map((m) => String(m.name || '').trim())
+          .filter((tag) => tag && !isExcludedModelKey(`ollama/${tag}`));
+        if (found.length > 0) {
+          localFallbackTag = found.includes('qwen3-coder:30b') ? 'qwen3-coder:30b' : found[0];
+        } else {
+          return {
+            ok: false,
+            error: 'Offline-only mode is enabled, but no local Ollama model is installed or reachable. Start Ollama or switch network preference.',
+            messages: [],
+            model: currentModel,
+            attemptedModels: []
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          error: 'Offline-only mode is enabled, but local Ollama is not responding. Start Ollama or switch network preference.',
+          messages: [],
+          model: currentModel,
+          attemptedModels: []
+        };
+      }
+      filteredCandidates.push({ providerID: 'ollama', id: localFallbackTag, label: `Offline PC (${localFallbackTag})` });
+    }
+    const orderedCandidates = filteredCandidates
       .map((c, idx) => {
         const key = `${c.providerID}/${c.id}`;
         const isOff = c.providerID === 'ollama';
         const cooling = this.isModelCoolingDown(key);
         const bucket = !reqIsOffline && isOff ? (cooling ? 3 : 2) : cooling ? 1 : 0;
-        return { c, idx, bucket };
+        const visionRank = hasVisualFiles && idx > 0 ? (modelSupportsVision(key) ? 0 : 1) : 0;
+        return { c, idx, bucket, visionRank };
       })
-      .sort((a, b) => a.bucket - b.bucket || a.idx - b.idx)
+      .sort((a, b) => a.bucket - b.bucket || a.visionRank - b.visionRank || a.idx - b.idx)
       .map((r) => r.c);
 
     const turnGroupId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1889,11 +1942,18 @@ class OpencodeBridge {
             model: candidateKey,
             label: candidate.label
           });
+          let candidateFiles = files;
+          if (hasVisualFiles && !modelSupportsVision(candidateKey)) {
+            candidateFiles = (Array.isArray(files) ? files : []).filter(
+              (f) => !(typeof f?.uri === 'string' && /^data:(?:image\/|application\/pdf)/i.test(f.uri))
+            );
+            candidateText = `[Note: Failover backup model "${candidate.label}" is text-only, so raw image/PDF binaries were withheld. Rely on the extracted text, tables, and offline OCR already provided inside <attached_files>.]\n\n${candidateText}`;
+          }
           aggMetrics.modelCallCount += 1;
           await this.sendPrompt({
             sessionID,
             text: candidateText,
-            files,
+            files: candidateFiles,
             skills,
             metadata: {
               ...(metadata || {}),
@@ -1912,6 +1972,7 @@ class OpencodeBridge {
             modelKey: candidateKey,
             onActivity,
             onProgress,
+            onPermissions,
             safetyGuard
           });
           mergeTurnMetrics(initialResult.metrics);
@@ -2018,7 +2079,9 @@ class OpencodeBridge {
                 isChildSession,
                 modelKey: candidateKey,
                 onActivity,
-                onProgress
+                onProgress,
+                onPermissions,
+                safetyGuard
               });
               if (isAbortedError(turnResult.error) || isCancelled?.()) {
                 return { ok: false, aborted: true, error: 'Stopped by user', messages: turnResult.messages, model: candidate };
@@ -2113,7 +2176,8 @@ class OpencodeBridge {
             const atCloudEnd =
               i === orderedCandidates.length - 1 ||
               orderedCandidates[i + 1]?.providerID === 'ollama';
-            if (autoFailover && allowPaidModels && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
+            const canAttemptPaidFallback = Boolean(allowPaidModels || paidAutoFallbackEnabled);
+            if (autoFailover && canAttemptPaidFallback && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
               triedPaidFallback = true;
               const paidRot = await this.onGoogleQuotaExhausted({
                 error: errForCooldown,
@@ -2122,7 +2186,7 @@ class OpencodeBridge {
               }).catch(() => null);
               if (paidRot?.switched) {
                 this.clearProviderCooldowns('google');
-                const bestPaid = this.getBestGoogleModels(1)[0] || {
+                const bestPaid = this.getBestGoogleModels(1, { allowPaidModels: true })[0] || {
                   providerID: 'google',
                   id: 'gemini-4-neon'
                 };
@@ -2163,7 +2227,11 @@ class OpencodeBridge {
           }
           this.markModelUnhealthy(candidateKey, getCooldownForError(err));
           lastError = err;
-          if (i > 0 && /timed out|timeout|stopped making progress|did not finish within/i.test(String(err?.message || err))) {
+          if (
+            i > 0 &&
+            (!autoFailover || i === orderedCandidates.length - 1) &&
+            classifyProviderError(err).category === 'timeout'
+          ) {
             return {
               ok: false,
               error: err.message || String(err),
@@ -2193,7 +2261,8 @@ class OpencodeBridge {
           const atCloudEnd =
             i === orderedCandidates.length - 1 ||
             orderedCandidates[i + 1]?.providerID === 'ollama';
-          if (autoFailover && allowPaidModels && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
+          const canAttemptPaidFallbackCatch = Boolean(allowPaidModels || paidAutoFallbackEnabled);
+          if (autoFailover && canAttemptPaidFallbackCatch && !reqIsOffline && atCloudEnd && !triedPaidFallback && this.onGoogleQuotaExhausted) {
             triedPaidFallback = true;
             const paidRot = await this.onGoogleQuotaExhausted({
               error: err,
@@ -2202,7 +2271,7 @@ class OpencodeBridge {
             }).catch(() => null);
             if (paidRot?.switched) {
               this.clearProviderCooldowns('google');
-              const bestPaid = this.getBestGoogleModels(1)[0] || {
+              const bestPaid = this.getBestGoogleModels(1, { allowPaidModels: true })[0] || {
                 providerID: 'google',
                 id: 'gemini-4-neon'
               };
@@ -2246,19 +2315,17 @@ function isRetiredModelError(err) {
 
 function isQuotaOrAuthError(err) {
   if (!err) return false;
-  if (typeof err === 'object') {
-    if (err.type === 'provider.free-limit' || err.type === 'provider.rate-limit' || [401, 403, 429].includes(Number(err.status))) {
-      return true;
-    }
+  const classified = classifyProviderError(err);
+  if (classified.category === 'quota' || classified.category === 'rate_limit' || classified.category === 'auth') {
+    return true;
   }
   const msg = typeof err === 'string' ? err : JSON.stringify(err);
-  return /free usage limit|FreeUsageLimitError|RESOURCE_EXHAUSTED|quota|rate limit|429|401|403|API key/i.test(
-    msg
-  );
+  return /free usage limit|FreeUsageLimitError|RESOURCE_EXHAUSTED|quota|rate limit|429|401|403|API key/i.test(msg);
 }
 
 function isAbortedError(err) {
   if (!err) return false;
+  if (classifyProviderError(err).category === 'cancelled') return true;
   if (typeof err === 'object' && err.type === 'aborted') return true;
   const hay = typeof err === 'string' ? err : JSON.stringify(err);
   return /"type"\s*:\s*"aborted"|step interrupted|aborted|cancelled by user/i.test(hay);

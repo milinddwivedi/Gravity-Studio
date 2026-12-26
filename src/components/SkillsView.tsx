@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Copy, Eye, Plus, Search, Sparkles, Trash2, Wrench, X } from 'lucide-react';
+import { BookmarkCheck, Check, ChevronDown, ChevronRight, Copy, Eye, Plus, Search, Sparkles, Trash2, Wrench, X } from 'lucide-react';
 import type { SkillItem } from '../types';
 
 interface SkillsViewProps {
@@ -10,12 +10,14 @@ interface SkillsViewProps {
   onRefreshSkills: () => void;
   autoSkills: boolean;
   onToggleAutoSkills: () => void;
+  onOpenLearnModal?: () => void;
 }
 
 type FilterTab = 'mine' | 'project' | 'global' | 'attached' | 'plugin';
 
 function friendlyScopeBadge(sk: SkillItem): string {
   if (sk.scope === 'project') return 'This Project';
+  if (sk.scope === 'studio') return sk.sourceLabel || 'Video Studio';
   if (sk.scope === 'plugin') {
     const label = sk.sourceLabel || sk.pluginName || 'Plugin';
     return label.startsWith('Plugin:') ? label : `Plugin: ${label}`;
@@ -30,7 +32,8 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
   projectDir,
   onRefreshSkills,
   autoSkills,
-  onToggleAutoSkills
+  onToggleAutoSkills,
+  onOpenLearnModal
 }) => {
   const [filter, setFilter] = useState<FilterTab>('mine');
   const [search, setSearch] = useState('');
@@ -56,9 +59,9 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
   }, [inspectSkill]);
 
   const counts = {
-    mine: skills.filter((s) => s.scope === 'project' || s.scope === 'global' || s.scope === 'antigravity').length,
+    mine: skills.filter((s) => s.scope === 'project' || s.scope === 'global' || s.scope === 'antigravity' || s.scope === 'studio').length,
     project: skills.filter((s) => s.scope === 'project').length,
-    global: skills.filter((s) => s.scope === 'global' || s.scope === 'antigravity').length,
+    global: skills.filter((s) => s.scope === 'global' || s.scope === 'antigravity' || s.scope === 'studio').length,
     attached: skills.filter((s) => attachedSkillIds.includes(s.slug)).length,
     plugin: skills.filter((s) => s.scope === 'plugin').length
   };
@@ -75,8 +78,8 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
       );
     }
     if (filter === 'attached') return attachedSkillIds.includes(sk.slug);
-    if (filter === 'mine') return sk.scope === 'project' || sk.scope === 'global' || sk.scope === 'antigravity';
-    if (filter === 'global') return sk.scope === 'global' || sk.scope === 'antigravity';
+    if (filter === 'mine') return sk.scope === 'project' || sk.scope === 'global' || sk.scope === 'antigravity' || sk.scope === 'studio';
+    if (filter === 'global') return sk.scope === 'global' || sk.scope === 'antigravity' || sk.scope === 'studio';
     if (filter === 'project') return sk.scope === 'project';
     if (filter === 'plugin') return sk.scope === 'plugin';
     return true;
@@ -172,6 +175,17 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
             <Sparkles size={13} />
             Auto Skills: {autoSkills ? 'ON' : 'OFF'}
           </button>
+          {onOpenLearnModal && (
+            <button
+              className="m3-btn m3-btn-tonal"
+              style={{ height: 34, fontSize: 12.5 }}
+              onClick={onOpenLearnModal}
+              title="View and manage rules, memories, and skills saved via /learn"
+            >
+              <BookmarkCheck size={14} />
+              Learned Rules &amp; Memory
+            </button>
+          )}
           <button className="m3-btn m3-btn-filled" style={{ height: 34, fontSize: 12.5 }} onClick={startCreate}>
             <Plus size={15} />
             Add Skill

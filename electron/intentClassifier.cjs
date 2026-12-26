@@ -30,8 +30,14 @@ const INVESTIGATE_RX =
 const ACTION_FIX_OR_BUILD_RX =
   /\b(?:fix|build|create|add|edit|update|change|modify|implement|refactor|wire|upgrade|enhance|install|write|design|replicate|solve|resolve|apply|replace|rename|move|setup|configure|connect|polish|optimize|swap|switch|tweak|adjust|relabel|reword|restyle|convert|push|commit|publish|run|execute|package|export|generate|test|open|navigate|should\s+say|should\s+be|and\s+fix|then\s+fix|also\s+fix|fix\s+(?:it|them|this|that|the\s+bug|the\s+issue|any\s+errors?))\b/i;
 
+const DELIVERABLE_ACTION_RX =
+  /\b(?:(?:and|then|also|to)\s+)?(?:create|generate|export|produce|build|make|render|animate|save|write|modify|edit|update|trim|cut|merge|concat|stitch|reframe|convert|caption|subtitle|output|append|add\s+(?:a\s+)?(?:new\s+)?(?:sheet|tab|section|column|page|summary\s+sheet|chart|table|music|voiceover|captions?|subtitles?|watermark|overlay))\s+[\s\S]{0,65}\b(?:pdf|docx|word|xlsx|xlsm|excel|workbook|spreadsheet|csv|tsv|report|file|document|deck|pptx|presentation|html|markdown|md|json|zip|script|code|copy|sheet|tab|video|mp4|webm|mov|gif|animation|reel|short|clip|subtitles?|captions?|voiceover|music)\b/i;
+
+const CLARIFICATION_ONLY_RX =
+  /\b(?:clarify|clarification|confused\s+about|what\s+is\s+ambiguous|ask\s+me\s+(?:\d+\s+)?questions?|before\s+modifying|before\s+editing|before\s+building)\b/i;
+
 const COMPLEX_EXEC_RX =
-  /\b(?:build\s+(?:a\s+)?(?:new|full|complete)?\s*(?:app|application|website|dashboard|feature|system|api|service)|build\s+(?:this|the|my|our)\s+(?:app|application|project|website|dashboard)|package\s+[\s\S]{0,60}(?:\.exe|executable|installer|windows\s+app|portable)|(?:create|generate|export)\s+[\s\S]{0,60}\b(?:pdf|excel|xlsx|docx|workbook)\b[\s\S]{0,60}\band\b|improve\s+(?:this|the)\s+(?:dashboard|app|application|architecture|ui|codebase)|multi[\s-]?file|multiple\s+files?|across\s+(?:the\s+|multiple\s+)?(?:project|files?|codebase)|refactor|migrate|migration|implement\s+(?:a\s+)?(?:new\s+)?(?:feature|system|flow|auth|pipeline)|investigate\s+[\s\S]{0,120}\band\s+fix|find\s+why\s+[\s\S]{0,120}\band\s+fix)\b/i;
+  /\b(?:from\s+scratch|build\s+(?:a\s+)?(?:new|full|complete|universal|comprehensive|modular)?\s*(?:app|application|website|dashboard|feature|system|api|service|studio|ecosystem|skill\s+library|project)|build\s+(?:this|the|my|our)\s+(?:app|application|project|website|dashboard|studio|ecosystem)|create\s+(?:a\s+|the\s+)?(?:new\s+)?(?:complete|full|universal|comprehensive)?\s*(?:project|app|application|studio|ecosystem|skill\s+library)|package\s+[\s\S]{0,60}(?:\.exe|executable|installer|windows\s+app|portable)|(?:create|generate|export)\s+[\s\S]{0,60}\b(?:pdf|excel|xlsx|docx|workbook)\b[\s\S]{0,60}\band\b|improve\s+(?:this|the)\s+(?:dashboard|app|application|architecture|ui|codebase)|multi[\s-]?file|multiple\s+files?|across\s+(?:the\s+|multiple\s+)?(?:project|files?|codebase)|refactor|migrate|migration|implement\s+(?:a\s+)?(?:new\s+)?(?:feature|system|flow|auth|pipeline)|investigate\s+[\s\S]{0,120}\band\s+fix|find\s+why\s+[\s\S]{0,120}\band\s+fix)\b/i;
 
 const QUICK_EXEC_RX =
   /\b(?:swap|relabel|reword|restyle|rename|tweak|adjust|typo|run\s+(?:the\s+)?(?:tests?|verify|build|typecheck|checks?)|verify\s+(?:the\s+)?build|change\s+(?:the\s+)?(?:text|label|icon|title|heading|color|button)|should\s+say|should\s+be)\b/i;
@@ -148,11 +154,13 @@ function classifyIntent(userPrompt, opts = {}) {
   // Hypothetical questions & "explain how to..." MUST remain read-only
   const startsAsExplain = EXPLAIN_HOW_TO_RX.test(raw);
   const isHypothetical = HYPOTHETICAL_RX.test(lower);
+  const hasDeliverableAction = !explicitReadOnly && !CLARIFICATION_ONLY_RX.test(raw) && DELIVERABLE_ACTION_RX.test(strippedLower);
   const hasExplicitActionAfterExplain =
     startsAsExplain &&
-    /\b(?:and\s+(?:fix|edit|update|change|apply|implement|build|add)|then\s+(?:fix|edit|update|change|apply|implement|build|add))\b/i.test(
-      strippedLower
-    );
+    (hasDeliverableAction ||
+      /\b(?:and\s+(?:fix|edit|update|change|apply|implement|build|add|create|generate|export|modify)|then\s+(?:fix|edit|update|change|apply|implement|build|add|create|generate|export|modify))\b/i.test(
+        strippedLower
+      ));
 
   if ((isHypothetical || (startsAsExplain && !hasExplicitActionAfterExplain)) && !explicitReadOnly) {
     // Still allow "explain this screen" with an action like "and fix it" to fall through
@@ -169,6 +177,7 @@ function classifyIntent(userPrompt, opts = {}) {
         };
       }
       if (INVESTIGATE_RX.test(strippedLower)) {
+        const isBugDiag = /\b(?:bug|bugs|error|errors|crash|crashes|crashing|fail(?:s|ed|ing|ure)?|broken|exception|traceback|stack\s*trace|500|404|not\s+working|doesn't\s+work|won't\s+start|root\s+cause)\b/i.test(strippedLower);
         return {
           intent: 'investigate',
           readOnly: true,
@@ -176,7 +185,7 @@ function classifyIntent(userPrompt, opts = {}) {
           confirmationKind: null,
           confirmationSummary: '',
           suggestedComplexity: 'quick',
-          reason: 'Read-only root-cause investigation'
+          reason: isBugDiag ? 'Read-only issue diagnosis' : 'Read-only inspection & analysis'
         };
       }
       return {
@@ -232,8 +241,21 @@ function classifyIntent(userPrompt, opts = {}) {
     };
   }
 
-  // Code review (unless paired with explicit fix/modify instruction)
-  const wantsFixToo = /\b(?:and\s+fix|then\s+fix|also\s+fix|and\s+update|then\s+update|and\s+apply|and\s+build|fix\s+(?:them|those|any|all))\b/i.test(strippedLower);
+  // Pure clarification prompts stay cleanly read-only unless paired with explicit edit instruction
+  if (CLARIFICATION_ONLY_RX.test(raw) && !/\b(?:and\s+then\s+build|and\s+fix|and\s+modify|and\s+export)\b/i.test(strippedLower)) {
+    return {
+      intent: 'plan',
+      readOnly: true,
+      requiresConfirmation: false,
+      confirmationKind: null,
+      confirmationSummary: '',
+      suggestedComplexity: 'quick',
+      reason: 'Clarification requested before making changes'
+    };
+  }
+
+  // Code review (unless paired with explicit fix/modify/deliverable instruction)
+  const wantsFixToo = /\b(?:and\s+fix|then\s+fix|also\s+fix|and\s+update|then\s+update|and\s+apply|and\s+build|and\s+create|and\s+export|and\s+generate|and\s+modify|fix\s+(?:them|those|any|all))\b/i.test(strippedLower) || hasDeliverableAction;
   if (REVIEW_RX.test(strippedLower)) {
     if (explicitReadOnly || !wantsFixToo) {
       return {
@@ -307,13 +329,13 @@ function classifyIntent(userPrompt, opts = {}) {
       /\b(?:private\s+repo|access\s+(?:the\s+|my\s+)?(?:private\s+)?repo|and\s+(?:then\s+)?proceed)\b/i.test(strippedLower))
   ) {
     return {
-      intent: 'investigate',
+      intent: REVIEW_RX.test(strippedLower) ? 'review' : 'investigate',
       readOnly: true,
       requiresConfirmation: false,
       confirmationKind: null,
       confirmationSummary: '',
       suggestedComplexity: 'quick',
-      reason: 'Follow-up to previous read-only investigation — keeping read-only mode'
+      reason: 'Follow-up to previous read-only inspection — keeping read-only mode'
     };
   }
 
@@ -387,7 +409,7 @@ function classifyIntent(userPrompt, opts = {}) {
   }
 
   // Fallback: questions without verbs stay explain; statements default to execute_quick
-  if (/\b(?:what|why|where|when|who|which|explain|describe|compare|summarize|understand)\b/i.test(strippedLower)) {
+  if (!hasDeliverableAction && /\b(?:what|why|where|when|who|which|explain|describe|compare|summarize|understand)\b/i.test(strippedLower)) {
     return {
       intent: 'explain',
       readOnly: true,
@@ -411,13 +433,23 @@ function classifyIntent(userPrompt, opts = {}) {
 }
 
 const INTERNAL_WRAPPER_RX =
-  /^\s*(?:\[Active Persona:|\[Active Specialist \(Read-Only\):|\[Live Connected MCP Integrations\]:|\[Available Project\/Studio Skills Index|\[Approved Plan to Execute\]:|\[QUESTION & INVESTIGATION MODE\]|\[STRICT READ-ONLY|\[AUTONOMOUS EXECUTION MANDATE|\[Gravity Studio local tool adapter\]|\[Gravity Studio local tool result\]|\[Permission Preset:|\[Workspace Repo Map|\[Code Review Mode|\[PROJECT_MEMORY\.md\]|\[Rules \(|\[Antigravity Response Style|\[Active In-Work Skills)/i;
+  /^\s*(?:\[Active Persona:|\[Active Specialist \(Read-Only\):|\[Live Connected MCP Integrations\]:|\[Available Project\/Studio Skills Index|\[Approved Plan to Execute\]:|\[QUESTION & INVESTIGATION MODE\]|\[Issue Diagnosis Mode|\[Repository Inspection & Analysis Mode|\[Question & Explanation Mode|\[Code & Architecture Review Mode|\[Quick Conversation Mode|\[STRICT READ-ONLY|\[AUTONOMOUS EXECUTION MANDATE|\[Gravity Studio local tool adapter\]|\[Gravity Studio local tool result\]|\[Permission Preset:|\[Workspace Repo Map|\[Code Review Mode|\[PROJECT_MEMORY\.md\]|\[Rules \(|\[Antigravity Response Style|\[Active In-Work Skills|<system_directives>|<workspace_boundary>|<attached_files|<cross_file_analysis_directive>|<previously_attached_files|<user_request>)/i;
 
 function extractCleanUserPrompt(rawText) {
   const raw = String(rawText || '').trim();
   if (!raw) return '';
-  if (!INTERNAL_WRAPPER_RX.test(raw) && !raw.includes('\nUser Request:\n') && !raw.includes('\nUser Question:\n')) {
+  if (
+    !INTERNAL_WRAPPER_RX.test(raw) &&
+    !raw.includes('\nUser Request:\n') &&
+    !raw.includes('\nUser Question:\n') &&
+    !raw.includes('<user_request>')
+  ) {
     return raw;
+  }
+
+  const xmlMatch = raw.match(/<user_request>\s*([\s\S]*?)\s*<\/user_request>/i);
+  if (xmlMatch && xmlMatch[1] && xmlMatch[1].trim()) {
+    return xmlMatch[1].trim();
   }
 
   const markers = [

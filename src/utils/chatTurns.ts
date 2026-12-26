@@ -8,7 +8,7 @@ export type RenderMessage = SessionMessage & {
 };
 
 const INTERNAL_WRAPPER_RX =
-  /^\s*(?:\[Active Persona:|\[Active Specialist \(Read-Only\):|\[Live Connected MCP Integrations\]:|\[Available Project\/Studio Skills Index|\[Approved Plan to Execute\]:|\[QUESTION & INVESTIGATION MODE\]|\[STRICT READ-ONLY|\[AUTONOMOUS EXECUTION MANDATE|\[SAFE EDIT & INTEGRITY RULES|\[Gravity Studio local tool adapter\]|\[Gravity Studio local tool result\]|\[Permission Preset:|\[Workspace Repo Map|\[Code Review Mode|\[PROJECT_MEMORY\.md\]|\[Rules \(|\[Antigravity Response Style|\[Active In-Work Skills|You are an Independent Critic|You are a read-only Codebase Researcher|You are a Strategy & Risk Advisor|You are the Lead Architect|Real Verification Gate Results|Full Git Diff:|Builder Summary:|Verification Gate Status:)/i;
+  /^\s*(?:\[Active Persona:|\[Active Specialist \(Read-Only\):|\[Live Connected MCP Integrations\]:|\[Available Project\/Studio Skills Index|\[Approved Plan to Execute\]:|\[QUESTION & INVESTIGATION MODE\]|\[Issue Diagnosis Mode|\[Repository Inspection & Analysis Mode|\[Question & Explanation Mode|\[Code & Architecture Review Mode|\[Quick Conversation Mode|\[STRICT READ-ONLY|\[AUTONOMOUS EXECUTION MANDATE|\[SAFE EDIT & INTEGRITY RULES|\[Gravity Studio local tool adapter\]|\[Gravity Studio local tool result\]|\[Permission Preset:|\[Workspace Repo Map|\[Code Review Mode|\[PROJECT_MEMORY\.md\]|\[Rules \(|\[Antigravity Response Style|\[Active In-Work Skills|<system_directives>|<workspace_boundary>|<attached_files|<cross_file_analysis_directive>|<previously_attached_files|<user_request>|You are an Independent Critic|You are a read-only Codebase Researcher|You are a Strategy & Risk Advisor|You are the Lead Architect|Real Verification Gate Results|Full Git Diff:|Builder Summary:|Verification Gate Status:)/i;
 
 export function extractCleanUserDisplay(msg: SessionMessage): string {
   const display = String(msg.metadata?.displayPrompt || '').trim();
@@ -18,9 +18,14 @@ export function extractCleanUserDisplay(msg: SessionMessage): string {
   if (
     !INTERNAL_WRAPPER_RX.test(raw) &&
     !raw.includes('\nUser Request:\n') &&
-    !raw.includes('\nUser Question:\n')
+    !raw.includes('\nUser Question:\n') &&
+    !raw.includes('<user_request>')
   ) {
     return raw;
+  }
+  const xmlMatch = raw.match(/<user_request>\s*([\s\S]*?)\s*<\/user_request>/i);
+  if (xmlMatch && xmlMatch[1] && xmlMatch[1].trim()) {
+    return xmlMatch[1].trim();
   }
   const markers = ['\nUser Request:\n', '\nUser Question:\n', '\nOriginal request:\n', '\nTask:\n'];
   let lastIdx = -1;
@@ -163,6 +168,126 @@ function formatModelTag(m: SessionMessage): string | null {
   return m.model.providerID ? `${m.model.providerID}/${m.model.id}` : m.model.id;
 }
 
+const TRANSITIONAL_NARRATION_RX =
+  /^(?:let\s+me\b|now\s+let\s+me\b|next,?\s+i['’]?ll\b|i['’]?ll\s+(?:now\s+)?(?:read|check|inspect|look|explore|search|run|open|fetch|verify|list)\b|i\s+will\s+now\b|(?:great|excellent|perfect|good|okay|ok|got\s+it|nice|the\s+repository\s+is\s+accessible)[!.,]\s+[\s\S]{0,160}\blet\s+me\b)/i;
+
+/**
+ * Separates intermediate tool-step narration ("Let me read package.json...")
+ * from the final substantive assistant answer. Substantive multi-section
+ * reports (headings, code fences, or multi-bullet lists) are NEVER hidden
+ * when no trailing answer exists after the final tool call.
+ */
+export function classifyTurnTextParts(parts: AssistantPart[]): AssistantPart[] {
+  if (!Array.isArray(parts) || parts.length === 0) return parts;
+  let lastToolIdx = -1;
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i]?.type === 'tool') lastToolIdx = i;
+  }
+  if (lastToolIdx === -1) {
+    return parts.map((p) => (p.intermediate ? { ...p, intermediate: false } : p));
+  }
+  const hasFinalTextAfterTools = parts
+    .slice(lastToolIdx + 1)
+    .some((p) => p?.type === 'text' && String(p.text || '').trim().length > 0);
+
+  return parts.map((p, idx) => {
+    if (!p || p.type !== 'text') return p;
+    const trimmed = String(p.text || '').trim();
+    if (!trimmed) return p;
+    if (idx >= lastToolIdx) {
+      return p.intermediate ? { ...p, intermediate: false } : p;
+    }
+    const hasHeading = /^#{1,3}\s/m.test(trimmed);
+    const hasCodeFence = /```/.test(trimmed);
+    const hasMultiBulletList = /^\s*[-*]\s.+\r?\n\s*[-*]\s/m.test(trimmed);
+    const isTransitional = TRANSITIONAL_NARRATION_RX.test(trimmed);
+    const shouldFold = hasFinalTextAfterTools
+      ? (trimmed.length <= 420 && !hasHeading && !hasCodeFence) || (isTransitional && !hasHeading && !hasCodeFence && trimmed.length <= 650)
+      : trimmed.length <= 360 && !hasHeading && !hasCodeFence && !hasMultiBulletList;
+    if (shouldFold) {
+      return p.intermediate ? p : { ...p, intermediate: true };
+    }
+    return p.intermediate ? { ...p, intermediate: false } : p;
+  });
+}
+
+function promptsMatchSameTurn(plannerMsg: SessionMessage, visibleUserMsg: SessionMessage): boolean {
+  const a = extractCleanUserDisplay(plannerMsg).replace(/\s+/g, ' ').trim();
+  const b = extractCleanUserDisplay(visibleUserMsg).replace(/\s+/g, ' ').trim();
+  if (!a || !b) return false;
+  return a === b || a.endsWith(b) || b.endsWith(a);
+}
+
+/**
+ * Reorders in-session two-phase Planner turns so the user's visible message always
+ * sits above the Planner's assistant reply (both live during Stage 1 and after
+ * Stage 2 appends the visible Builder/Producer user turn).
+ */
+export function normalizePlannerTurnOrder(raw: SessionMessage[]): SessionMessage[] {
+  const out: SessionMessage[] = [];
+
+  for (let i = 0; i < raw.length; i++) {
+    const m = raw[i];
+    if (m.type === 'user' && isInternalHiddenMessage(m) && m.metadata?.internalRole === 'planner') {
+      let k = i + 1;
+      while (k < raw.length) {
+        const cur = raw[k];
+        if (cur.type === 'assistant') {
+          k++;
+          continue;
+        }
+        if (
+          cur.type === 'user' &&
+          isInternalHiddenMessage(cur) &&
+          (cur.metadata?.internalRole === 'planner' || cur.metadata?.internalRole === 'replan')
+        ) {
+          k++;
+          continue;
+        }
+        break;
+      }
+
+      const plannerBlock = raw.slice(i, k);
+      const next = raw[k];
+      const prevOut = out[out.length - 1];
+      const hasPrevVisibleUser = Boolean(prevOut && prevOut.type === 'user' && !isInternalHiddenMessage(prevOut));
+
+      // Case A: Trailing visible user message belongs to this same turn
+      if (next && next.type === 'user' && !isInternalHiddenMessage(next) && promptsMatchSameTurn(m, next)) {
+        if (hasPrevVisibleUser && promptsMatchSameTurn(prevOut, next)) {
+          out[out.length - 1] = next;
+        } else {
+          out.push(next);
+        }
+        out.push(...plannerBlock);
+        i = k;
+        continue;
+      }
+
+      // Case B: No matching trailing visible user message (live Stage 1 or interrupted/different next turn)
+      if (!hasPrevVisibleUser) {
+        const cleanPrompt = extractCleanUserDisplay(m);
+        if (cleanPrompt) {
+          out.push({
+            id: `${m.id}::user-display`,
+            type: 'user',
+            text: cleanPrompt,
+            time: m.time,
+            metadata: { displayPrompt: cleanPrompt }
+          });
+        }
+      }
+      out.push(...plannerBlock);
+      i = k - 1;
+      continue;
+    }
+
+    out.push(m);
+  }
+
+  return out;
+}
+
 /**
  * Collapses internal retry/continuation messages, deduplicates consecutive identical
  * user messages, groups consecutive error-only assistant messages, and merges
@@ -170,11 +295,12 @@ function formatModelTag(m: SessionMessage): string | null {
  * the SAME user turn into ONE cohesive collapsible Antigravity/Codex turn.
  */
 export function groupConversationTurns(raw: SessionMessage[]): RenderMessage[] {
+  const normalized = normalizePlannerTurnOrder(raw);
   const result: RenderMessage[] = [];
   let pendingInternalRole: 'planner' | 'replan' | 'fix' | null = null;
 
-  for (let i = 0; i < raw.length; i++) {
-    const m = raw[i];
+  for (let i = 0; i < normalized.length; i++) {
+    const m = normalized[i];
     if (m.type !== 'user' && m.type !== 'assistant') continue;
 
     if (m.type === 'user') {
@@ -213,8 +339,8 @@ export function groupConversationTurns(raw: SessionMessage[]): RenderMessage[] {
     let parts = rawParts;
     if ((activeInternalRole === 'planner' || activeInternalRole === 'replan') && hasText && !m.error && !m.metadata?.error) {
       let hasLaterAssistantInTurn = false;
-      for (let j = i + 1; j < raw.length; j++) {
-        const next = raw[j];
+      for (let j = i + 1; j < normalized.length; j++) {
+        const next = normalized[j];
         if (next.type === 'user') {
           if (!isInternalHiddenMessage(next)) break;
           continue;
@@ -276,7 +402,7 @@ export function groupConversationTurns(raw: SessionMessage[]): RenderMessage[] {
         ...prev,
         id: prev.id,
         model: m.model || prev.model,
-        content: [...prevParts, ...parts],
+        content: classifyTurnTextParts([...prevParts, ...parts]),
         time: created
           ? { created, ...(completed !== undefined ? { completed } : {}) }
           : prev.time,
@@ -297,7 +423,7 @@ export function groupConversationTurns(raw: SessionMessage[]): RenderMessage[] {
 
     result.push({
       ...m,
-      content: parts,
+      content: classifyTurnTextParts(parts),
       _modelsUsed: modelTag ? [modelTag] : [],
       _mergedStepCount: 1
     });

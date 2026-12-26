@@ -448,11 +448,44 @@ async function auditChangedFilesAgainstBaseline(projectDir, baseline, changedRel
   };
 }
 
+async function captureMultiRootBaseline(workspaceDirs = [], relevantFilesByRoot = {}) {
+  const roots = new Map();
+  const unique = Array.from(new Set((Array.isArray(workspaceDirs) ? workspaceDirs : []).filter(Boolean).map((d) => path.resolve(d))));
+  for (const dir of unique) {
+    try {
+      const b = await captureTurnBaseline(dir, relevantFilesByRoot[dir] || []);
+      roots.set(dir.toLowerCase(), { root: dir, baseline: b });
+    } catch {}
+  }
+  return { roots };
+}
+
+async function auditMultiRootAgainstBaseline(multiBaseline, opts = {}) {
+  if (!multiBaseline?.roots) return { ok: true, violations: [], restoredFiles: [], checkedCount: 0 };
+  const violations = [];
+  const restoredFiles = [];
+  let checkedCount = 0;
+  for (const { root, baseline } of multiBaseline.roots.values()) {
+    const res = await auditChangedFilesAgainstBaseline(root, baseline, opts.extraModifiedFiles || [], opts);
+    checkedCount += res.checkedCount || 0;
+    for (const v of res.violations || []) violations.push({ ...v, workspaceRoot: root });
+    for (const rf of res.restoredFiles || []) restoredFiles.push(`${path.basename(root)}/${rf}`);
+  }
+  return {
+    ok: violations.length === 0,
+    violations,
+    restoredFiles,
+    checkedCount
+  };
+}
+
 module.exports = {
   CODE_EXTENSIONS,
   isCodeFile,
   isIntentionalMassDeletionPrompt,
   analyzeSourceMetrics,
+  captureMultiRootBaseline,
+  auditMultiRootAgainstBaseline,
   captureTurnBaseline,
   getBaselineContent,
   inspectFileIntegrity,

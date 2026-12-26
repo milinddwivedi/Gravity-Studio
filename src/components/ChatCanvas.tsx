@@ -17,6 +17,9 @@ import {
   Download,
   FileCode2,
   FileDiff,
+  FileSpreadsheet,
+  FileText,
+  Film,
   GitFork,
   ImagePlus,
   Loader2,
@@ -25,6 +28,7 @@ import {
   MicOff,
   PanelLeft,
   PanelRight,
+  Paperclip,
   Pencil,
   Plug,
   Plus,
@@ -50,6 +54,7 @@ import {
 } from 'lucide-react';
 import type {
   BackgroundTaskEntry,
+  ChatAttachment,
   CustomAgent,
   EffortLevel,
   FileNode,
@@ -63,18 +68,25 @@ import type {
   PlanApprovalRequest,
   PluginIntegrationItem,
   ProjectItem,
+  QueuedFollowUp,
   QuickPrompt,
   SessionMessage,
   SideAgentRecord,
   SkillItem,
+  SwarmRecord,
   VerificationResult
 } from '../types';
+import { SwarmBoardCard } from './SwarmBoardCard';
 import {
   detectBrokenAgentReply,
   extractCleanUserDisplay,
   groupConversationTurns,
   type RenderMessage
 } from '../utils/chatTurns';
+import { ImageLightboxModal, type LightboxImageItem } from './ImageLightboxModal';
+import { TurnProgressTimeline, type TimelineActionItem as StageTimelineActionItem } from './TurnProgressTimeline';
+import { ConversationWorkspacesPopover } from './ConversationWorkspacesPopover';
+import type { AttachedWorkspaceInfo, WorkspaceAccessMode } from '../types';
 
 export interface SlashCommandItem {
   cmd: string;
@@ -84,7 +96,15 @@ export interface SlashCommandItem {
 
 export const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/plan', label: 'Plan & Build Mode', desc: 'Switch to 2-Model Plan → Build → Review with Plan Approval ON' },
+  { cmd: '/build', label: 'Build Mode', desc: 'Switch to direct execution mode and start building' },
   { cmd: '/team', label: 'Max Accuracy Team', desc: 'Parallel Researcher + Critic + Planner + Builder + Reviewer' },
+  { cmd: '/swarm', label: 'Agent Swarm (/swarm)', desc: 'Coordinate specialist workers on a shared board for big goals' },
+  { cmd: '/learn', label: 'Learn & Remember (/learn)', desc: 'Save a rule, preference, or lesson from this chat permanently' },
+  { cmd: '/fork', label: 'Fork Conversation (/fork)', desc: 'Branch this conversation into a new chat with full context' },
+  { cmd: '/compact', label: 'Compact Context (/compact)', desc: 'Summarize this chat into a fresh lightweight continuation' },
+  { cmd: '/btw', label: 'Side Aside (/btw)', desc: 'Ask a quick ephemeral side question without cluttering this chat' },
+  { cmd: '/video', label: 'Video Studio (/video)', desc: 'Open the dedicated Video Production Studio workspace' },
+  { cmd: '/schedule', label: 'Scheduled Tasks (/schedule)', desc: 'Create or manage recurring automated tasks' },
   { cmd: '/fast', label: 'Fast Mode', desc: 'Single-model quick answers (great for tiny edits)' },
   { cmd: '/grill', label: 'Interview Me (/grill)', desc: 'Hard-gated read-only interview: asks 3-5 questions before any edits' },
   { cmd: '/browser', label: 'Browser Visual QA', desc: 'Open live page with Playwright & analyze screenshot' },
@@ -123,7 +143,7 @@ interface ChatCanvasProps {
   modelProgress?: ModelProgress | null;
   verification: VerificationResult | null;
   planApproval: PlanApprovalRequest | null;
-  onRespondPlanApproval: (approved: boolean, feedback?: string) => void;
+  onRespondPlanApproval: (approved: boolean, feedback?: string, action?: 'approve' | 'revise' | 'cancel') => void;
   isBusy: boolean;
   failoverBanner: string | null;
   onSend: (text: string, overrideModelKey?: string, displayPromptOverride?: string) => void;
@@ -132,9 +152,13 @@ interface ChatCanvasProps {
   skills: SkillItem[];
   attachedSkillIds: string[];
   onToggleSkill: (slug: string) => void;
-  pendingAttachment: { dataUrl: string; label: string } | null;
-  onClearAttachment: () => void;
-  onPickImage: (dataUrl: string, label: string) => void;
+  pendingAttachments: ChatAttachment[];
+  onAddAttachments: (atts: ChatAttachment[]) => void;
+  onRemoveAttachment: (id: string) => void;
+  onClearAttachments: () => void;
+  conversationKind?: 'project' | 'quick';
+  sessionAttachmentCount?: number;
+  onQuickSwitchModel?: (modelKey: string) => void;
   draftText: string;
   onChangeDraft: (val: string) => void;
   onOpenAgents: () => void;
@@ -165,7 +189,7 @@ interface ChatCanvasProps {
   leftCollapsed?: boolean;
   rightCollapsed?: boolean;
   terminalOpen?: boolean;
-  queuedMessages?: Array<{ id: string; text: string }>;
+  queuedMessages?: QueuedFollowUp[];
   onQueueMessage?: (text: string) => void;
   onRemoveQueued?: (id: string) => void;
   onEditQueued?: (id: string) => void;
@@ -192,6 +216,24 @@ interface ChatCanvasProps {
   plugins?: PluginIntegrationItem[];
   onRefreshPlugins?: () => void;
   onOpenPlugin?: (pluginId: string, tab?: 'overview' | 'accounts' | 'skills' | 'mcp' | 'permissions') => void;
+  swarms?: SwarmRecord[];
+  onMessageSwarm?: (swarmId: string, target: string, text: string) => void;
+  onAddSwarmWorker?: (swarmId: string, payload: { name: string; role: string; brief: string; canEdit: boolean }) => void;
+  onStopSwarmWorker?: (swarmId: string, workerName: string) => void;
+  onStopSwarm?: (swarmId: string) => void;
+  learnBanner?: { id?: string; text: string; kind: 'success' | 'info' | 'error'; canUndo?: boolean } | null;
+  onDismissLearnBanner?: () => void;
+  onUndoLearn?: () => void;
+  onOpenLearnModal?: (tab?: 'teach' | 'saved') => void;
+  attachedWorkspaces?: AttachedWorkspaceInfo[];
+  allProjects?: ProjectItem[];
+  onAttachProjectToChat?: (projectId: string, access?: WorkspaceAccessMode) => void;
+  onDetachProjectFromChat?: (projectId: string) => void;
+  onToggleLinkedAccess?: (projectId: string) => void;
+  onBrowseNewProject?: () => void;
+  onOpenVideoStudio?: (filePath?: string) => void;
+  onForkFromMessageId?: (msgId: string, text: string) => void;
+  recentChats?: Array<{ id: string; title: string }>;
 }
 
 
@@ -307,13 +349,23 @@ function summarizeFriendlyErrors(errs: SessionMessage[]) {
 
 function explainOrchestrationFailure(status: OrchestrationStatus): string {
   const raw = String(status.focusText || '').toLowerCase();
+  const usedOllamaOnly =
+    Array.isArray(status.modelsUsed) &&
+    status.modelsUsed.length > 0 &&
+    status.modelsUsed.every((m) => String(m || '').toLowerCase().startsWith('ollama/'));
   if (status.stage === 'cancelled') return 'You stopped this run. Any changes already made are still visible in Files.';
   if (status.stage === 'interrupted') return 'Gravity Studio closed while this task was running. Changes already made are preserved; check them before continuing.';
+  if (/503|endpoint is unavailable|upstream request failed|provider\.internal|provider\.invalid-request|model is unavailable|server_error|free usage limit|429|rate.?limit/.test(raw)) {
+    return 'The selected cloud model returned a temporary server error (503 / unavailable). Retry, switch to another free model, or turn on Auto Failover in Run Controls so Gravity Studio switches automatically.';
+  }
   if (/timed out|timeout|stopped making progress|did not finish within/.test(raw)) {
     return 'The selected model stopped responding before it finished. Your request is still here; try again with a faster model or switch to Gemini.';
   }
-  if (/ollama|connection refused|could not connect|fetch failed|unavailable/.test(raw)) {
-    return 'Gravity Studio could not reach the selected model service. Check that Ollama is open or switch to a connected Gemini model.';
+  if (/ollama|127\.0\.0\.1:11434/.test(raw) || (usedOllamaOnly && /connection refused|could not connect|fetch failed/.test(raw))) {
+    return 'Gravity Studio could not reach your local Ollama service. Check that Ollama is open, or switch to a cloud model.';
+  }
+  if (/connection refused|could not connect|fetch failed|unavailable/.test(raw)) {
+    return 'Gravity Studio could not reach the selected cloud model service. Check your internet connection, retry, or switch models.';
   }
   if (/permission|approval|denied/.test(raw)) {
     return 'The run needs an approval or permission before it can continue. Review the request above and approve it, or send a different instruction.';
@@ -392,10 +444,18 @@ function normalizeToolStatus(raw?: string): 'done' | 'running' | 'rejected' | 'c
   return 'error';
 }
 
+interface ActivitySequenceEntry {
+  kind: 'tool' | 'note';
+  key: string;
+  text?: string;
+  item?: TimelineActionItem;
+}
+
 function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
   const parts = Array.isArray(msg.content) ? msg.content : [];
   const reasonParts = parts.filter((p) => p.type === 'reasoning' && p.text && p.text.trim());
   const toolParts = parts.filter((p) => p.type === 'tool');
+  const noteParts = parts.filter((p) => p.type === 'text' && p.intermediate && p.text && p.text.trim());
 
   let durationLabel = 'Worked';
   if (msg.time?.created && msg.time?.completed && msg.time.completed >= msg.time.created) {
@@ -632,14 +692,33 @@ function summarizeTurnActivity(msg: SessionMessage, projectPath?: string) {
         : `${timelineItems.length} action(s)`;
   const summaryLabel = rawSummary.charAt(0).toUpperCase() + rawSummary.slice(1);
 
+  const activitySequence: ActivitySequenceEntry[] = [];
+  let toolCursor = 0;
+  parts.forEach((p, partIdx) => {
+    if (p.type === 'tool') {
+      const item = timelineItems[toolCursor++];
+      if (item) {
+        activitySequence.push({ kind: 'tool', key: item.key, item });
+      }
+    } else if (p.type === 'text' && p.intermediate && p.text && p.text.trim()) {
+      activitySequence.push({
+        kind: 'note',
+        key: `${msg.id}-note-${partIdx}`,
+        text: p.text.trim()
+      });
+    }
+  });
+
   return {
     durationLabel,
     summaryLabel,
     reasonParts,
     timelineItems,
+    noteParts,
+    activitySequence,
     didEdit,
     editedFiles: Array.from(editedMap.values()),
-    hasActivity: reasonParts.length > 0 || timelineItems.length > 0
+    hasActivity: reasonParts.length > 0 || timelineItems.length > 0 || noteParts.length > 0
   };
 }
 
@@ -751,9 +830,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   skills,
   attachedSkillIds,
   onToggleSkill,
-  pendingAttachment,
-  onClearAttachment,
-  onPickImage,
+  pendingAttachments = [],
+  onAddAttachments,
+  onRemoveAttachment,
+  onClearAttachments,
+  conversationKind = 'project',
+  sessionAttachmentCount = 0,
+  onQuickSwitchModel,
   draftText,
   onChangeDraft,
   onOpenAgents,
@@ -810,7 +893,24 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   onDismissPaidStandbyOffer,
   plugins = [],
   onRefreshPlugins,
-  onOpenPlugin
+  onOpenPlugin,
+  swarms = [],
+  onMessageSwarm,
+  onAddSwarmWorker,
+  onStopSwarmWorker,
+  onStopSwarm,
+  learnBanner = null,
+  onDismissLearnBanner,
+  onUndoLearn,
+  onOpenLearnModal,
+  attachedWorkspaces,
+  allProjects,
+  onAttachProjectToChat,
+  onDetachProjectFromChat,
+  onToggleLinkedAccess,
+  onBrowseNewProject,
+  onOpenVideoStudio,
+  recentChats
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -826,6 +926,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const copyMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [runControlsOpen, setRunControlsOpen] = useState(false);
+  const [showAdvancedControls, setShowAdvancedControls] = useState(false);
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [skillMenuOpen, setSkillMenuOpen] = useState(false);
@@ -855,7 +956,139 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   const [expandedFilesByTurn, setExpandedFilesByTurn] = useState<Record<string, boolean>>({});
   const [expandedSkipped, setExpandedSkipped] = useState<Record<string, boolean>>({});
   const [expandedErrorTech, setExpandedErrorTech] = useState<Record<string, boolean>>({});
+  const [lightboxState, setLightboxState] = useState<{
+    open: boolean;
+    images: LightboxImageItem[];
+    index: number;
+    filePreview?: (ChatAttachment & { previewText?: string; loading?: boolean; error?: string }) | null;
+  }>({ open: false, images: [], index: 0, filePreview: null });
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const userScrolledUpRef = useRef(false);
+
+  const openImageGallery = (images: LightboxImageItem[], index = 0) => {
+    if (!images.length) return;
+    setLightboxState({ open: true, images, index, filePreview: null });
+  };
+
+  const openFileAttachmentPreview = async (att: ChatAttachment) => {
+    setLightboxState({ open: true, images: [], index: 0, filePreview: { ...att, loading: Boolean(att.stagedPath) } });
+    if (att.stagedPath && window.gravityAPI?.readAttachmentPreview) {
+      try {
+        const res = await window.gravityAPI.readAttachmentPreview(att.stagedPath);
+        setLightboxState((prev) =>
+          prev.open && prev.filePreview?.id === att.id
+            ? {
+                ...prev,
+                filePreview: {
+                  ...att,
+                  pageCount: res?.pageCount ?? att.pageCount,
+                  sheetCount: res?.sheetCount ?? att.sheetCount,
+                  mediaUrl: res?.mediaUrl ?? att.mediaUrl,
+                  durationSec: res?.durationSec ?? att.durationSec,
+                  width: res?.width ?? att.width,
+                  height: res?.height ?? att.height,
+                  previewText: res?.text || att.contextText || '',
+                  loading: false,
+                  error: res?.ok === false ? res?.error : undefined
+                }
+              }
+            : prev
+        );
+      } catch (err: any) {
+        setLightboxState((prev) =>
+          prev.open && prev.filePreview?.id === att.id
+            ? { ...prev, filePreview: { ...att, loading: false, error: err?.message || 'Could not load preview.' } }
+            : prev
+        );
+      }
+    } else {
+      setLightboxState((prev) =>
+        prev.open && prev.filePreview?.id === att.id
+          ? { ...prev, filePreview: { ...att, previewText: att.contextText || '', loading: false } }
+          : prev
+      );
+    }
+  };
+
+  const stageBrowserFiles = async (fileList: File[]) => {
+    if (!fileList || fileList.length === 0) return;
+    setAttachmentNotice(null);
+    const items: Array<{ name: string; path?: string; dataUrl?: string; mime?: string }> = [];
+    for (const f of fileList.slice(0, 10)) {
+      const diskPath = String((f as any).path || '').trim();
+      if (diskPath) {
+        items.push({ name: f.name, path: diskPath, mime: f.type });
+      } else {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(f);
+        });
+        if (dataUrl) items.push({ name: f.name || 'attachment', dataUrl, mime: f.type });
+      }
+    }
+    if (items.length === 0) return;
+    if (window.gravityAPI?.stageAttachments) {
+      try {
+        const res = await window.gravityAPI.stageAttachments(items);
+        if (Array.isArray(res?.attachments) && res.attachments.length > 0) {
+          onAddAttachments(res.attachments);
+        }
+        if (Array.isArray(res?.errors) && res.errors.length > 0) {
+          setAttachmentNotice(res.errors.map((e: any) => `${e.name}: ${e.error}`).join(' · '));
+        }
+        return;
+      } catch (err: any) {
+        setAttachmentNotice(err?.message || 'Could not attach files.');
+      }
+    }
+    const fallbackAtts: ChatAttachment[] = [];
+    for (const it of items) {
+      if (!it.dataUrl) continue;
+      const mime = it.mime || 'application/octet-stream';
+      const kind: ChatAttachment['kind'] = mime.startsWith('image/')
+        ? 'image'
+        : /\.pdf$/i.test(it.name)
+          ? 'pdf'
+          : /\.docx$/i.test(it.name)
+            ? 'docx'
+            : /\.xlsx?$/i.test(it.name)
+              ? 'xlsx'
+              : /\.csv$/i.test(it.name)
+                ? 'csv'
+                : 'text';
+      fallbackAtts.push({
+        id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: it.name,
+        kind,
+        mime,
+        sizeBytes: Math.round((it.dataUrl.length * 3) / 4),
+        previewDataUrl: kind === 'image' ? it.dataUrl : undefined,
+        dataUrl: it.dataUrl
+      });
+    }
+    if (fallbackAtts.length > 0) onAddAttachments(fallbackAtts);
+  };
+
+  const handleOpenNativeFilePicker = async () => {
+    if (window.gravityAPI?.pickFiles) {
+      try {
+        const res = await window.gravityAPI.pickFiles();
+        if (Array.isArray(res?.attachments) && res.attachments.length > 0) {
+          setAttachmentNotice(null);
+          onAddAttachments(res.attachments);
+        }
+        if (Array.isArray(res?.errors) && res.errors.length > 0) {
+          setAttachmentNotice(res.errors.map((e: any) => `${e.name}: ${e.error}`).join(' · '));
+        }
+        return;
+      } catch (err: any) {
+        setAttachmentNotice(err?.message || 'Could not open file picker.');
+      }
+    }
+    fileInputRef.current?.click();
+  };
 
   // Floating text-selection popover state
   const [selectionPopup, setSelectionPopup] = useState<{
@@ -1220,17 +1453,20 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   };
 
   const submitCurrentDraft = () => {
-    if (!draftText.trim() && !pendingAttachment) return;
+    if (!draftText.trim() && pendingAttachments.length === 0) return;
     const trimmed = draftText.trim();
     if (isBusy) {
-      if (trimmed && onQueueMessage) {
+      if ((trimmed || pendingAttachments.length > 0) && onQueueMessage) {
         setSlashOpen(false);
         setMentionMenuOpen(false);
         onQueueMessage(draftText);
       }
       return;
     }
-    if (SLASH_COMMANDS.some((c) => c.cmd === trimmed)) {
+    if (
+      SLASH_COMMANDS.some((c) => c.cmd === trimmed) ||
+      /^\/learn\s+list$/i.test(trimmed)
+    ) {
       setSlashOpen(false);
       setMentionMenuOpen(false);
       onChangeDraft('');
@@ -1316,39 +1552,26 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     }
   };
 
-  const readDroppedOrPastedImage = (file: File) => {
-    if (!file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onPickImage(reader.result, file.name || 'pasted-image.png');
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData?.items || []);
-    const imgItem = items.find((it) => it.type.startsWith('image/'));
-    if (imgItem) {
-      const f = imgItem.getAsFile();
-      if (f) {
-        e.preventDefault();
-        readDroppedOrPastedImage(f);
+    const imgFiles: File[] = [];
+    for (const it of items) {
+      if (it.type.startsWith('image/')) {
+        const f = it.getAsFile();
+        if (f) imgFiles.push(f);
       }
+    }
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      void stageBrowserFiles(imgFiles);
     }
   };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onPickImage(reader.result, file.name);
-      }
-    };
-    reader.readAsDataURL(file);
+    const picked = Array.from(e.target.files || []);
+    if (picked.length > 0) {
+      void stageBrowserFiles(picked);
+    }
     e.target.value = '';
   };
 
@@ -1450,18 +1673,32 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
       .filter((ag) => !q || ag.id.toLowerCase().includes(q) || ag.name.toLowerCase().includes(q))
       .slice(0, q ? 4 : 3);
   }, [customAgents, mentionQuery]);
-  const unifiedMentions = useMemo(
-    () => [
+  const unifiedMentions = useMemo(() => {
+    const q = mentionQuery.trim().toLowerCase();
+    const ruleItems = ['AGENTS.md', 'GEMINI.md', 'PROJECT_MEMORY.md']
+      .filter((r) => !q || r.toLowerCase().includes(q))
+      .map((r) => ({ kind: 'rule' as const, value: `rule:${r}`, label: `@rule:${r}`, hint: 'Rule' }));
+    const mcpItems = plugins
+      .filter((p) => p.connected && (!q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)))
+      .slice(0, 4)
+      .map((p) => ({ kind: 'mcp' as const, value: `mcp:${p.id}`, label: `@mcp:${p.id}`, hint: `${p.name} MCP` }));
+    const chatItems = (recentChats || [])
+      .filter((c) => c.id !== activeSessionId && (!q || c.title.toLowerCase().includes(q)))
+      .slice(0, 3)
+      .map((c) => ({ kind: 'chat' as const, value: `chat:${c.id}`, label: `@chat:${c.title.slice(0, 26)}`, hint: 'Previous Chat' }));
+    return [
       ...matchingFiles.map((f) => ({ kind: 'file' as const, value: f, label: `@${f}`, hint: '' })),
       ...matchingAgentsForMention.map((ag) => ({
         kind: 'agent' as const,
         value: ag.id,
         label: `@${ag.id}`,
         hint: ag.name
-      }))
-    ],
-    [matchingFiles, matchingAgentsForMention]
-  );
+      })),
+      ...ruleItems,
+      ...mcpItems,
+      ...chatItems
+    ];
+  }, [matchingFiles, matchingAgentsForMention, mentionQuery, plugins, recentChats, activeSessionId]);
 
   useEffect(() => {
     setSelectedSlashIdx(0);
@@ -1496,6 +1733,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     return -1;
   }, [visibleMessages, project?.path]);
 
+  const lastUserIndex = useMemo(() => {
+    for (let i = visibleMessages.length - 1; i >= 0; i--) {
+      if (visibleMessages[i].type === 'user') return i;
+    }
+    return -1;
+  }, [visibleMessages]);
+
   const runningTasksList = useMemo(() => {
     const liveTasks = backgroundTasks.filter((t) => t.status === 'running');
     const liveSide = sideAgents.filter((s) => s.status === 'running');
@@ -1503,7 +1747,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
   }, [backgroundTasks, sideAgents]);
 
   const modeLabel =
-    intelligenceMode === 'council' ? 'Max Team' : intelligenceMode === 'orchestrated' ? 'Plan & Build' : 'Fast';
+    intelligenceMode === 'auto'
+      ? 'Auto'
+      : intelligenceMode === 'council'
+        ? 'Max Team'
+        : intelligenceMode === 'orchestrated'
+          ? 'Plan & Build'
+          : 'Fast';
   const effortLabel = effortLevel === 'deep' ? 'Deep' : effortLevel === 'quick' ? 'Quick' : 'Standard';
   const permLabel = permissionPreset === 'turbo' ? 'Turbo' : permissionPreset === 'review' ? 'Ask First' : 'Auto';
 
@@ -1561,7 +1811,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
         orchestration.steps.some((step) => step.status === 'error' || step.status === 'interrupted'))
   );
   const sessionSideAgents = sideAgents.filter((agent) =>
-    activeSessionId ? agent.parentSessionID === activeSessionId : false
+    activeSessionId
+      ? agent.parentSessionID === activeSessionId && agent.role !== 'side-question'
+      : false
   );
   const changedFileCount = Math.max(
     gitDiffSummary?.files.length || 0,
@@ -1583,20 +1835,20 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           position: 'relative',
           height: 42,
           flexShrink: 0,
-          padding: '0 12px',
+          padding: '0 10px',
           borderBottom: '1px solid var(--md-sys-color-outline-variant)',
           background: 'var(--md-sys-color-surface-container-lowest)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 10
+          gap: 6
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
           {onToggleLeftSidebar && (
             <button
               className="m3-icon-btn"
-              style={{ width: 28, height: 28, color: leftCollapsed ? 'var(--md-sys-color-primary)' : undefined }}
+              style={{ width: 26, height: 26, flexShrink: 0, color: leftCollapsed ? 'var(--md-sys-color-primary)' : undefined }}
               onClick={onToggleLeftSidebar}
               title="Toggle Left Sidebar (Ctrl+Shift+B)"
             >
@@ -1607,29 +1859,60 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 6,
+              gap: 5,
               fontSize: 12.5,
-              minWidth: 0,
-              overflow: 'hidden'
+              minWidth: 0
             }}
           >
-            <span style={{ color: 'var(--md-sys-color-on-surface-variant)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 180 }}>
-              {project?.name || 'Workspace'}
-            </span>
-            <span style={{ opacity: 0.45 }}>/</span>
-            <span style={{ fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {activeSessionTitle || 'New Coding Chat'}
+            {conversationKind === 'quick' ? (
+              <span
+                data-testid="quick-chat-badge"
+                title="Quick Chat — standalone conversation, no project required"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  padding: '2px 7px',
+                  borderRadius: 9999,
+                  background: 'var(--md-sys-color-primary-container)',
+                  color: 'var(--md-sys-color-on-primary-container)',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0
+                }}
+              >
+                <Sparkles size={10} /> Quick
+              </span>
+            ) : attachedWorkspaces && onAttachProjectToChat && onDetachProjectFromChat && onToggleLinkedAccess && onBrowseNewProject && project ? (
+              <ConversationWorkspacesPopover
+                primaryProject={project}
+                attachedWorkspaces={attachedWorkspaces}
+                allProjects={allProjects || [project]}
+                onAttachProject={onAttachProjectToChat}
+                onDetachProject={onDetachProjectFromChat}
+                onToggleAccess={onToggleLinkedAccess}
+                onBrowseNewFolder={onBrowseNewProject}
+              />
+            ) : (
+              <span style={{ color: 'var(--md-sys-color-on-surface-variant)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 180 }}>
+                {project?.name || 'Workspace'}
+              </span>
+            )}
+            <span style={{ opacity: 0.45, flexShrink: 0 }}>/</span>
+            <span style={{ fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flexShrink: 1 }}>
+              {activeSessionTitle || (conversationKind === 'quick' ? 'New Quick Chat' : 'New Coding Chat')}
             </span>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           {/* Calm Live Model & Token Telemetry Pill (M3) */}
           <div ref={telemetryRef}>
             <button
               data-testid="live-telemetry-pill"
               className={`m3-chip ${telemetryOpen ? 'active' : ''}`}
-              style={{ height: 28, fontSize: 11.5, borderRadius: 9999, padding: '0 10px', gap: 6 }}
+              style={{ height: 26, fontSize: 11, borderRadius: 9999, padding: '0 8px', gap: 5 }}
               onClick={() => {
                 setRunControlsOpen(false);
                 setTelemetryOpen((v) => !v);
@@ -1951,7 +2234,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               title="Workflow Mode, Effort Depth, Permissions, Specialist Agent & Failover"
             >
               <SlidersHorizontal size={12} color="var(--md-sys-color-primary)" />
-              <span>{modeLabel} · {effortLabel}</span>
+              <span>{intelligenceMode === 'auto' && effortLevel === 'standard' ? 'Auto' : `${modeLabel} · ${effortLabel}`}</span>
               <ChevronDown size={12} />
             </button>
 
@@ -1989,229 +2272,273 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, gap: 8 }}>
                     <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                      Workflow Mode
+                      Smart Workflow
                     </span>
-                    <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.85, textAlign: 'right' }}>
-                      {intelligenceMode === 'fast'
-                        ? 'Quick replies'
+                    {intelligenceMode !== 'auto' && (
+                      <button
+                        type="button"
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'var(--md-sys-color-primary)',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          padding: 0
+                        }}
+                        onClick={() => {
+                          onChangeIntelligenceMode('auto');
+                          onChangeEffortLevel('standard');
+                        }}
+                      >
+                        Reset to Auto
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    className={`m3-chip ${intelligenceMode === 'auto' ? 'active' : ''}`}
+                    style={{ width: '100%', height: 32, fontSize: 12, justifyContent: 'center', gap: 6 }}
+                    onClick={() => onChangeIntelligenceMode('auto')}
+                  >
+                    <Sparkles size={12} /> Auto (Recommended)
+                  </button>
+                  <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)', marginTop: 4, lineHeight: 1.35 }}>
+                    {intelligenceMode === 'auto'
+                      ? 'Automatically picks the right workflow for questions, coding, websites, documents, and dedicated Video Studio production.'
+                      : intelligenceMode === 'fast'
+                        ? 'Manual override: uses one model directly for quick edits or fast videos.'
                         : intelligenceMode === 'orchestrated'
-                          ? 'Plan, edit & check'
-                          : 'Multi-AI team'}
-                    </span>
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
-                    {(
-                      [
-                        { id: 'fast', label: 'Fast', Icon: Zap },
-                        { id: 'orchestrated', label: 'Plan & Build', Icon: Sparkles },
-                        { id: 'council', label: 'Max Team', Icon: Users }
-                      ] as const
-                    ).map(({ id, label, Icon }) => {
-                      const active = intelligenceMode === id;
-                      return (
-                        <button
-                          key={id}
-                          className={`m3-chip ${active ? 'active' : ''}`}
-                          style={{ height: 28, fontSize: 11.5, justifyContent: 'center', whiteSpace: 'nowrap', padding: '0 6px' }}
-                          onClick={() => onChangeIntelligenceMode(id)}
-                        >
-                          <Icon size={11} /> {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)', marginTop: 4, lineHeight: 1.3 }}>
-                    {intelligenceMode === 'fast'
-                      ? 'Uses your selected chat model for quick replies.'
-                      : intelligenceMode === 'orchestrated'
-                        ? 'Plans first, edits files, then checks the result.'
-                        : 'Multiple AI models plan, build, and review together.'}
+                          ? 'Manual override: always plans first, builds/renders, then verifies.'
+                          : 'Manual override: runs specialist helpers together before building/rendering.'}
                   </div>
                 </div>
 
-                {intelligenceMode !== 'fast' && orchestrationModels && (() => {
-                  const pName = orchestrationModels.planner.split('/').pop() || '';
-                  const bName = orchestrationModels.builder.split('/').pop() || '';
-                  const rName = orchestrationModels.reviewer.split('/').pop() || '';
-                  const uniqueNames = Array.from(new Set([pName, bName, rName].filter(Boolean)));
-                  const summary = uniqueNames.length === 1 ? uniqueNames[0] : `${pName} · ${bName} · ${rName}`;
-                  return (
-                    <div
-                      style={{
-                        padding: '6px 9px',
-                        borderRadius: 9,
-                        border: '1px solid var(--md-sys-color-outline-variant)',
-                        background: 'var(--md-sys-color-surface-container-low)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8
-                      }}
-                      title={`Plan: ${pName} · Build: ${bName} · Review: ${rName}`}
-                    >
-                      <div style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
-                        <span style={{ fontWeight: 600, flexShrink: 0 }}>Team models</span>
-                        <span style={{ color: 'var(--md-sys-color-on-surface-variant)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {summary}
+                <div style={{ fontSize: 11, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.85 }}>
+                  Permissions are managed cleanly in the composer bar pill below.
+                </div>
+
+                <button
+                  className={`m3-chip ${autoFailover ? 'active' : ''}`}
+                  style={{ width: '100%', height: 29, fontSize: 11.5, justifyContent: 'center' }}
+                  onClick={onToggleFailover}
+                  title="Automatically switches to a backup AI if the current model is busy or hits a limit"
+                >
+                  <Zap size={11} /> Auto-Backup (Failover): {autoFailover ? 'ON' : 'OFF'}
+                </button>
+
+                <button
+                  type="button"
+                  style={{
+                    border: '1px solid var(--md-sys-color-outline-variant)',
+                    background: 'var(--md-sys-color-surface-container-low)',
+                    color: 'var(--md-sys-color-on-surface-variant)',
+                    borderRadius: 9,
+                    height: 28,
+                    padding: '0 10px',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    cursor: 'pointer'
+                  }}
+                  onClick={() => setShowAdvancedControls((v) => !v)}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    Advanced overrides
+                    {(intelligenceMode !== 'auto' || effortLevel !== 'standard' || activeAgent.id !== 'auto' || requirePlanApproval) && (
+                      <span
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '50%',
+                          background: 'var(--md-sys-color-primary)'
+                        }}
+                      />
+                    )}
+                  </span>
+                  <ChevronDown
+                    size={13}
+                    style={{
+                      transform: showAdvancedControls ? 'rotate(180deg)' : 'none',
+                      transition: 'transform 140ms ease'
+                    }}
+                  />
+                </button>
+
+                {showAdvancedControls && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 2 }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, gap: 8 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                          Manual Mode Override
                         </span>
                       </div>
-                      {onOpenSettings && (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+                        {(
+                          [
+                            { id: 'fast', label: 'Fast', Icon: Zap },
+                            { id: 'orchestrated', label: 'Plan & Build', Icon: Sparkles },
+                            { id: 'council', label: 'Max Team', Icon: Users }
+                          ] as const
+                        ).map(({ id, label, Icon }) => {
+                          const active = intelligenceMode === id;
+                          return (
+                            <button
+                              key={id}
+                              className={`m3-chip ${active ? 'active' : ''}`}
+                              style={{ height: 28, fontSize: 11, justifyContent: 'center', whiteSpace: 'nowrap', padding: '0 6px' }}
+                              onClick={() => onChangeIntelligenceMode(id)}
+                            >
+                              <Icon size={11} /> {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {intelligenceMode !== 'fast' && orchestrationModels && (() => {
+                      const pName = orchestrationModels.planner.split('/').pop() || '';
+                      const bName = orchestrationModels.builder.split('/').pop() || '';
+                      const rName = orchestrationModels.reviewer.split('/').pop() || '';
+                      const uniqueNames = Array.from(new Set([pName, bName, rName].filter(Boolean)));
+                      const summary = uniqueNames.length === 1 ? uniqueNames[0] : `${pName} · ${bName} · ${rName}`;
+                      return (
+                        <div
+                          style={{
+                            padding: '6px 9px',
+                            borderRadius: 9,
+                            border: '1px solid var(--md-sys-color-outline-variant)',
+                            background: 'var(--md-sys-color-surface-container-low)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8
+                          }}
+                          title={`Plan: ${pName} · Build: ${bName} · Review: ${rName}`}
+                        >
+                          <div style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
+                            <span style={{ fontWeight: 600, flexShrink: 0 }}>Team models</span>
+                            <span style={{ color: 'var(--md-sys-color-on-surface-variant)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {summary}
+                            </span>
+                          </div>
+                          {onOpenSettings && (
+                            <button
+                              className="m3-btn m3-btn-tonal"
+                              style={{ height: 23, flexShrink: 0, padding: '0 8px', fontSize: 10.5 }}
+                              onClick={() => {
+                                setRunControlsOpen(false);
+                                onOpenSettings();
+                              }}
+                            >
+                              Configure
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, gap: 8 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                          Effort Depth
+                        </span>
+                        <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.85 }}>
+                          {effortLevel === 'deep'
+                            ? 'Extra thorough'
+                            : effortLevel === 'quick'
+                              ? 'Fast & light'
+                              : 'Balanced'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+                        {(
+                          [
+                            { id: 'quick', label: 'Quick' },
+                            { id: 'standard', label: 'Standard' },
+                            { id: 'deep', label: 'Deep' }
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            className={`m3-chip ${effortLevel === opt.id ? 'active' : ''}`}
+                            style={{ height: 27, fontSize: 11.5, justifyContent: 'center' }}
+                            onClick={() => onChangeEffortLevel(opt.id)}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                          Specialist Agent
+                        </span>
                         <button
-                          className="m3-btn m3-btn-tonal"
-                          style={{ height: 23, flexShrink: 0, padding: '0 8px', fontSize: 10.5 }}
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: 'var(--md-sys-color-primary)',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            padding: 0
+                          }}
                           onClick={() => {
                             setRunControlsOpen(false);
-                            onOpenSettings();
+                            onOpenAgents();
                           }}
                         >
-                          Configure
+                          Manage →
                         </button>
-                      )}
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        <button
+                          className={`m3-chip ${activeAgent.id === 'auto' ? 'active' : ''}`}
+                          style={{ height: 26, fontSize: 11, padding: '0 8px' }}
+                          onClick={() => onSelectAgentId?.('auto')}
+                          title="Automatically picks the best specialist instructions for your request"
+                        >
+                          <Bot size={11} /> Auto Router
+                        </button>
+                        {(() => {
+                          const base = customAgents.slice(0, 3);
+                          const list =
+                            activeAgent.id !== 'auto' && !base.some((a) => a.id === activeAgent.id)
+                              ? [activeAgent, ...base.slice(0, 2)]
+                              : base;
+                          return list;
+                        })().map((ag) => (
+                          <button
+                            key={ag.id}
+                            className={`m3-chip ${activeAgent.id === ag.id ? 'active' : ''}`}
+                            style={{ height: 26, fontSize: 11, maxWidth: 145, padding: '0 8px' }}
+                            onClick={() => onSelectAgentId?.(ag.id)}
+                            title={ag.tagline}
+                          >
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {ag.name}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  );
-                })()}
 
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, gap: 8 }}>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                      Effort Depth
-                    </span>
-                    <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.85 }}>
-                      {effortLevel === 'deep'
-                        ? 'Extra thorough'
-                        : effortLevel === 'quick'
-                          ? 'Fast & light'
-                          : 'Balanced'}
-                    </span>
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
-                    {(
-                      [
-                        { id: 'quick', label: 'Quick' },
-                        { id: 'standard', label: 'Standard' },
-                        { id: 'deep', label: 'Deep' }
-                      ] as const
-                    ).map((opt) => (
+                    {intelligenceMode !== 'fast' && (
                       <button
-                        key={opt.id}
-                        className={`m3-chip ${effortLevel === opt.id ? 'active' : ''}`}
-                        style={{ height: 27, fontSize: 11.5, justifyContent: 'center' }}
-                        onClick={() => onChangeEffortLevel(opt.id)}
+                        className={`m3-chip ${requirePlanApproval ? 'active' : ''}`}
+                        style={{ width: '100%', height: 28, fontSize: 11, justifyContent: 'center' }}
+                        onClick={onTogglePlanApproval}
+                        title="Pause after writing the plan so you can review it before any files or renders execute"
                       >
-                        {opt.label}
+                        <ShieldCheck size={11} /> Review Plan Before Running: {requirePlanApproval ? 'ON' : 'OFF'}
                       </button>
-                    ))}
+                    )}
                   </div>
-                </div>
-
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, gap: 8 }}>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                      Permissions
-                    </span>
-                    <span style={{ fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.85 }}>
-                      {permissionPreset === 'turbo'
-                        ? 'Hands-free in project'
-                        : permissionPreset === 'review'
-                          ? 'Asks before edits'
-                          : 'Safe edits auto-approved'}
-                    </span>
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
-                    {(
-                      [
-                        { id: 'review', label: 'Ask First' },
-                        { id: 'auto', label: 'Auto' },
-                        { id: 'turbo', label: 'Turbo' }
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        className={`m3-chip ${permissionPreset === opt.id ? 'active' : ''}`}
-                        style={{ height: 27, fontSize: 11.5, justifyContent: 'center' }}
-                        onClick={() => onChangePermissionPreset(opt.id)}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
-                      Specialist Agent
-                    </span>
-                    <button
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: 'var(--md-sys-color-primary)',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                        padding: 0
-                      }}
-                      onClick={() => {
-                        setRunControlsOpen(false);
-                        onOpenAgents();
-                      }}
-                    >
-                      Manage →
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    <button
-                      className={`m3-chip ${activeAgent.id === 'auto' ? 'active' : ''}`}
-                      style={{ height: 26, fontSize: 11, padding: '0 8px' }}
-                      onClick={() => onSelectAgentId?.('auto')}
-                      title="Automatically picks the best specialist instructions for your request"
-                    >
-                      <Bot size={11} /> Auto Router
-                    </button>
-                    {(() => {
-                      const base = customAgents.slice(0, 3);
-                      const list =
-                        activeAgent.id !== 'auto' && !base.some((a) => a.id === activeAgent.id)
-                          ? [activeAgent, ...base.slice(0, 2)]
-                          : base;
-                      return list;
-                    })().map((ag) => (
-                      <button
-                        key={ag.id}
-                        className={`m3-chip ${activeAgent.id === ag.id ? 'active' : ''}`}
-                        style={{ height: 26, fontSize: 11, maxWidth: 145, padding: '0 8px' }}
-                        onClick={() => onSelectAgentId?.(ag.id)}
-                        title={ag.tagline}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {ag.name}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: intelligenceMode === 'fast' ? '1fr' : '1fr 1fr', gap: 5 }}>
-                  <button
-                    className={`m3-chip ${autoFailover ? 'active' : ''}`}
-                    style={{ height: 28, fontSize: 11, justifyContent: 'center' }}
-                    onClick={onToggleFailover}
-                    title="Automatically switches to a backup AI if the current model is busy or hits a limit"
-                  >
-                    <Zap size={11} /> Auto-Backup: {autoFailover ? 'ON' : 'OFF'}
-                  </button>
-                  {intelligenceMode !== 'fast' && (
-                    <button
-                      className={`m3-chip ${requirePlanApproval ? 'active' : ''}`}
-                      style={{ height: 28, fontSize: 11, justifyContent: 'center' }}
-                      onClick={onTogglePlanApproval}
-                      title="Pause after writing the plan so you can review it before any files are changed"
-                    >
-                      <ShieldCheck size={11} /> Review Plan: {requirePlanApproval ? 'ON' : 'OFF'}
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
             )}
           </div>
@@ -2453,7 +2780,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 margin: '0 0 8px'
               }}
             >
-              What would you like to build?
+              {conversationKind === 'quick' ? 'Quick Conversation' : 'What would you like to build?'}
             </h1>
             <p
               style={{
@@ -2463,7 +2790,11 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 color: 'var(--md-sys-color-on-surface-variant)'
               }}
             >
-              Working in <strong>{project?.name}</strong> — ask a question, or describe what you want built and verified.
+              {conversationKind === 'quick' ? (
+                <>Standalone chat — attach multiple images, PDFs, Word docs, or spreadsheets to analyze, audit, and create deliverables.</>
+              ) : (
+                <>Working in <strong>{project?.name}</strong> — ask a question, or describe what you want built and verified.</>
+              )}
             </p>
 
             <div
@@ -2474,35 +2805,63 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                 textAlign: 'left'
               }}
             >
-              {[
-                {
-                  title: 'Build & Verify a Feature',
-                  desc: 'Plans, edits files, runs build checks, and summarizes the diff',
-                  prompt: 'Review this project and propose the top improvement, then build and verify it cleanly.'
-                },
-                {
-                  title: 'Interview Me First (/grill)',
-                  desc: 'Hard-gated questions before touching any code',
-                  prompt: '/grill'
-                },
-                {
-                  title: 'Test a Web Page Visually',
-                  desc: 'Open a URL with Playwright & fix UI or console issues',
-                  prompt: 'Use Playwright browser tools to inspect http://localhost:5173 and fix any UI or console issues.'
-                },
-                {
-                  title: 'Enhance Gravity Studio',
-                  desc: 'Add a new button, panel, or feature to this app itself',
-                  prompt: 'Propose 3 high-impact, easy-to-use Material Design 3 improvements for Gravity Studio and ask which one I want to build first.'
-                }
-              ].map((card) => (
+              {(conversationKind === 'quick'
+                ? [
+                    {
+                      title: 'Attach & Analyze Files',
+                      desc: 'Read multiple images, PDFs (including embedded images), Word, Slides, Excel & CSV together',
+                      prompt: '__PICK_FILES__'
+                    },
+                    {
+                      title: 'Audit & Reconcile Docs',
+                      desc: 'Compare numbers, mapping rules, clauses, and field IDs across all attachments',
+                      prompt: 'Cross-reference all attached files, list key findings with exact file/page/sheet citations, and highlight any discrepancies.'
+                    },
+                    {
+                      title: 'Clarify or Plan First (/grill)',
+                      desc: 'Ask structured multiple-choice questions grounded in your brief before building or drafting',
+                      prompt: '/grill Help me clarify requirements and edge cases before finalizing this.'
+                    },
+                    {
+                      title: 'Creative or Strategy Brief',
+                      desc: 'Draft campaigns, executive summaries, pitch decks, or visual critiques — no project needed',
+                      prompt: 'Draft a crisp executive strategy & creative brief with options, trade-offs, and concrete next steps.'
+                    }
+                  ]
+                : [
+                    {
+                      title: 'Build & Verify a Feature',
+                      desc: 'Plans, edits files, runs build checks, and summarizes the diff',
+                      prompt: 'Review this project and propose the top improvement, then build and verify it cleanly.'
+                    },
+                    {
+                      title: 'Interview Me First (/grill)',
+                      desc: 'Hard-gated questions before touching any code',
+                      prompt: '/grill'
+                    },
+                    {
+                      title: 'Test a Web Page Visually',
+                      desc: 'Open a URL with Playwright & fix UI or console issues',
+                      prompt: 'Use Playwright browser tools to inspect http://localhost:5173 and fix any UI or console issues.'
+                    },
+                    {
+                      title: 'Enhance Gravity Studio',
+                      desc: 'Add a new button, panel, or feature to this app itself',
+                      prompt: 'Propose 3 high-impact, easy-to-use Material Design 3 improvements for Gravity Studio and ask which one I want to build first.'
+                    }
+                  ]
+              ).map((card) => (
                 <button
                   key={card.title}
-                  onClick={() =>
-                    card.prompt.startsWith('/')
-                      ? onExecuteSlashCommand(card.prompt)
-                      : onSend(card.prompt)
-                  }
+                  onClick={() => {
+                    if (card.prompt === '__PICK_FILES__') {
+                      void handleOpenNativeFilePicker();
+                    } else if (card.prompt.startsWith('/')) {
+                      onExecuteSlashCommand(card.prompt);
+                    } else {
+                      onSend(card.prompt);
+                    }
+                  }}
                   className="m3-card"
                   style={{
                     padding: '13px 15px',
@@ -2532,43 +2891,122 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   key={msg.id}
                   data-msg-id={msg.id}
                   data-testid="chat-user-message"
-                  className="ag-hover-reveal-target"
+                  className={`ag-user-turn ag-hover-reveal-target ${
+                    isActiveSearchHit ? 'ag-search-hit-active' : isSearchHit ? 'ag-search-hit' : ''
+                  }`}
                   style={{ alignSelf: 'flex-end', maxWidth: '78%', position: 'relative' }}
                 >
-                  {/* Floating Screenshot Thumbnail above top-right of user bubble */}
-                  {msg.metadata?.screenshotPreview && (
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
-                      <button
-                        onClick={() =>
-                          onOpenImageInRightPanel?.(
-                            msg.metadata!.screenshotPreview!,
-                            'Attached Screenshot'
-                          )
-                        }
-                        title="Open image & annotate region in right panel"
-                        style={{
-                          padding: 2,
-                          borderRadius: 10,
-                          border: '1px solid var(--md-sys-color-outline-variant)',
-                          background: 'var(--md-sys-color-surface-container-lowest)',
-                          cursor: 'pointer',
-                          boxShadow: 'var(--md-elevation-1)'
-                        }}
+                  {/* Multi-File & Image Attachment Gallery above user bubble (click image to enlarge pop-up) */}
+                  {(() => {
+                    const metaAtts: ChatAttachment[] = Array.isArray(msg.metadata?.attachments)
+                      ? msg.metadata!.attachments!
+                      : [];
+                    const fallbackFileImages: ChatAttachment[] = metaAtts.length === 0 && Array.isArray(msg.files)
+                      ? msg.files
+                          .map((f, idx): ChatAttachment | null => {
+                            const src = f.uri || (f.data && f.mime ? `data:${f.mime};base64,${f.data}` : '');
+                            if (!src) return null;
+                            const isImg = /^data:image\//i.test(src) || String(f.mime || '').startsWith('image/');
+                            return {
+                              id: `mf-${msg.id}-${idx}`,
+                              name: f.name || (isImg ? `Image ${idx + 1}` : `File ${idx + 1}`),
+                              kind: isImg ? 'image' : /\.pdf$/i.test(f.name || '') ? 'pdf' : 'text',
+                              mime: f.mime || (isImg ? 'image/png' : 'application/octet-stream'),
+                              sizeBytes: 0,
+                              previewDataUrl: isImg ? src : undefined
+                            };
+                          })
+                          .filter(Boolean) as ChatAttachment[]
+                      : [];
+                    const legacyShot: ChatAttachment[] =
+                      metaAtts.length === 0 && fallbackFileImages.length === 0 && msg.metadata?.screenshotPreview
+                        ? [{
+                            id: `shot-${msg.id}`,
+                            name: 'Attached Screenshot',
+                            kind: 'image',
+                            mime: 'image/png',
+                            sizeBytes: 0,
+                            previewDataUrl: msg.metadata.screenshotPreview
+                          }]
+                        : [];
+                    const allAtts = metaAtts.length > 0 ? metaAtts : fallbackFileImages.length > 0 ? fallbackFileImages : legacyShot;
+                    if (allAtts.length === 0) return null;
+                    const imgAtts = allAtts.filter((a) => a.kind === 'image' && (a.previewDataUrl || a.dataUrl));
+                    const docAtts = allAtts.filter((a) => a.kind !== 'image' || !(a.previewDataUrl || a.dataUrl));
+                    const galleryItems: LightboxImageItem[] = imgAtts.map((a) => ({
+                      src: a.previewDataUrl || a.dataUrl || '',
+                      name: a.name,
+                      stagedPath: a.stagedPath
+                    }));
+                    return (
+                      <div
+                        data-testid="message-attachments"
+                        style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, marginBottom: 6 }}
                       >
-                        <img
-                          src={msg.metadata.screenshotPreview}
-                          alt="Attached screenshot"
-                          style={{
-                            width: 68,
-                            height: 46,
-                            objectFit: 'cover',
-                            borderRadius: 8,
-                            display: 'block'
-                          }}
-                        />
-                      </button>
-                    </div>
-                  )}
+                        {imgAtts.map((att, i) => (
+                          <button
+                            key={att.id || i}
+                            data-testid="message-image-thumb"
+                            onClick={() => openImageGallery(galleryItems, i)}
+                            title={`Click to enlarge ${att.name}`}
+                            style={{
+                              padding: 2,
+                              borderRadius: 10,
+                              border: '1px solid var(--md-sys-color-outline-variant)',
+                              background: 'var(--md-sys-color-surface-container-lowest)',
+                              cursor: 'zoom-in',
+                              boxShadow: 'var(--md-elevation-1)'
+                            }}
+                          >
+                            <img
+                              src={att.previewDataUrl || att.dataUrl}
+                              alt={att.name}
+                              style={{
+                                width: 84,
+                                height: 58,
+                                objectFit: 'cover',
+                                borderRadius: 8,
+                                display: 'block'
+                              }}
+                            />
+                          </button>
+                        ))}
+                        {docAtts.map((att, i) => (
+                          <button
+                            key={att.id || `doc-${i}`}
+                            data-testid="message-file-chip"
+                            className="m3-chip"
+                            onClick={() => void openFileAttachmentPreview(att)}
+                            title={`${att.name}${att.extractionNote ? ` · ${att.extractionNote}` : ''} (Click to preview)`}
+                            style={{
+                              height: 28,
+                              fontSize: 11.5,
+                              padding: '0 9px',
+                              borderRadius: 9,
+                              gap: 5,
+                              background: 'var(--md-sys-color-surface-container-low)'
+                            }}
+                          >
+                            {att.kind === 'xlsx' || att.kind === 'csv' ? (
+                              <FileSpreadsheet size={12} color="var(--md-sys-color-primary)" />
+                            ) : att.kind === 'video' ? (
+                              <Film size={12} color="var(--md-sys-color-primary)" />
+                            ) : (
+                              <FileText size={12} color="var(--md-sys-color-primary)" />
+                            )}
+                            <span style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {att.name}
+                            </span>
+                            {att.pageCount ? (
+                              <span style={{ fontSize: 10, opacity: 0.7 }}>{att.pageCount}p</span>
+                            ) : att.sheetCount ? (
+                              <span style={{ fontSize: 10, opacity: 0.7 }}>{att.sheetCount}sh</span>
+                            ) : null}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
 
                   <div
                     style={{
@@ -2788,9 +3226,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
             const parts = msg.content || [];
             const toolParts = parts.filter((p) => p.type === 'tool');
-            const textParts = parts.filter((p) => p.type === 'text' && p.text);
-            const combinedText = textParts.map((p) => p.text).join('\n\n');
+            const finalTextParts = parts.filter((p) => p.type === 'text' && p.text && !p.intermediate);
+            const combinedText = finalTextParts.map((p) => p.text).join('\n\n');
             const activity = summarizeTurnActivity(msg, project?.path);
+            const isActiveStreamingTurn = Boolean(
+              isBusy &&
+                msg.type === 'assistant' &&
+                msgIdx === visibleMessages.length - 1 &&
+                msgIdx > lastUserIndex
+            );
             const isTurnOpen = expandedTurns[msg.id] ?? (conversationSteps === 'verbose');
             const isThinkingOpen = Boolean(expandedReason[msg.id]);
             const turnModels = Array.isArray(msg._modelsUsed) && msg._modelsUsed.length > 0
@@ -2814,234 +3258,59 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   isAssistActiveHit ? 'ag-search-hit-active' : isAssistHit ? 'ag-search-hit' : ''
                 }`}
               >
-                {/* Antigravity Collapsed Turn Activity Layer (Default Collapsed) */}
-                {activity.hasActivity && (
-                  <div style={{ marginBottom: 6 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <button
-                        data-testid="turn-activity-toggle"
-                        className="ag-turn-activity-btn"
-                        onClick={() =>
-                          setExpandedTurns((prev) => ({
-                            ...prev,
-                            [msg.id]: !(prev[msg.id] ?? (conversationSteps === 'verbose'))
-                          }))
-                        }
-                      >
-                        {!msg.time?.completed && (
-                          <span className="ag-dot-matrix">
-                            <span />
-                            <span />
-                            <span />
-                            <span />
-                          </span>
-                        )}
-                        <span>{activity.durationLabel}</span>
-                        {isTurnOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                      </button>
-
-                      {activity.timelineItems.length > 0 && !isTurnOpen && (
-                        <span style={{ fontSize: 11.5, color: 'var(--md-sys-color-on-surface-variant)', opacity: 0.72 }}>
-                          {activity.summaryLabel}
-                        </span>
-                      )}
-
-                      {turnModelLabel && (
-                        <span
-                          data-testid="turn-model-badge"
-                          title={turnModels.join(' → ')}
-                          style={{
-                            fontSize: 10.5,
-                            fontFamily: 'var(--md-font-mono)',
-                            padding: '1px 7px',
-                            borderRadius: 9999,
-                            background: 'var(--md-sys-color-surface-container)',
-                            color: 'var(--md-sys-color-on-surface-variant)',
-                            border: '1px solid var(--md-sys-color-outline-variant)'
-                          }}
-                        >
-                          {turnModelLabel}
-                        </span>
-                      )}
-                    </div>
-
-                    {isTurnOpen && (
-                      <div className="ag-collapse-panel" style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        {activity.reasonParts.length > 0 && (
-                          <div>
-                            <button
-                              className="ag-timeline-row"
-                              style={{ fontWeight: 500 }}
-                              onClick={() =>
-                                setExpandedReason((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
-                              }
-                            >
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                                {isThinkingOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                                <span>Thought process</span>
-                              </span>
-                            </button>
-                            {isThinkingOpen && (
-                              <div
-                                style={{
-                                  margin: '4px 0 6px 14px',
-                                  paddingLeft: 10,
-                                  borderLeft: '2px solid var(--md-sys-color-outline-variant)',
-                                  fontSize: 12,
-                                  whiteSpace: 'pre-wrap',
-                                  color: 'var(--md-sys-color-on-surface-variant)'
-                                }}
-                              >
-                                {activity.reasonParts.map((r) => r.text).join('\n')}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {activity.timelineItems.length > 0 && (
-                          <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--md-sys-color-on-surface-variant)', padding: '2px 8px' }}>
-                            {activity.summaryLabel}
-                          </div>
-                        )}
-
-                        {activity.timelineItems.map((item) => {
-                          const badge = getFileBadgeMeta(item.targetPath || item.displayTarget);
-                          const isCmdOpen = Boolean(expandedCmds[item.key]);
-                          return (
-                            <div key={item.key}>
-                              <button
-                                data-testid="timeline-action-row"
-                                className="ag-timeline-row"
-                                onClick={() => {
-                                  if (item.isCommand || item.isExpandable) {
-                                    setExpandedCmds((p) => ({ ...p, [item.key]: !p[item.key] }));
-                                  } else if (item.isImage && item.targetPath) {
-                                    onOpenImageInRightPanel?.(item.targetPath, item.displayTarget);
-                                  } else if (item.targetPath) {
-                                    onOpenFileInRightPanel?.(item.targetPath, item.startLine, item.endLine);
-                                  }
-                                }}
-                              >
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
-                                  <span style={{ color: 'var(--md-sys-color-on-surface-variant)' }}>{item.verb}</span>
-                                  {!item.isCommand && !item.isMcp && (
-                                    <span
-                                      style={{
-                                        fontSize: 9.5,
-                                        fontWeight: 700,
-                                        fontFamily: 'var(--md-font-mono)',
-                                        color: badge.color,
-                                        flexShrink: 0
-                                      }}
-                                    >
-                                      {badge.label}
-                                    </span>
-                                  )}
-                                  {item.isMcp && (
-                                    <span
-                                      style={{
-                                        fontSize: 9.5,
-                                        fontWeight: 700,
-                                        fontFamily: 'var(--md-font-mono)',
-                                        padding: '0 5px',
-                                        borderRadius: 6,
-                                        background: 'var(--md-sys-color-secondary-container)',
-                                        color: 'var(--md-sys-color-on-secondary-container)',
-                                        flexShrink: 0
-                                      }}
-                                    >
-                                      MCP
-                                    </span>
-                                  )}
-                                  <span
-                                    style={{
-                                      color: 'var(--md-sys-color-on-surface)',
-                                      fontWeight: 500,
-                                      overflow: 'hidden',
-                                      textOverflow: 'ellipsis',
-                                      whiteSpace: 'nowrap'
-                                    }}
-                                  >
-                                    {item.displayTarget}
-                                  </span>
-                                {item.status !== 'done' && (
-                                  <span style={{ flexShrink: 0, fontSize: 10.5, color: item.status === 'error' ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-on-surface-variant)' }}>
-                                    {item.status === 'running' ? 'In progress' : item.status === 'rejected' ? 'Not approved' : item.status === 'cancelled' ? 'Stopped' : item.status === 'interrupted' ? 'Interrupted when app closed' : 'Failed'}
-                                  </span>
-                                )}
-                                  {typeof item.additions === 'number' && (
-                                    <span style={{ fontSize: 11, fontFamily: 'var(--md-font-mono)', flexShrink: 0 }}>
-                                      <span style={{ color: '#16a34a' }}>+{item.additions}</span>{' '}
-                                      <span style={{ color: '#dc2626' }}>-{item.deletions || 0}</span>
-                                    </span>
-                                  )}
-                                </span>
-                                {(item.isCommand || item.isExpandable) && (
-                                  <span style={{ flexShrink: 0, opacity: 0.7 }}>
-                                    {isCmdOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                                  </span>
-                                )}
-                              </button>
-
-                              {(item.isCommand || item.isExpandable) && isCmdOpen && (
-                                <div className="ag-inline-cmd-box">
-                                  <div
-                                    style={{
-                                      padding: '6px 10px',
-                                      borderBottom: '1px solid var(--md-sys-color-outline-variant)',
-                                      background: 'var(--md-sys-color-surface-container)',
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'space-between',
-                                      gap: 8,
-                                      fontFamily: 'var(--md-font-mono)',
-                                      fontSize: 11
-                                    }}
-                                  >
-                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                      {item.isCommand ? '$ ' : ''}{item.commandText || item.displayTarget}
-                                    </span>
-                                    {onOpenTaskOutputInRightPanel && (
-                                      <button
-                                        className="m3-chip"
-                                        style={{ height: 21, fontSize: 10.5, padding: '0 7px', flexShrink: 0 }}
-                                        onClick={() =>
-                                          onOpenTaskOutputInRightPanel(
-                                            item.displayTarget,
-                                            item.commandText,
-                                            item.outputText || '(No output captured)'
-                                          )
-                                        }
-                                      >
-                                        Open Output
-                                      </button>
-                                    )}
-                                  </div>
-                                  {item.outputText && (
-                                    <pre
-                                      style={{
-                                        margin: 0,
-                                        padding: '8px 10px',
-                                        fontFamily: 'var(--md-font-mono)',
-                                        fontSize: 11,
-                                        maxHeight: 170,
-                                        overflowY: 'auto',
-                                        whiteSpace: 'pre-wrap',
-                                        color: item.errorText ? 'var(--md-sys-color-error)' : undefined
-                                      }}
-                                    >
-                                      {item.outputText}
-                                    </pre>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
+                {/* Unified Antigravity Inline Chronological Stage Timeline */}
+                {(() => {
+                  const isLatestAssistant = msgIdx === visibleMessages.length - 1 && msgIdx > lastUserIndex;
+                  const attachOrch = Boolean(isLatestAssistant && orchestration);
+                  const showTimeline = activity.hasActivity || isActiveStreamingTurn || (attachOrch && runIsTerminal);
+                  if (!showTimeline) return null;
+                  const timelineActions: StageTimelineActionItem[] = activity.timelineItems.map((it, idx) => ({
+                    id: it.key || `act-${idx}`,
+                    partIndex: idx,
+                    kind: it.isCommand ? 'command' : it.isMcp ? 'mcp' : /read/i.test(it.verb) ? 'read' : /search|grep|glob/i.test(it.verb) ? 'search' : /edit|write|patch/i.test(it.verb) ? 'edit' : 'tool',
+                    label: `${it.verb} ${it.displayTarget || ''}`.trim(),
+                    filePath: it.targetPath || undefined,
+                    startLine: it.startLine,
+                    endLine: it.endLine,
+                    cmdText: (it as any).cmdText || undefined,
+                    cmdOutput: it.outputText || undefined,
+                    status: it.status === 'error' ? 'error' : it.status === 'running' ? 'running' : 'completed',
+                    errorText: it.errorText || undefined,
+                    isMcp: Boolean(it.isMcp),
+                    isImage: Boolean(it.isImage)
+                  }));
+                  return (
+                    <TurnProgressTimeline
+                      turnId={msg.id}
+                      isActive={isActiveStreamingTurn}
+                      conversationSteps={conversationSteps}
+                      durationLabel={activity.durationLabel}
+                      summaryLabel={activity.summaryLabel}
+                      modelLabel={turnModelLabel}
+                      modelTitle={turnModels.join(' → ')}
+                      reasoningTexts={activity.reasonParts.map((r) => String(r.text || '')).filter(Boolean)}
+                      intermediateNotes={activity.activitySequence.filter((e) => e.kind === 'note').map((e) => e.text || '').filter(Boolean)}
+                      actions={timelineActions}
+                      orchestration={attachOrch ? orchestration : null}
+                      verification={attachOrch ? runVerification : null}
+                      busySeconds={busySeconds}
+                      activeToolLabel={isActiveStreamingTurn ? (modelProgress?.activeToolLabel || '') : ''}
+                      activeStateLabel={isActiveStreamingTurn ? (modelProgress?.activeState === 'thinking' ? 'Thinking…' : modelProgress?.activeState === 'streaming' ? 'Writing…' : modelProgress?.activeState === 'retrying' ? 'Retrying backup…' : modelProgress?.activeState === 'local_generating' ? 'PC generating…' : '') : ''}
+                      failureExplanation={attachOrch && runHasIssues ? explainOrchestrationFailure(orchestration!) : ''}
+                      hasIssues={attachOrch ? runHasIssues : false}
+                      isTerminal={attachOrch ? runIsTerminal : !isActiveStreamingTurn}
+                      showOutcomeSummary={Boolean(attachOrch && runIsTerminal && (runHasIssues || totalChecks > 0 || changedFileCount > 0 || (orchestration?.videoDeliverables?.length || 0) > 0 || orchestration?.reviewSummary))}
+                      projectPath={project?.path || ''}
+                      onOpenFile={onOpenFileInRightPanel}
+                      onOpenImage={onOpenImageInRightPanel}
+                      onOpenReview={onOpenReviewInRightPanel}
+                      onRetry={attachOrch && lastUserIndex >= 0 ? () => onSend(extractCleanUserDisplay(visibleMessages[lastUserIndex])) : undefined}
+                      onSwitchModel={onOpenModelPicker}
+                      onOpenVideoStudio={onOpenVideoStudio}
+                      onHelpTest={attachOrch && changedFileCount > 0 ? () => onSend('Help me test the changes you just made step by step.') : undefined}
+                    />
+                  );
+                })()}
 
                 {/* Assistant Markdown Body */}
                 {(() => {
@@ -3247,7 +3516,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       </div>
                     );
                   }
-                  if (!msg.time?.completed && isBusy) {
+                  if (!msg.time?.completed && isBusy && !isActiveStreamingTurn) {
                     return (
                       <div style={{ fontSize: 13, color: 'var(--md-sys-color-on-surface-variant)' }}>
                         Working on your request...
@@ -3478,254 +3747,28 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           })
         )}
 
-        {/* Calm Antigravity Live Progress + Collapsible Steps Checklist */}
-        {isBusy && (
-          <div
-            data-testid="live-orchestration-card"
-            className="m3-card"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 0,
-              padding: 0,
-              overflow: 'hidden',
-              borderRadius: 12,
-              background: 'var(--md-sys-color-surface-container-low)'
-            }}
-          >
-            <div className="ag-live-progress-track" aria-hidden="true">
-              <div className="ag-live-progress-bar" />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 12px 10px' }}>
-            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-              <button
-                data-testid="live-orchestration-toggle"
-                className="ag-turn-activity-btn"
-                style={{
-                  width: '100%',
-                  marginLeft: 0,
-                  display: 'flex',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  rowGap: 5,
-                  columnGap: 6,
-                  padding: '4px 6px',
-                  lineHeight: 1.35,
-                  minWidth: 0
-                }}
-                onClick={() => setOrchDetailsOpen((v) => !v)}
-              >
-                <span className="ag-dot-matrix">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                {(orchestration?.executionPattern || orchestration?.intent) && (
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 600,
-                      textTransform: 'uppercase',
-                      letterSpacing: 0.3,
-                      padding: '1px 7px',
-                      borderRadius: 9999,
-                      whiteSpace: 'nowrap',
-                      flexShrink: 0,
-                      background: 'var(--md-sys-color-primary-container)',
-                      color: 'var(--md-sys-color-on-primary-container)'
-                    }}
-                  >
-                    {orchestration.executionPattern === 'max_team'
-                      ? 'Max Team'
-                      : orchestration.executionPattern === 'plan_and_build'
-                        ? 'Plan & Build'
-                        : orchestration.executionPattern === 'read_only'
-                          ? 'Read-Only'
-                          : orchestration.executionPattern === 'single_agent'
-                            ? 'Fast'
-                            : (orchestration.intent || '').replace('_', ' ')}
-                  </span>
-                )}
-                {orchestration?.autoRoutedAgent && (
-                  <span
-                    data-testid="live-auto-routed-pill"
-                    title={`${orchestration.autoRoutedAgent.reason}${
-                      orchestration.autoRoutedAgent.consideredCount
-                        ? ` (${orchestration.autoRoutedAgent.consideredCount} agents evaluated)`
-                        : ''
-                    }`}
-                    style={{
-                      fontSize: 10.5,
-                      fontWeight: 500,
-                      padding: '1px 7px',
-                      borderRadius: 9999,
-                      background: 'var(--md-sys-color-surface-container-high)',
-                      color: 'var(--md-sys-color-on-surface-variant)',
-                      maxWidth: 190,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap'
-                    }}
-                  >
-                    Auto → {orchestration.autoRoutedAgent.name}
-                  </span>
-                )}
-                <span style={{ color: 'var(--md-sys-color-on-surface)', fontWeight: 500, minWidth: 0, overflowWrap: 'anywhere' }}>
-                  {orchestration?.focusText || 'Working'}
-                </span>
-                {modelProgress?.activeState && modelProgress.activeState !== 'preparing' && (
-                  <span
-                    data-testid="live-active-state"
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 600,
-                      padding: '1px 6px',
-                      borderRadius: 9999,
-                      background: 'var(--md-sys-color-secondary-container)',
-                      color: 'var(--md-sys-color-on-secondary-container)'
-                    }}
-                  >
-                    {modelProgress.activeState === 'running_tools'
-                      ? modelProgress.activeToolName
-                        ? /^github_/i.test(modelProgress.activeToolName)
-                          ? 'GitHub MCP'
-                          : /^vercel_/i.test(modelProgress.activeToolName)
-                            ? 'Vercel MCP'
-                            : /^supabase_/i.test(modelProgress.activeToolName)
-                              ? 'Supabase MCP'
-                              : /^(playwright|browser)_/i.test(modelProgress.activeToolName)
-                                ? 'Browser MCP'
-                                : /^(edit|write|patch|apply_patch|multiedit)/i.test(modelProgress.activeToolName)
-                                  ? 'Editing file'
-                                  : /^read/i.test(modelProgress.activeToolName)
-                                    ? 'Reading file'
-                                    : /^(grep|glob|find|search|ls|list)/i.test(modelProgress.activeToolName)
-                                      ? 'Searching'
-                                      : /^(bash|shell|run|terminal)/i.test(modelProgress.activeToolName)
-                                        ? 'Running command'
-                                        : modelProgress.activeToolName.toLowerCase() === 'execute'
-                                          ? 'Running script'
-                                          : `Running ${modelProgress.activeToolName}`
-                        : `Running ${modelProgress.activeToolCount || 1} tool${(modelProgress.activeToolCount || 1) === 1 ? '' : 's'}`
-                      : modelProgress.activeState === 'streaming'
-                        ? 'Streaming'
-                        : modelProgress.activeState === 'thinking'
-                          ? 'Thinking'
-                          : modelProgress.activeState === 'local_generating'
-                            ? 'PC generating'
-                            : modelProgress.activeState === 'retrying'
-                              ? 'Retrying backup'
-                              : modelProgress.activeState}
-                  </span>
-                )}
-                {(modelProgress?.completedToolCount || 0) > 0 && (
-                  <span style={{ fontSize: 10.5, opacity: 0.72 }}>
-                    {modelProgress!.completedToolCount} tool{modelProgress!.completedToolCount === 1 ? '' : 's'} done
-                  </span>
-                )}
-                <span style={{ fontFamily: 'var(--md-font-mono)', opacity: 0.7, whiteSpace: 'nowrap', flexShrink: 0 }}>
-                  {busySeconds < 60
-                    ? `${busySeconds}s`
-                    : `${Math.floor(busySeconds / 60)}m ${busySeconds % 60}s`}
-                </span>
-                <span
-                  title={orchestration?.autoModelReason || activeOrchStepModel}
-                  style={{
-                    fontSize: 10.5,
-                    fontFamily: 'var(--md-font-mono)',
-                    padding: '1px 7px',
-                    borderRadius: 9999,
-                    background: 'var(--md-sys-color-surface-container)',
-                    color: 'var(--md-sys-color-on-surface-variant)',
-                    maxWidth: 180,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0
-                  }}
-                >
-                  {activeOrchStepModel === 'verifier'
-                    ? 'Built-in check'
-                    : activeOrchStepModel.split('/').pop()}
-                </span>
-                {stepsTotalCount > 0 && (
-                  <span className={`ag-steps-pill ${orchDetailsOpen ? 'open' : ''}`}>
-                    {stepsDoneCount}/{stepsTotalCount} steps
-                    {orchDetailsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                  </span>
-                )}
-              </button>
-            </div>
-
-            {orchDetailsOpen && stepsTotalCount > 0 && (
-              <div className="ag-collapse-panel" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                {orchestration!.steps.map((s) => (
-                  <div
-                    key={s.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      fontSize: 12,
-                      color:
-                        s.status === 'in_progress'
-                          ? 'var(--md-sys-color-on-surface)'
-                          : 'var(--md-sys-color-on-surface-variant)'
-                    }}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                      {s.status === 'done' ? (
-                        <CheckCircle2 size={13} color="var(--md-sys-color-tertiary)" />
-                      ) : s.status === 'error' ? (
-                        <ShieldAlert size={13} color="var(--md-sys-color-error)" />
-                      ) : s.status === 'in_progress' ? (
-                        <span className="ag-dot-matrix">
-                          <span />
-                          <span />
-                          <span />
-                          <span />
-                        </span>
-                      ) : (
-                        <Circle size={12} />
-                      )}
-                      <span>{s.title}</span>
-                    </span>
-                    <span style={{ fontSize: 10.5, opacity: 0.65, whiteSpace: 'nowrap', flexShrink: 0 }}>
-                      {s.model === 'verifier' ? 'Built-in check' : s.model.split('/').pop()}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-            {(busySeconds >= 12 || modelProgress?.activeState === 'local_generating') &&
-              !sessionSideAgents.some((a) => a.status === 'running') && (
-              <div
-                data-testid="model-wait-guidance"
-                style={{
-                  marginLeft: 20,
-                  fontSize: 11.5,
-                  lineHeight: 1.5,
-                  color: 'var(--md-sys-color-on-surface-variant)'
-                }}
-              >
-                {modelProgress?.activeState === 'local_generating' && modelProgress.ollamaActiveModel
-                  ? `Your PC is actively generating with ${modelProgress.ollamaActiveModel}. Large local models take several minutes — Gravity Studio is monitoring it and will keep waiting.`
-                  : (modelProgress?.activeToolCount || 0) > 0
-                    ? modelProgress?.activeToolLabel
-                      ? `${modelProgress.activeToolLabel} Results will appear as each finishes.`
-                      : `Gravity Studio is running ${modelProgress!.activeToolCount} project tool${modelProgress!.activeToolCount === 1 ? '' : 's'} now. Results will appear as each finishes.`
-                    : modelProgress?.activeState === 'thinking'
-                      ? 'The model is reasoning through the task before writing its response or calling tools.'
-                      : modelProgress?.activeState === 'retrying'
-                        ? 'The provider is busy — Gravity Studio is retrying briefly or switching to a verified backup.'
-                        : modelProgress?.hasOutput
-                          ? 'The model has started responding. You can stop the run at any time.'
-                          : 'The model is still preparing its reply. Large or complex tasks can take several minutes; Gravity Studio will keep waiting and show the result here.'}
-              </div>
-            )}
-            </div>
+        {/* T0 Inline Turn Progress Shell (ONLY before first assistant message arrives — zero up/down jump) */}
+        {isBusy && !(visibleMessages.length > 0 && visibleMessages[visibleMessages.length - 1].type === 'assistant' && visibleMessages.length - 1 > lastUserIndex) && (
+          <div className="ag-assistant-turn" data-testid="live-orchestration-card">
+            <TurnProgressTimeline
+              turnId="live-t0"
+              isActive={true}
+              conversationSteps={conversationSteps}
+              durationLabel=""
+              summaryLabel=""
+              modelLabel={(activeOrchStepModel && activeOrchStepModel !== 'verifier' ? activeOrchStepModel.split('/').pop() : '') || selectedModel?.name || ''}
+              modelTitle={orchestration?.autoModelReason || activeOrchStepModel}
+              reasoningTexts={[]}
+              intermediateNotes={[]}
+              actions={[]}
+              orchestration={orchestration}
+              verification={null}
+              busySeconds={busySeconds}
+              activeToolLabel={modelProgress?.activeToolLabel || ''}
+              activeStateLabel={modelProgress?.activeState === 'thinking' ? 'Thinking…' : modelProgress?.activeState === 'streaming' ? 'Writing…' : modelProgress?.activeState === 'retrying' ? 'Retrying backup…' : modelProgress?.activeState === 'local_generating' ? 'PC generating…' : ''}
+              isTerminal={false}
+              projectPath={project?.path || ''}
+            />
           </div>
         )}
 
@@ -3744,7 +3787,11 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               }
             >
               <Users size={13} />
-              {orchestration?.executionPattern === 'max_team' ? 'Max Team helpers' : 'Agent activity'}
+              {orchestration?.executionPattern === 'video_max_team'
+                ? 'Video Studio specialists'
+                : orchestration?.executionPattern === 'max_team'
+                  ? 'Max Team helpers'
+                  : 'Agent activity'}
               <span style={{ color: 'var(--md-sys-color-on-surface-variant)', fontWeight: 450 }}>
                 {sessionSideAgents.some((agent) => agent.status === 'running')
                   ? orchestration?.executionPattern === 'max_team'
@@ -3801,256 +3848,31 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </section>
         )}
 
-        {runIsTerminal && orchestration && (
-          <div
-            data-testid="run-summary-card"
-            className="m3-card"
-            style={{
-              padding: '12px 14px',
-              borderRadius: 12,
-              background: runHasIssues
-                ? 'var(--md-sys-color-error-container)'
-                : 'var(--md-sys-color-surface-container-low)',
-              color: runHasIssues
-                ? 'var(--md-sys-color-on-error-container)'
-                : 'var(--md-sys-color-on-surface)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 650, fontSize: 13 }}>
-              {runHasIssues ? <ShieldAlert size={15} /> : <CheckCircle2 size={15} />}
-              <span>
-                {orchestration.stage === 'cancelled'
-                  ? 'Run stopped'
-                  : orchestration.stage === 'interrupted'
-                    ? 'The app closed before this run finished'
-                  : orchestration.stage === 'error'
-                    ? 'I could not finish this run'
-                    : orchestration.stage === 'done_with_issues' || runHasIssues
-                      ? 'The work finished, but it needs attention'
-                      : orchestration.focusText.toLowerCase().includes('waiting for your answers')
-                        ? 'I’m ready for your answers'
-                        : 'Run complete'}
-              </span>
-              {orchestration.autoRoutedAgent && (
-                <span
-                  data-testid="summary-auto-routed-pill"
-                  title={`${orchestration.autoRoutedAgent.reason}${
-                    orchestration.autoRoutedAgent.consideredCount
-                      ? ` (${orchestration.autoRoutedAgent.consideredCount} agents evaluated)`
-                      : ''
-                  }`}
-                  style={{
-                    fontSize: 10.5,
-                    fontWeight: 500,
-                    padding: '1px 7px',
-                    borderRadius: 9999,
-                    background: 'var(--md-sys-color-surface-container-high)',
-                    color: 'var(--md-sys-color-on-surface-variant)',
-                    maxWidth: 190,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap'
-                  }}
-                >
-                  Auto → {orchestration.autoRoutedAgent.name}
-                </span>
-              )}
-              {runElapsedSeconds > 0 && (
-                <span style={{ marginLeft: 'auto', opacity: 0.72, fontWeight: 450, fontSize: 11 }}>
-                  {runElapsedSeconds < 60
-                    ? `${runElapsedSeconds}s`
-                    : `${Math.floor(runElapsedSeconds / 60)}m ${runElapsedSeconds % 60}s`}
-                </span>
-              )}
-            </div>
-
-            {runHasIssues ? (
-              <div style={{ fontSize: 12, lineHeight: 1.5 }}>
-                {explainOrchestrationFailure(orchestration)}
-                {(() => {
-                  const issueSummary =
-                    (runVerification?.ok === false && runVerification.summary) ||
-                    (orchestration.verificationSummary?.ok === false && orchestration.verificationSummary.summary) ||
-                    '';
-                  return issueSummary ? ` Checks found an issue: ${issueSummary}` : '';
-                })()}
-                {orchestration.reviewSummary ? ` Reviewer: ${orchestration.reviewSummary}` : ''}
-                {orchestration.verificationSummary?.restoredFiles?.length ? (
-                  <div
-                    data-testid="safety-guard-notice"
-                    style={{
-                      marginTop: 6,
-                      padding: '6px 9px',
-                      borderRadius: 8,
-                      background: 'color-mix(in srgb, var(--md-sys-color-error) 10%, transparent)',
-                      border: '1px solid color-mix(in srgb, var(--md-sys-color-error) 28%, transparent)',
-                      color: 'var(--md-sys-color-on-surface)',
-                      fontSize: 11.5
-                    }}
-                  >
-                    Safety Guard protected your project: automatically restored{' '}
-                    <strong>{orchestration.verificationSummary.restoredFiles.join(', ')}</strong>{' '}
-                    after an accidental overwrite.
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <div style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.9 }}>
-                {totalChecks > 0
-                  ? `${successfulChecks} of ${totalChecks} checks passed.`
-                  : orchestration.focusText.toLowerCase().includes('waiting for your answers')
-                    ? 'I have prepared the questions and will wait before making any code changes.'
-                    : 'I’ve finished the work and the result is in this conversation.'}
-                {changedFileCount > 0
-                  ? ` ${changedFileCount} project file${changedFileCount === 1 ? '' : 's'} changed.`
-                  : ''}
-                {orchestration.modelsUsed?.length
-                  ? ` Models: ${orchestration.modelsUsed.map((m) => m.split('/').pop()).join(', ')}.`
-                  : ''}
-                {orchestration.verificationSummary?.restoredFiles?.length ? (
-                  <div
-                    data-testid="safety-guard-notice"
-                    style={{
-                      marginTop: 6,
-                      padding: '6px 9px',
-                      borderRadius: 8,
-                      background: 'color-mix(in srgb, var(--md-sys-color-error) 10%, transparent)',
-                      border: '1px solid color-mix(in srgb, var(--md-sys-color-error) 28%, transparent)',
-                      color: 'var(--md-sys-color-on-surface)',
-                      fontSize: 11.5
-                    }}
-                  >
-                    Safety Guard protected your project: automatically restored{' '}
-                    <strong>{orchestration.verificationSummary.restoredFiles.join(', ')}</strong>{' '}
-                    after an accidental overwrite.
-                  </div>
-                ) : null}
-              </div>
-            )}
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              {changedFileCount > 0 && onOpenReviewInRightPanel && (
-                <button
-                  className="m3-btn m3-btn-tonal"
-                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
-                  onClick={onOpenReviewInRightPanel}
-                >
-                  <FileDiff size={12} /> View file changes
-                </button>
-              )}
-              {!runHasIssues && changedFileCount > 0 && (
-                <button
-                  className="m3-chip"
-                  data-testid="help-test-btn"
-                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
-                  onClick={() => {
-                    onChangeDraft('Help me test the change you just made. Tell me what to click and what I should look for.');
-                  }}
-                >
-                  <Sparkles size={11} /> Help me test it
-                </button>
-              )}
-              {runHasIssues && retryPrompt && orchestration.stage !== 'interrupted' && (
-                <button
-                  className="m3-chip"
-                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
-                  onClick={() => onSend(retryPrompt)}
-                >
-                  <RotateCcw size={11} /> Try again
-                </button>
-              )}
-              {orchestration.stage === 'interrupted' && orchestration.userPrompt && (
-                <button
-                  className="m3-chip"
-                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
-                  onClick={() =>
-                    onSend(
-                      `Continue this unfinished task safely. First inspect the saved run status and current project changes. Do not repeat completed work; continue from the first incomplete step and tell me what you find.\n\nOriginal request:\n${orchestration.userPrompt}`,
-                      undefined,
-                      `Continue: ${(orchestration.userPrompt || 'previous task').replace(/\s+/g, ' ').slice(0, 90)}`
-                    )
-                  }
-                >
-                  <RotateCcw size={11} /> Continue from saved work
-                </button>
-              )}
-              {runHasIssues && canRetryWithCloud && retryPrompt && (
-                <button
-                  className="m3-chip"
-                  style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
-                  onClick={() => onRetryWithCloud?.(retryPrompt)}
-                >
-                  <Cloud size={11} /> Try Gemini
-                </button>
-              )}
-              {(runHasIssues || totalChecks > 0 || Boolean(orchestration.reviewVerdict)) && (
-                <button
-                  className="m3-chip"
-                  style={{ height: 27, fontSize: 11, padding: '0 8px' }}
-                  onClick={() => setRunSummaryDetailsOpen((value) => !value)}
-                >
-                  {runSummaryDetailsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                  {runSummaryDetailsOpen ? 'Hide details' : runHasIssues ? 'Review details' : 'Show check details'}
-                </button>
-              )}
-            </div>
-
-            {runSummaryDetailsOpen && (runHasIssues || totalChecks > 0 || Boolean(orchestration.reviewVerdict)) && (
-              <div className="ag-collapse-panel" style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11.5 }}>
-                <div>{orchestration.focusText}</div>
-                {orchestration.executionPattern && (
-                  <div>
-                    Pattern:{' '}
-                    {orchestration.executionPattern === 'single_agent'
-                      ? 'Single Agent'
-                      : orchestration.executionPattern === 'plan_and_build'
-                        ? 'Plan & Build'
-                        : orchestration.executionPattern === 'max_team'
-                          ? 'Max Team'
-                          : orchestration.executionPattern === 'read_only'
-                            ? 'Read-Only'
-                            : orchestration.executionPattern.replace('_', ' ')}
-                  </div>
-                )}
-                {orchestration.metrics && (
-                  <div style={{ opacity: 0.85 }}>
-                    {Number.isFinite(orchestration.metrics.timeToFirstResponseMs)
-                      ? `First response: ${(Number(orchestration.metrics.timeToFirstResponseMs) / 1000).toFixed(1)}s · `
-                      : ''}
-                    Model calls: {orchestration.metrics.modelCallCount ?? 0} · Tool calls: {orchestration.metrics.toolCallCount ?? 0} · Retries: {orchestration.metrics.retryCount ?? 0}
-                    {orchestration.metrics.replanCount ? ` · Re-plans: ${orchestration.metrics.replanCount}` : ''}
-                  </div>
-                )}
-                {orchestration.autoRoutedAgent && (
-                  <div>
-                    Specialist: {orchestration.autoRoutedAgent.name} — {orchestration.autoRoutedAgent.reason}
-                    {orchestration.autoRoutedAgent.consideredCount
-                      ? ` (${orchestration.autoRoutedAgent.consideredCount} evaluated)`
-                      : ''}
-                  </div>
-                )}
-                {orchestration.autoModelReason && <div>Routing: {orchestration.autoModelReason}</div>}
-                {orchestration.agentsUsed?.length ? <div>Agents: {orchestration.agentsUsed.join(', ')}</div> : null}
-                {orchestration.rulesLoaded?.length ? <div>Rules loaded: {orchestration.rulesLoaded.join(', ')}</div> : null}
-                {orchestration.hooksTriggered?.length ? <div>Safety hooks: {orchestration.hooksTriggered.join(', ')}</div> : null}
-                {orchestration.reviewSummary && <div>Review result: {orchestration.reviewSummary}</div>}
-                {(runVerification?.checks || orchestration.verificationSummary?.checks || []).map((check, index) => (
-                  <div key={`${check.name}-${index}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                    <span>{check.name}</span>
-                    <span style={{ color: check.ok ? 'var(--md-sys-color-tertiary)' : 'var(--md-sys-color-error)' }}>{check.ok ? 'Passed' : ('summary' in check ? check.summary : '') || 'Needs attention'}</span>
-                  </div>
-                ))}
-                {orchestration.steps.map((step) => (
-                  <div key={step.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                    <span>{step.title}</span>
-                    <span style={{ opacity: 0.75 }}>{step.status.replace('_', ' ')}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+        {runIsTerminal && orchestration && !(visibleMessages.length > 0 && visibleMessages[visibleMessages.length - 1].type === 'assistant' && visibleMessages.length - 1 > lastUserIndex) && (
+          <div className="ag-assistant-turn">
+            <TurnProgressTimeline
+              turnId={orchestration.runId || 'terminal-fallback'}
+              isActive={false}
+              conversationSteps={conversationSteps}
+              durationLabel={runElapsedSeconds > 0 ? `${runElapsedSeconds}s` : 'Done'}
+              summaryLabel=""
+              modelLabel={(orchestration.modelsUsed?.[0] || '').split('/').pop() || ''}
+              reasoningTexts={[]}
+              intermediateNotes={[]}
+              actions={[]}
+              orchestration={orchestration}
+              verification={runVerification}
+              failureExplanation={runHasIssues ? explainOrchestrationFailure(orchestration) : ''}
+              hasIssues={runHasIssues}
+              isTerminal={true}
+              showOutcomeSummary={true}
+              projectPath={project?.path || ''}
+              onOpenFile={onOpenFileInRightPanel}
+              onOpenImage={onOpenImageInRightPanel}
+              onOpenReview={onOpenReviewInRightPanel}
+              onSwitchModel={onOpenModelPicker}
+              onOpenVideoStudio={onOpenVideoStudio}
+            />
           </div>
         )}
 
@@ -4088,6 +3910,46 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             </button>
           );
         })()}
+
+        {/* Compact Session Swarm Strips (/swarm) — full board opens in Right Panel Agents tab */}
+        {swarms.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {swarms.map((sw) => (
+              <details key={sw.id} className="m3-card" style={{ padding: '8px 12px' }}>
+                <summary style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 12 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                    <Users size={13} />
+                    Swarm ({sw.domain}): {sw.goal.slice(0, 56)}
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, opacity: 0.78 }}>
+                    {sw.workers.filter((w) => w.status === 'done').length}/{sw.workers.length} done · {sw.status.replace('_', ' ')}
+                    {onOpenTeamPanel && (
+                      <span
+                        role="button"
+                        style={{ color: 'var(--md-sys-color-primary)', fontWeight: 600 }}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onOpenTeamPanel();
+                        }}
+                      >
+                        Open Panel
+                      </span>
+                    )}
+                  </span>
+                </summary>
+                <div style={{ marginTop: 8 }}>
+                  <SwarmBoardCard
+                    swarm={sw}
+                    onMessageSwarm={onMessageSwarm}
+                    onAddWorker={onAddSwarmWorker}
+                    onStopWorker={onStopSwarmWorker}
+                    onStopSwarm={onStopSwarm}
+                  />
+                </div>
+              </details>
+            ))}
+          </div>
+        )}
 
         {/* Interactive Plan / Confirmation Approval Gate */}
         {planApproval && (
@@ -4153,11 +4015,25 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               >
                 {planApproval.kind === 'confirmation' ? 'Confirm & Proceed' : 'Approve & Build'}
               </button>
+              {planApproval.kind !== 'confirmation' && (
+                <button
+                  className="m3-btn m3-btn-tonal"
+                  style={{ height: 34 }}
+                  disabled={!planFeedback.trim()}
+                  title="Ask the Planner to revise the plan using your feedback before building"
+                  onClick={() => {
+                    onRespondPlanApproval(false, planFeedback, 'revise');
+                    setPlanFeedback('');
+                  }}
+                >
+                  Revise Plan
+                </button>
+              )}
               <button
                 className="m3-btn m3-btn-outlined"
                 style={{ height: 34 }}
                 onClick={() => {
-                  onRespondPlanApproval(false);
+                  onRespondPlanApproval(false, '', 'cancel');
                   setPlanFeedback('');
                 }}
               >
@@ -4532,6 +4408,73 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             </div>
           )}
 
+          {learnBanner && (
+            <div
+              data-testid="learn-feedback-banner"
+              style={{
+                padding: '8px 12px',
+                borderRadius: 12,
+                background:
+                  learnBanner.kind === 'error'
+                    ? 'var(--md-sys-color-error-container)'
+                    : learnBanner.kind === 'success'
+                      ? 'var(--ag-status-ok-bg)'
+                      : 'var(--md-sys-color-surface-container-high)',
+                color:
+                  learnBanner.kind === 'error'
+                    ? 'var(--md-sys-color-on-error-container)'
+                    : learnBanner.kind === 'success'
+                      ? 'var(--ag-status-ok-fg)'
+                      : 'var(--md-sys-color-on-surface)',
+                border:
+                  learnBanner.kind === 'success'
+                    ? '1px solid var(--ag-status-ok-border)'
+                    : '1px solid var(--md-sys-color-outline-variant)',
+                fontSize: 12,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap'
+              }}
+            >
+              <span>{learnBanner.text}</span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                {learnBanner.canUndo && onUndoLearn && (
+                  <button
+                    type="button"
+                    className="m3-chip"
+                    style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                    onClick={onUndoLearn}
+                  >
+                    Undo
+                  </button>
+                )}
+                {onOpenLearnModal && (
+                  <button
+                    type="button"
+                    className="m3-chip"
+                    style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                    onClick={() => onOpenLearnModal('saved')}
+                  >
+                    Manage
+                  </button>
+                )}
+                {onDismissLearnBanner && (
+                  <button
+                    type="button"
+                    className="m3-icon-btn"
+                    style={{ width: 22, height: 22 }}
+                    onClick={onDismissLearnBanner}
+                    title="Dismiss"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {queuedMessages.length > 0 && (
             <details
               data-testid="queued-message-bar"
@@ -4556,7 +4499,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                   listStyle: 'none'
                 }}
               >
-                Queued next ({queuedMessages.length}) — sends automatically when AI finishes
+                Queued next ({queuedMessages.length}) — connects into active run or sends right after
               </summary>
               {queuedMessages.map((q) => (
                 <div
@@ -4572,8 +4515,39 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     fontSize: 12
                   }}
                 >
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {q.text}
+                  <span style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    {q.status === 'steered' && (
+                      <span
+                        data-testid="followup-steered-badge"
+                        style={{
+                          flexShrink: 0,
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: '1px 6px',
+                          borderRadius: 999,
+                          background: 'color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent)',
+                          color: 'var(--md-sys-color-primary)',
+                          border: '1px solid color-mix(in srgb, var(--md-sys-color-primary) 38%, transparent)'
+                        }}
+                      >
+                        Connected to active run
+                      </span>
+                    )}
+                    {q.attachments && q.attachments.length > 0 && (
+                      <span
+                        style={{
+                          flexShrink: 0,
+                          fontSize: 10,
+                          color: 'var(--md-sys-color-on-surface-variant)'
+                        }}
+                        title={`${q.attachments.length} attachment(s) saved`}
+                      >
+                        +{q.attachments.length} file{q.attachments.length > 1 ? 's' : ''}
+                      </span>
+                    )}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {q.text}
+                    </span>
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                     {onSendQueuedNow && (
@@ -4624,64 +4598,206 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             onDrop={(e) => {
               e.preventDefault();
               setComposerDragOver(false);
-              const files = Array.from(e.dataTransfer?.files || []);
-              const img = files.find((f) => f.type.startsWith('image/'));
-              if (img) {
-                readDroppedOrPastedImage(img);
-              } else if (files.length > 0) {
-                const projNorm = (project?.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-                const tags = files
-                  .filter((f) => !f.type.startsWith('image/'))
-                  .map((f) => {
-                    const rawP = String((f as any).path || '').replace(/\\/g, '/');
-                    const rel =
-                      projNorm && rawP.toLowerCase().startsWith(projNorm + '/')
-                        ? rawP.slice(projNorm.length + 1)
-                        : f.name;
-                    return `@${rel}`;
-                  });
-                if (tags.length > 0) {
-                  onChangeDraft(`${draftText}${draftText.trim() ? ' ' : ''}${tags.join(' ')} `);
-                  textareaRef.current?.focus();
-                }
+              const droppedFiles = Array.from(e.dataTransfer?.files || []);
+              if (droppedFiles.length > 0) {
+                void stageBrowserFiles(droppedFiles);
               }
             }}
           >
-            {(pendingAttachment || attachedSkillIds.length > 0) && (
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-                {pendingAttachment && (
-                  <div
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      padding: '3px 8px',
-                      borderRadius: 9,
-                      background: 'var(--md-sys-color-surface-container)',
-                      fontSize: 12
-                    }}
-                  >
-                    <img
-                      src={pendingAttachment.dataUrl}
-                      alt="Preview"
-                      style={{ width: 20, height: 20, borderRadius: 4, objectFit: 'cover' }}
-                    />
-                    <span>{pendingAttachment.label}</span>
-                    <button className="m3-icon-btn" style={{ width: 18, height: 18 }} onClick={onClearAttachment}>
-                      <X size={11} />
+            {(pendingAttachments.length === 0 && sessionAttachmentCount > 0) && (
+              <div
+                data-testid="session-attachment-memory-pill"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 10.5,
+                  color: 'var(--md-sys-color-on-surface-variant)',
+                  background: 'var(--md-sys-color-surface-container)',
+                  border: '1px solid var(--md-sys-color-outline-variant)',
+                  borderRadius: 9999,
+                  padding: '2px 8px',
+                  marginBottom: 6,
+                  alignSelf: 'flex-start'
+                }}
+                title="Gravity Studio remembers files attached earlier in this chat so follow-up questions stay connected automatically."
+              >
+                <Paperclip size={10} /> Remembering {sessionAttachmentCount} file{sessionAttachmentCount === 1 ? '' : 's'} from this chat
+              </div>
+            )}
+            {(pendingAttachments.length > 0 || attachedSkillIds.length > 0 || attachmentNotice) && (
+              <div
+                data-testid="composer-attachments-strip"
+                style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 6 }}
+              >
+                {pendingAttachments.length > 1 && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 2px', fontSize: 10.5, color: 'var(--md-sys-color-on-surface-variant)' }}>
+                    <span>{pendingAttachments.length} files attached</span>
+                    <button
+                      type="button"
+                      onClick={onClearAttachments}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        padding: '0 2px',
+                        cursor: 'pointer',
+                        fontSize: 10.5,
+                        fontWeight: 500,
+                        color: 'var(--md-sys-color-primary)'
+                      }}
+                    >
+                      Clear all
                     </button>
                   </div>
                 )}
-                {attachedSkillIds.map((slug) => (
-                  <button
-                    key={slug}
-                    className="m3-chip active"
-                    style={{ height: 24, fontSize: 11 }}
-                    onClick={() => onToggleSkill(slug)}
-                  >
-                    <Wrench size={10} /> {slug} <X size={10} />
-                  </button>
-                ))}
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                  {(() => {
+                    const imgList = pendingAttachments.filter((a) => a.kind === 'image' && (a.previewDataUrl || a.dataUrl));
+                    const galleryItems: LightboxImageItem[] = imgList.map((a) => ({
+                      src: a.previewDataUrl || a.dataUrl || '',
+                      name: a.name,
+                      stagedPath: a.stagedPath
+                    }));
+                    return pendingAttachments.map((att) => {
+                      const isImg = att.kind === 'image' && (att.previewDataUrl || att.dataUrl);
+                      const imgIdx = isImg ? imgList.findIndex((x) => x.id === att.id) : -1;
+                      const sizeLabel =
+                        att.sizeBytes > 1024 * 1024
+                          ? `${(att.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                          : att.sizeBytes > 0
+                            ? `${Math.max(1, Math.round(att.sizeBytes / 1024))} KB`
+                            : '';
+                      return (
+                        <div
+                          key={att.id}
+                          data-testid="composer-attachment-item"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: isImg ? '3px 7px 3px 3px' : '4px 7px',
+                            borderRadius: 10,
+                            background: 'var(--md-sys-color-surface-container)',
+                            border: '1px solid var(--md-sys-color-outline-variant)',
+                            fontSize: 11.5
+                          }}
+                        >
+                          {isImg ? (
+                            <button
+                              type="button"
+                              data-testid="composer-image-thumb"
+                              onClick={() => openImageGallery(galleryItems, Math.max(0, imgIdx))}
+                              title={`Click to enlarge ${att.name}`}
+                              style={{ padding: 0, border: 'none', background: 'transparent', cursor: 'zoom-in', display: 'inline-flex' }}
+                            >
+                              <img
+                                src={att.previewDataUrl || att.dataUrl}
+                                alt={att.name}
+                                style={{ width: 32, height: 32, borderRadius: 7, objectFit: 'cover', display: 'block' }}
+                              />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void openFileAttachmentPreview(att)}
+                              title={`Preview ${att.name}`}
+                              style={{ padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', color: 'var(--md-sys-color-primary)' }}
+                            >
+                              {att.kind === 'xlsx' || att.kind === 'csv' ? <FileSpreadsheet size={15} /> : att.kind === 'video' ? <Film size={15} /> : <FileText size={15} />}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              isImg
+                                ? openImageGallery(galleryItems, Math.max(0, imgIdx))
+                                : void openFileAttachmentPreview(att)
+                            }
+                            style={{
+                              padding: 0,
+                              border: 'none',
+                              background: 'transparent',
+                              cursor: 'pointer',
+                              color: 'var(--md-sys-color-on-surface)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              alignItems: 'flex-start',
+                              maxWidth: 118
+                            }}
+                          >
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%', fontWeight: 500 }}>
+                              {att.name}
+                            </span>
+                            <span style={{ fontSize: 10, opacity: 0.65 }}>
+                              {att.kind.toUpperCase()}{sizeLabel ? ` · ${sizeLabel}` : ''}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="m3-icon-btn"
+                            style={{ width: 18, height: 18 }}
+                            title={`Remove ${att.name}`}
+                            onClick={() => onRemoveAttachment(att.id)}
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      );
+                    });
+                  })()}
+                  {attachedSkillIds.map((slug) => (
+                    <button
+                      key={slug}
+                      className="m3-chip active"
+                      style={{ height: 24, fontSize: 11 }}
+                      onClick={() => onToggleSkill(slug)}
+                    >
+                      <Wrench size={10} /> {slug} <X size={10} />
+                    </button>
+                  ))}
+                </div>
+                {pendingAttachments.some((a) => a.kind === 'image' || a.kind === 'pdf') &&
+                  selectedModel &&
+                  selectedModel.key !== 'gravity/auto' &&
+                  selectedModel.vision === false && (
+                    <div
+                      data-testid="attachment-ocr-fallback-hint"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 6,
+                        fontSize: 11,
+                        color: 'var(--md-sys-color-on-surface-variant)',
+                        opacity: 0.92
+                      }}
+                    >
+                      <span>
+                        Note: <strong>{selectedModel.name}</strong> is text-only — Gravity Studio will run offline OCR on attached visuals.
+                      </span>
+                      {onQuickSwitchModel && (() => {
+                        const visionPick =
+                          models.find((m) => m.key === 'opencode/deepseek-v4.1-flash-free') ||
+                          models.find((m) => m.vision === true && !m.isOffline);
+                        if (!visionPick) return null;
+                        return (
+                          <button
+                            type="button"
+                            className="m3-chip"
+                            style={{ height: 21, fontSize: 10.5, padding: '0 8px', fontWeight: 600 }}
+                            onClick={() => onQuickSwitchModel(visionPick.key)}
+                          >
+                            Switch to {visionPick.name.replace(/\s+Free$/i, '')}
+                          </button>
+                        );
+                      })()}
+                    </div>
+                  )}
+                {attachmentNotice && (
+                  <div style={{ fontSize: 11, color: 'var(--md-sys-color-error)' }}>
+                    {attachmentNotice}
+                  </div>
+                )}
               </div>
             )}
 
@@ -4717,7 +4833,8 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              multiple
+              accept="image/*,video/*,audio/*,.mp4,.mov,.webm,.mkv,.avi,.m4v,.mp3,.wav,.m4a,.pdf,.docx,.pptx,.xlsx,.xlsm,.xls,.csv,.tsv,.zip,.txt,.md,.json,.eml,.rtf,.ics,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.xml,.yaml,.yml,.log,.sql"
               style={{ display: 'none' }}
               onChange={handleImageUpload}
             />
@@ -4798,14 +4915,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                     }}
                   >
                     <button
+                      data-testid="plus-attach-files-btn"
                       className="ag-timeline-row"
                       onClick={() => {
                         setPlusMenuOpen(false);
-                        fileInputRef.current?.click();
+                        void handleOpenNativeFilePicker();
                       }}
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                        <ImagePlus size={13} /> Attach Image
+                        <Paperclip size={13} /> Attach Files, Images &amp; Media
                       </span>
                     </button>
                     <button
@@ -4928,6 +5046,50 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
               </div>
 
               <div data-testid="chat-composer-right-controls" style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, position: 'relative' }}>
+                <div
+                  data-testid="composer-mode-toggle"
+                  role="group"
+                  aria-label="Quick workflow mode"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    borderRadius: 9999,
+                    border: '1px solid var(--md-sys-color-outline-variant)',
+                    background: 'var(--md-sys-color-surface-container-low)',
+                    padding: 1,
+                    gap: 1
+                  }}
+                >
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'orchestrated', label: 'Plan' },
+                      { id: 'fast', label: 'Build' }
+                    ] as const
+                  ).map((m) => {
+                    const active = intelligenceMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => onChangeIntelligenceMode(m.id)}
+                        style={{
+                          height: 22,
+                          padding: '0 7px',
+                          fontSize: 10.5,
+                          fontWeight: active ? 650 : 500,
+                          borderRadius: 9999,
+                          border: 'none',
+                          cursor: 'pointer',
+                          background: active ? 'var(--md-sys-color-primary-container)' : 'transparent',
+                          color: active ? 'var(--md-sys-color-on-primary-container)' : 'var(--md-sys-color-on-surface-variant)'
+                        }}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
                 {plugins.length > 0 && onOpenPlugin && (
                   <div style={{ position: 'relative' }}>
                     <button
@@ -5108,12 +5270,12 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
 
                 {isBusy ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    {draftText.trim() && onQueueMessage && (
+                    {(draftText.trim() || pendingAttachments.length > 0) && onQueueMessage && (
                       <button
                         className="m3-chip"
                         style={{ height: 30, padding: '0 10px', fontSize: 11.5 }}
                         onClick={() => onQueueMessage(draftText)}
-                        title="Queue message"
+                        title="Send into active run / queue next"
                       >
                         Queue
                       </button>
@@ -5144,7 +5306,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       borderRadius: '50%',
                       justifyContent: 'center'
                     }}
-                    disabled={!draftText.trim() && !pendingAttachment}
+                    disabled={!draftText.trim() && pendingAttachments.length === 0}
                     onClick={submitCurrentDraft}
                     title="Send message"
                   >
@@ -5156,6 +5318,15 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
           </div>
         </div>
       </div>
+
+      <ImageLightboxModal
+        open={lightboxState.open}
+        images={lightboxState.images}
+        initialIndex={lightboxState.index}
+        filePreview={lightboxState.filePreview}
+        onClose={() => setLightboxState((prev) => ({ ...prev, open: false, filePreview: null }))}
+        onOpenInWorkbench={onOpenImageInRightPanel}
+      />
     </main>
   );
 };

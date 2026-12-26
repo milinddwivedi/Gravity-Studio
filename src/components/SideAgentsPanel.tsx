@@ -16,12 +16,18 @@ import {
   Trash2,
   XCircle
 } from 'lucide-react';
-import type { CustomAgent, SideAgentRecord, WorktreeInfo } from '../types';
+import type { CustomAgent, SideAgentRecord, SwarmRecord, WorktreeInfo } from '../types';
+import { SwarmBoardCard } from './SwarmBoardCard';
 
 interface SideAgentsPanelProps {
   projectDir: string;
   agents: CustomAgent[];
   sideAgents: SideAgentRecord[];
+  swarms?: SwarmRecord[];
+  onMessageSwarm?: (swarmId: string, target: string, text: string) => void;
+  onAddSwarmWorker?: (swarmId: string, payload: { name: string; role: string; brief: string; canEdit: boolean }) => void;
+  onStopSwarmWorker?: (swarmId: string, workerName: string) => void;
+  onStopSwarm?: (swarmId: string) => void;
   onSpawnSideAgent: (agent: CustomAgent, taskText: string, useWorktree?: boolean) => void;
   onMessageSideAgent: (sideAgentId: string, text: string) => void;
   onStopSideAgent?: (sideAgentId: string) => void;
@@ -35,6 +41,11 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
   projectDir,
   agents,
   sideAgents,
+  swarms = [],
+  onMessageSwarm,
+  onAddSwarmWorker,
+  onStopSwarmWorker,
+  onStopSwarm,
   onSpawnSideAgent,
   onMessageSideAgent,
   onStopSideAgent,
@@ -53,6 +64,7 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
   const [followups, setFollowups] = useState<Record<string, string>>({});
   const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
   const [showWorktrees, setShowWorktrees] = useState(false);
+  const [showSpawnForm, setShowSpawnForm] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [worktreeDiff, setWorktreeDiff] = useState<{ name: string; text: string } | null>(null);
   const [applyingWtPath, setApplyingWtPath] = useState<string | null>(null);
@@ -60,7 +72,8 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
   const [copiedSaId, setCopiedSaId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  const hasRunningSa = sideAgents.some((sa) => sa.status === 'running');
+  const nonSideQuestionAgents = sideAgents.filter((sa) => (sa.role || '').toLowerCase() !== 'side question' && (sa.role || '').toLowerCase() !== 'side-question');
+  const hasRunningSa = nonSideQuestionAgents.some((sa) => sa.status === 'running');
   useEffect(() => {
     if (!hasRunningSa) return;
     const t = setInterval(() => setNowTick(Date.now()), 1000);
@@ -100,18 +113,48 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
     setTaskText('');
   };
 
-  const filtered = sideAgents.filter((sa) => statusFilter === 'all' || sa.status === statusFilter);
+  const filtered = nonSideQuestionAgents.filter((sa) => statusFilter === 'all' || sa.status === statusFilter);
   const gravityWorktrees = worktrees.filter((w) => w.isGravity);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 10, gap: 8 }}>
-      {/* Spawn Background Helper Box */}
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: 10, gap: 8, overflowY: 'auto' }}>
+      {swarms.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.4, color: 'var(--md-sys-color-on-surface-variant)' }}>
+            Active Swarms ({swarms.length})
+          </div>
+          {swarms.slice(0, 3).map((sw) => (
+            <SwarmBoardCard
+              key={sw.id}
+              swarm={sw}
+              compact
+              onMessageSwarm={onMessageSwarm}
+              onAddWorker={onAddSwarmWorker}
+              onStopWorker={onStopSwarmWorker}
+              onStopSwarm={onStopSwarm}
+            />
+          ))}
+        </div>
+      )}
+      {/* Spawn Background Helper Box (collapsed by default for clean UI) */}
       <div className="m3-card" style={{ padding: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13, marginBottom: 8 }}>
-          <Sparkles size={14} color="var(--md-sys-color-primary)" />
-          Background Helpers
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: showSpawnForm ? 8 : 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13 }}>
+            <Sparkles size={14} color="var(--md-sys-color-primary)" />
+            Background Helpers
+          </div>
+          <button
+            type="button"
+            className={`m3-chip ${showSpawnForm ? 'active' : ''}`}
+            style={{ height: 24, fontSize: 11, padding: '0 9px', borderRadius: 9999 }}
+            onClick={() => setShowSpawnForm((v) => !v)}
+          >
+            {showSpawnForm ? 'Close' : '+ New Helper'}
+          </button>
         </div>
 
+        {showSpawnForm && (
+        <>
         <select
           className="m3-input"
           style={{ height: 30, padding: '2px 9px', fontSize: 12, marginBottom: 6 }}
@@ -165,7 +208,7 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
             {showAdvanced ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
             Advanced (Git isolation){useWorktree ? ' · ON' : ''}
           </button>
-          {gravityWorktrees.length > 0 && (
+          {gravityWorktrees.length > 0 && !showAdvanced && (
             <button
               className="m3-chip"
               style={{ height: 22, fontSize: 10.5, borderRadius: 9999, padding: '0 8px' }}
@@ -178,6 +221,8 @@ export const SideAgentsPanel: React.FC<SideAgentsPanelProps> = ({
             </button>
           )}
         </div>
+        </>
+        )}
 
         {showAdvanced && (
           <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--md-sys-color-outline-variant)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>

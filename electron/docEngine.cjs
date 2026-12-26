@@ -309,6 +309,19 @@ function extractPdfText(inputPath) {
   return runWorkerCommand(['pdf-extract', '--input', String(inputPath)], { timeoutMs: 60000 });
 }
 
+function inspectPdfDeep(inputPath, { maxVisualPages = 4, dpi = 150, ocrVisual = true } = {}) {
+  return runWorkerCommand(
+    [
+      'pdf-inspect',
+      '--input', String(inputPath),
+      '--max-visual-pages', String(maxVisualPages),
+      '--dpi', String(dpi),
+      '--ocr-visual', ocrVisual ? '1' : '0'
+    ],
+    { timeoutMs: 120000 }
+  );
+}
+
 function createPdf(outputPath, specObj) {
   return withTempSpec(specObj, (specPath) =>
     runWorkerCommand(['pdf-create', '--spec', specPath, '--output', String(outputPath)], { timeoutMs: 90000 })
@@ -321,8 +334,20 @@ function createXlsx(outputPath, specObj) {
   );
 }
 
-function readXlsx(inputPath) {
-  return runWorkerCommand(['xlsx-read', '--input', String(inputPath)], { timeoutMs: 60000 });
+function readXlsx(inputPath, { maxRows = 350, queryTerms = [] } = {}) {
+  const args = ['xlsx-read', '--input', String(inputPath), '--max-rows', String(maxRows)];
+  if (Array.isArray(queryTerms) && queryTerms.length > 0) {
+    args.push('--query', JSON.stringify(queryTerms.slice(0, 20)));
+  }
+  return runWorkerCommand(args, { timeoutMs: 60000 });
+}
+
+function editXlsx(inputPath, outputPath, specObj) {
+  return withTempSpec(specObj, (specPath) => {
+    const args = ['xlsx-edit', '--input', String(inputPath), '--spec', specPath];
+    if (outputPath) args.push('--output', String(outputPath));
+    return runWorkerCommand(args, { timeoutMs: 90000 });
+  });
 }
 
 function createDocx(outputPath, specObj) {
@@ -339,8 +364,18 @@ function editDocx(inputPath, outputPath, specObj) {
   });
 }
 
-function readDocx(inputPath) {
-  return runWorkerCommand(['docx-read', '--input', String(inputPath)], { timeoutMs: 60000 });
+function readDocx(inputPath, { extractImages = false, ocrImages = false } = {}) {
+  const args = ['docx-read', '--input', String(inputPath)];
+  if (extractImages) args.push('--extract-images');
+  if (ocrImages) args.push('--ocr-images');
+  return runWorkerCommand(args, { timeoutMs: 90000 });
+}
+
+function readPptx(inputPath, { extractImages = false, ocrImages = false } = {}) {
+  const args = ['pptx-read', '--input', String(inputPath)];
+  if (extractImages) args.push('--extract-images');
+  if (ocrImages) args.push('--ocr-images');
+  return runWorkerCommand(args, { timeoutMs: 90000 });
 }
 
 function createZip(outputPath, files) {
@@ -351,6 +386,10 @@ function createZip(outputPath, files) {
 
 function extractZip(inputPath, outputDir) {
   return runWorkerCommand(['zip-extract', '--input', String(inputPath), '--output', String(outputDir)], { timeoutMs: 90000 });
+}
+
+function inspectZip(inputPath) {
+  return runWorkerCommand(['zip-inspect', '--input', String(inputPath)], { timeoutMs: 45000 });
 }
 
 function runBatchOperation(operation, items) {
@@ -371,13 +410,17 @@ module.exports = {
   runOcr,
   cancelOcr,
   extractPdfText,
+  inspectPdfDeep,
   createPdf,
   createXlsx,
   readXlsx,
+  editXlsx,
   createDocx,
   editDocx,
   readDocx,
+  readPptx,
   createZip,
   extractZip,
+  inspectZip,
   runBatchOperation
 };

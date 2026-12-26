@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Bot,
+  Clapperboard,
   FileCode2,
   FolderGit2,
   Keyboard,
@@ -25,6 +26,7 @@ interface NavRailProps {
   engineReady: boolean;
   ollamaReady: boolean;
   ollamaModelCount?: number;
+  activeRunsCount?: number;
   terminalOpen?: boolean;
   onToggleTerminal?: () => void;
   onOpenShortcuts?: () => void;
@@ -34,6 +36,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; Icon: React.FC<{ size?: 
   { id: 'projects', label: 'Projects', Icon: FolderGit2 },
   { id: 'chats', label: 'Chats', Icon: MessageSquare },
   { id: 'agents', label: 'Agents', Icon: Bot },
+  { id: 'video-studio', label: 'Studio', Icon: Clapperboard },
   { id: 'skills', label: 'Skills', Icon: Wrench },
   { id: 'plugins', label: 'Plugins', Icon: Plug },
   { id: 'files', label: 'Files', Icon: FileCode2 },
@@ -51,6 +54,7 @@ export const NavRail: React.FC<NavRailProps> = ({
   engineReady,
   ollamaReady,
   ollamaModelCount = 0,
+  activeRunsCount = 0,
   terminalOpen,
   onToggleTerminal,
   onOpenShortcuts
@@ -104,8 +108,31 @@ export const NavRail: React.FC<NavRailProps> = ({
             onClick={() => onSelectNav(id)}
             title={label}
           >
-            <div className="nav-rail-pill">
+            <div className="nav-rail-pill" style={{ position: 'relative' }}>
               <Icon size={18} />
+              {id === 'agents' && activeRunsCount > 0 && (
+                <span
+                  aria-label={`${activeRunsCount} active runs`}
+                  style={{
+                    position: 'absolute',
+                    top: 1,
+                    right: 4,
+                    minWidth: 14,
+                    height: 14,
+                    borderRadius: 9999,
+                    padding: '0 3px',
+                    fontSize: 9,
+                    fontWeight: 700,
+                    background: 'var(--md-sys-color-primary)',
+                    color: 'var(--md-sys-color-on-primary)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}
+                >
+                  {activeRunsCount}
+                </span>
+              )}
             </div>
             <span>{label}</span>
           </button>

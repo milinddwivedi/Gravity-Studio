@@ -19,12 +19,21 @@ import {
   X,
   Zap
 } from 'lucide-react';
-import type { CustomAgent, ModelInfo } from '../types';
+import type { CustomAgent, ModelInfo, ProjectItem, SideAgentRecord, SwarmRecord } from '../types';
+import { MissionControlSection } from './MissionControlSection';
 
 interface AgentsViewProps {
   agents: CustomAgent[];
   activeAgentId: string;
   models: ModelInfo[];
+  projects?: ProjectItem[];
+  activeProjectDir?: string;
+  swarms?: SwarmRecord[];
+  sideAgents?: SideAgentRecord[];
+  onJumpToSession?: (sessionID: string, projectDir?: string) => void;
+  onStopRun?: (runId: string) => void;
+  onStopSwarm?: (swarmId: string) => void;
+  onNotify?: (msg: string, kind?: 'success' | 'info' | 'error') => void;
   onSelectAgent: (agent: CustomAgent) => void;
   onSaveAgents: (next: CustomAgent[]) => void;
 }
@@ -50,9 +59,18 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
   agents,
   activeAgentId,
   models,
+  projects = [],
+  activeProjectDir = '',
+  swarms = [],
+  sideAgents = [],
+  onJumpToSession,
+  onStopRun,
+  onStopSwarm,
+  onNotify = () => {},
   onSelectAgent,
   onSaveAgents
 }) => {
+  const [sectionTab, setSectionTab] = useState<'mission-control' | 'specialists' | 'schedules'>('specialists');
   const [editing, setEditing] = useState<CustomAgent | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -109,6 +127,44 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
 
   return (
     <main className="center-stage" style={{ padding: 24, overflowY: 'auto' }}>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 14, flexWrap: 'wrap' }}>
+        <button
+          data-testid="agents-tab-mission"
+          className={`m3-chip ${sectionTab === 'mission-control' ? 'active' : ''}`}
+          onClick={() => setSectionTab('mission-control')}
+        >
+          Mission Control
+        </button>
+        <button
+          data-testid="agents-tab-specialists"
+          className={`m3-chip ${sectionTab === 'specialists' ? 'active' : ''}`}
+          onClick={() => setSectionTab('specialists')}
+        >
+          Specialists ({agents.length})
+        </button>
+        <button
+          data-testid="agents-tab-schedules"
+          className={`m3-chip ${sectionTab === 'schedules' ? 'active' : ''}`}
+          onClick={() => setSectionTab('schedules')}
+        >
+          Scheduled Tasks
+        </button>
+      </div>
+
+      {sectionTab !== 'specialists' ? (
+        <MissionControlSection
+          mode={sectionTab}
+          projects={projects}
+          activeProjectDir={activeProjectDir}
+          swarms={swarms}
+          sideAgents={sideAgents}
+          onJumpToSession={(sid, pd) => onJumpToSession?.(sid, pd)}
+          onStopRun={onStopRun}
+          onStopSwarm={onStopSwarm}
+          onNotify={onNotify}
+        />
+      ) : (
+      <>
       <div
         style={{
           display: 'flex',
@@ -456,6 +512,8 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
           );
         })}
       </div>
+      </>
+      )}
     </main>
   );
 };

@@ -6,3 +6,5 @@ reportlab
 openpyxl
 python-docx
 Pillow
+imageio-ffmpeg
+edge-tts
