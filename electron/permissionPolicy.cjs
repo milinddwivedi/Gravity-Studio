@@ -842,6 +842,7 @@ module.exports = {
   isSafeGravityDocWorkerCommand,
   isSafeGravityVideoWorkerCommand,
   isSafeCreativeEngineCommand,
+  tokenizeCommandLine,
   DOC_VENV_PYTHON,
   DOC_WORKER_SCRIPT,
   VIDEO_WORKER_SCRIPT,

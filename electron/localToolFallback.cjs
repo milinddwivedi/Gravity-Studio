@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { isSafeCreativeEngineCommand, tokenizeCommandLine } = require('./permissionPolicy.cjs');
 
 const TOOL_ALIASES = new Map([
   ['read', 'read_file'],
@@ -16,7 +17,8 @@ const TOOL_ALIASES = new Map([
   ['write', 'edit_file'],
   ['patch', 'edit_file'],
   ['edit_file', 'edit_file'],
-  ['run_project_verification', 'run_project_verification']
+  ['run_project_verification', 'run_project_verification'],
+  ['run_studio_command', 'run_studio_command']
 ]);
 
 const SKIP_DIRS = new Set([
@@ -107,7 +109,8 @@ function parseStructuredToolCall(text) {
     list_files: new Set(['path', 'directory', 'maxResults']),
     search_files: new Set(['query', 'pattern', 'path', 'directory', 'filePattern', 'maxResults']),
     edit_file: new Set(['path', 'filePath', 'file_path', 'oldText', 'old_text', 'oldString', 'old_string', 'newText', 'new_text', 'newString', 'new_string', 'replaceAll', 'replace_all']),
-    run_project_verification: new Set(['check'])
+    run_project_verification: new Set(['check']),
+    run_studio_command: new Set(['command'])
   }[tool];
   const unknown = Object.keys(args).filter((key) => !allowed.has(key));
   if (unknown.length) {
@@ -119,6 +122,13 @@ function parseStructuredToolCall(text) {
     normalized.check = String(args.check || '').trim().toLowerCase();
     if (!['verify', 'test', 'typecheck', 'build'].includes(normalized.check)) {
       return { recognized: true, ok: false, error: 'Choose one configured project check: verify, test, typecheck, or build.' };
+    }
+    return { recognized: true, ok: true, tool, arguments: normalized };
+  }
+  if (tool === 'run_studio_command') {
+    normalized.command = String(args.command || '').trim();
+    if (!normalized.command || normalized.command.length > 2000) {
+      return { recognized: true, ok: false, error: 'Provide a single safe Video Production Studio command under 2,000 characters.' };
     }
     return { recognized: true, ok: true, tool, arguments: normalized };
   }
@@ -288,12 +298,78 @@ function searchWorkspaceFiles(root, query, filePattern, maxResults) {
   return results;
 }
 
-async function executeWorkspaceTool(request, { workspaceDir, authorizedWorkspaces = [], approved = false, isCancelled = null } = {}) {
+async function executeWorkspaceTool(request, { workspaceDir, authorizedWorkspaces = [], approved = false, isCancelled = null, allowStudioCommands = false } = {}) {
   if (!request?.ok || !request.tool || !isRecord(request.arguments)) {
     return { ok: false, error: 'The structured tool request was not validated.' };
   }
   try {
     const args = request.arguments;
+    if (request.tool === 'run_studio_command') {
+      if (!allowStudioCommands) {
+        return { ok: false, error: 'run_studio_command is only enabled during Video Production Studio sessions.' };
+      }
+      const cmdStr = String(args.command || '').trim();
+      if (!isSafeCreativeEngineCommand(cmdStr, workspaceDir, { readOnly: false, authorizedWorkspaces })) {
+        return {
+          ok: false,
+          error: 'Blocked command: only allowlisted Video Production Studio commands (studio_engine.py, qa_inspector.py, blender, manim, remotion) with no shell chaining are permitted.'
+        };
+      }
+      const tokens = tokenizeCommandLine(cmdStr);
+      if (tokens[0] === '&') tokens.shift();
+      if (tokens.length < 2) {
+        return { ok: false, error: 'Invalid command format.' };
+      }
+      return await new Promise((resolve) => {
+        const exe = tokens[0];
+        const cliArgs = tokens.slice(1);
+        const child = spawn(exe, cliArgs, {
+          cwd: workspaceDir || undefined,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+        });
+        let output = '';
+        let settled = false;
+        const append = (chunk) => {
+          output = (output + chunk.toString('utf8')).slice(-12_000);
+        };
+        child.stdout?.on('data', append);
+        child.stderr?.on('data', append);
+        const finish = (res) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          clearInterval(cancelPoll);
+          resolve({ ...res, tool: 'run_studio_command', path: '.', command: cmdStr });
+        };
+        const stop = (status, error) => {
+          if (process.platform === 'win32' && Number.isInteger(child.pid)) {
+            try {
+              require('child_process').execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
+                windowsHide: true,
+                stdio: 'ignore',
+                timeout: 4000
+              });
+            } catch {}
+          }
+          try { child.kill(); } catch {}
+          finish({ ok: false, status, output: output.trim(), error });
+        };
+        const timer = setTimeout(() => stop('failed', 'Studio command exceeded its 3 minute safety limit.'), 180_000);
+        const cancelPoll = setInterval(() => {
+          if (typeof isCancelled === 'function' && isCancelled()) stop('cancelled', 'Stopped by user.');
+        }, 250);
+        child.on('error', (err) => finish({ ok: false, status: 'failed', output: output.trim(), error: err?.message || String(err) }));
+        child.on('close', (code) => {
+          finish(
+            code === 0
+              ? { ok: true, status: 'done', output: output.trim() || 'Completed.' }
+              : { ok: false, status: 'failed', output: output.trim(), error: `Exited with code ${code}.` }
+          );
+        });
+      });
+    }
     if (request.tool === 'run_project_verification') {
       const check = resolveVerificationCheck(workspaceDir, args.check);
       if (!check.ok) throw new Error(check.error);

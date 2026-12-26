@@ -9,13 +9,14 @@ const {
   getOllamaBaseUrl,
   getConfiguredContextLength,
   fetchOllamaTags,
-  inspectOllamaModel
+  inspectOllamaModel,
+  startOllamaService,
+  checkOllamaActiveModel
 } = require('./ollamaManager.cjs');
 const { parseStructuredToolCall, executeWorkspaceTool } = require('./localToolFallback.cjs');
 const { loadProfiles, AUTO_MODEL_KEY } = require('./modelCapabilityProfiles.cjs');
 const { runPreActionHooks, runPostActionHooks } = require('./hooksEngine.cjs');
 const { EXCLUDED_MODEL_KEYS, isExcludedModelKey } = require('./modelCatalogPolicy.cjs');
-const { checkOllamaActiveModel } = require('./ollamaManager.cjs');
 const fileSafetyGuard = require('./fileSafetyGuard.cjs');
 const { extractErrorText, classifyProviderError } = require('./providerAdapter.cjs');
 const { modelSupportsVision } = require('./attachmentProcessor.cjs');
@@ -1124,7 +1125,27 @@ class OpencodeBridge {
     return 'reject';
   }
 
-  async runLocalStructuredTool({ sessionID, text, workspaceDir, isCancelled, onActivity, isChildSession = false, model = '' }) {
+  async waitForSessionIdle(sessionID, { timeoutMs = 4000, drainMs = 350 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const msgs = await this.getMessages(sessionID);
+        if (!Array.isArray(msgs) || msgs.length === 0) break;
+        const latest = msgs[msgs.length - 1];
+        const latestAsst = [...msgs].reverse().find((m) => m && m.type === 'assistant');
+        const isIdle = latest?.type === 'idle' || (latestAsst && typeof latestAsst.time?.completed === 'number');
+        if (isIdle) break;
+      } catch {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (drainMs > 0) {
+      await new Promise((r) => setTimeout(r, drainMs));
+    }
+  }
+
+  async runLocalStructuredTool({ sessionID, text, workspaceDir, isCancelled, onActivity, isChildSession = false, model = '', allowStudioCommands = false }) {
     const parsed = parseStructuredToolCall(text);
     if (!parsed) return { handled: false };
     if (!parsed.ok) return { handled: true, ok: false, error: parsed.error };
@@ -1175,7 +1196,7 @@ class OpencodeBridge {
       }
     };
 
-    let result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, isCancelled });
+    let result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, isCancelled, allowStudioCommands });
     if (result.requiresApproval) {
       const decision = await this.requestLocalToolApproval(sessionID, result, isCancelled);
       if (decision !== 'once') {
@@ -1193,7 +1214,7 @@ class OpencodeBridge {
           path: result.path
         };
       }
-      result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, approved: true, isCancelled });
+      result = await executeWorkspaceTool({ ok: true, tool: parsed.tool, arguments: parsed.arguments }, { workspaceDir: root, approved: true, isCancelled, allowStudioCommands });
     }
     const postHook = await runPostActionHooks({
       action: parsed.tool,
@@ -1722,6 +1743,23 @@ class OpencodeBridge {
       }
 
       const idleForMs = Date.now() - lastProgressAt;
+      const firstTokenTimeoutMs = Number(opts.firstTokenTimeoutMs) > 0
+        ? Number(opts.firstTokenTimeoutMs)
+        : (!isLocalModel ? 60_000 : 0);
+      if (
+        !isLocalModel &&
+        firstTokenTimeoutMs > 0 &&
+        firstResponseAt === null &&
+        activeToolCount === 0 &&
+        completedToolIds.size === 0 &&
+        !hasReasoning &&
+        !hasTextOutput &&
+        Date.now() - start >= firstTokenTimeoutMs
+      ) {
+        await this.interruptSession(sessionID).catch(() => {});
+        await this.waitForSessionIdle(sessionID, { timeoutMs: 3000, drainMs: 350 });
+        throw new Error(`Cloud model did not respond within ${Math.round(firstTokenTimeoutMs / 1000)}s — failing over to next model.`);
+      }
       // Only trigger idle stall timeout if Ollama does NOT confirm an active model running in memory
       if (activeToolCount === 0 && idleForMs >= idleWaitMs && !ollamaActiveModel) {
         await this.interruptSession(sessionID).catch(() => {});
@@ -1773,7 +1811,7 @@ class OpencodeBridge {
           installedLocal = (status.models || []).map((m) => String(m.name || '').trim()).filter(Boolean);
         } catch {}
       }
-      const prefOrder = ['qwen3-coder:30b'];
+      const prefOrder = ['qwen3:8b', 'qwen3-coder:30b', 'devstral:24b'];
       installedLocal = installedLocal.filter((tag) => !isExcludedModelKey(`ollama/${tag}`));
       installedLocal.sort((a, b) => {
         const ia = prefOrder.indexOf(a);
@@ -1804,9 +1842,9 @@ class OpencodeBridge {
       // Interleave verified Google Free + OpenCode Free backups so if one provider hits 429, failover immediately lands on a healthy model
       const cloudBackups = [];
       const maxLen = Math.max(googleBackups.length, opencodeBackups.length);
-      for (let k = 0; k < maxLen && cloudBackups.length < 6; k++) {
+      for (let k = 0; k < maxLen && cloudBackups.length < 10; k++) {
         if (k < googleBackups.length) cloudBackups.push(googleBackups[k]);
-        if (k < opencodeBackups.length && cloudBackups.length < 6) cloudBackups.push(opencodeBackups[k]);
+        if (k < opencodeBackups.length && cloudBackups.length < 10) cloudBackups.push(opencodeBackups[k]);
       }
       const backups = reqIsOffline
         ? dynamicLocalBackups
@@ -1874,6 +1912,53 @@ class OpencodeBridge {
     const attemptedModels = [];
     let rotatedFreeKeys = 0;
     let triedPaidFallback = false;
+    let triedAutoStartOllama = false;
+    let lastAttemptEndedIdle = true;
+    const maybeAutoStartOfflineOllama = async (afterIdx) => {
+      if (
+        triedAutoStartOllama ||
+        !autoFailover ||
+        !allowLocalBackups ||
+        reqIsOffline ||
+        orderedCandidates.some((c) => c.providerID === 'ollama')
+      ) {
+        return false;
+      }
+      if (afterIdx !== orderedCandidates.length - 1) return false;
+      triedAutoStartOllama = true;
+      try {
+        this.onEvent({
+          type: 'failover-notice',
+          sessionID,
+          isChildSession: Boolean(isChildSession),
+          from: lastAttemptedModelKey || 'cloud',
+          to: 'ollama/starting',
+          toLabel: 'Starting Offline PC Ollama…'
+        });
+        await startOllamaService();
+        await syncOllamaModelsToOpenCodeConfig().catch(() => {});
+        const status = await fetchOllamaTags(5000);
+        const prefOrder = ['qwen3:8b', 'qwen3-coder:30b', 'devstral:24b'];
+        const tags = (status?.models || [])
+          .map((m) => String(m.name || '').trim())
+          .filter((tag) => tag && !isExcludedModelKey(`ollama/${tag}`));
+        tags.sort((a, b) => {
+          const ia = prefOrder.indexOf(a);
+          const ib = prefOrder.indexOf(b);
+          return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        });
+        const localAdds = tags.slice(0, 2).map((tag) => ({
+          providerID: 'ollama',
+          id: tag,
+          label: `Offline PC (${tag})`
+        }));
+        if (localAdds.length > 0) {
+          orderedCandidates.push(...localAdds);
+          return true;
+        }
+      } catch {}
+      return false;
+    };
     const aggMetrics = {
       timeToFirstResponseMs: null,
       modelCallCount: 0,
@@ -1926,7 +2011,10 @@ class OpencodeBridge {
           const existingIds = new Set(before.map((m) => m.id));
           const previousModelKey = lastAttemptedModelKey;
           if (i > 0 && previousModelKey && previousModelKey !== candidateKey) {
-            await this.interruptSession(sessionID).catch(() => {});
+            if (!lastAttemptEndedIdle) {
+              await this.interruptSession(sessionID).catch(() => {});
+            }
+            await this.waitForSessionIdle(sessionID, { timeoutMs: 3500, drainMs: 350 });
             this.onEvent({
               type: 'failover-notice',
               sessionID,
@@ -1951,7 +2039,10 @@ class OpencodeBridge {
           if (candidate.providerID === 'ollama') {
             const capability = await inspectOllamaModel(candidate.id);
             if (forceLocalStructuredToolFallback || !capability.available || !capability.nativeToolCalling) {
-              candidateText = `${LOCAL_STRUCTURED_TOOL_GUIDE}\n\n${effectiveText}`;
+              const studioHint = isVideoProduction
+                ? '\nFor Video Production Studio runs, you may also request {"name":"run_studio_command","arguments":{"command":"<single allowlisted studio_engine.py command>"}} (no &&, ||, or ;).'
+                : '';
+              candidateText = `${LOCAL_STRUCTURED_TOOL_GUIDE}${studioHint}\n\n${effectiveText}`;
             }
           }
           this.onEvent({
@@ -2041,7 +2132,8 @@ class OpencodeBridge {
                   isCancelled,
                   onActivity,
                   isChildSession,
-                  model: candidateKey
+                  model: candidateKey,
+                  allowStudioCommands: Boolean(isVideoProduction)
                 });
                 if (fallback.ok) {
                   completedFallbackActions.set(fingerprint, fallback);
@@ -2142,6 +2234,7 @@ class OpencodeBridge {
             : null;
           const brokenAgentReply = Boolean(brokenReplyReason);
           if (result.error || !result.hasOutput || brokenAgentReply) {
+            lastAttemptEndedIdle = true;
             const errForCooldown = result.error || (brokenReplyReason === 'provider_limit_refusal'
               ? { type: 'provider.free-limit', status: 429, message: 'Provider returned a rate-limit refusal.' }
               : brokenAgentReply ? 'broken_agent_reply' : 'empty_response');
@@ -2219,6 +2312,8 @@ class OpencodeBridge {
               }
             }
             if (!autoFailover || i === orderedCandidates.length - 1) {
+              const addedLocal = await maybeAutoStartOfflineOllama(i);
+              if (addedLocal) continue;
               return {
                 ok: false,
                 error: lastError.message,
@@ -2242,6 +2337,7 @@ class OpencodeBridge {
             metrics: snapshotMetrics()
           };
         } catch (err) {
+          lastAttemptEndedIdle = false;
           if ((typeof isCancelled === 'function' && isCancelled()) || isExplicitUserCancel(err)) {
             return { ok: false, aborted: true, error: 'Stopped by user', messages: [], model: candidate, attemptedModels };
           }
@@ -2304,6 +2400,8 @@ class OpencodeBridge {
             }
           }
           if (!autoFailover || i === orderedCandidates.length - 1) {
+            const addedLocal = await maybeAutoStartOfflineOllama(i);
+            if (addedLocal) continue;
             return {
               ok: false,
               error: err?.message || String(err),
