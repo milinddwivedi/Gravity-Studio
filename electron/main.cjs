@@ -2838,6 +2838,107 @@ function registerIpc() {
       return { ok: false, error: err?.message || String(err) };
     }
   });
+  ipcMain.handle('video:voice-list', async (_e, projectDir = '') => {
+    try {
+      const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+      const studioDir = videoEngine.resolveStudioDir(projectDir, regDirs);
+      return await videoEngine.listVoiceProfiles(studioDir);
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err), profiles: [] };
+    }
+  });
+  ipcMain.handle('video:voice-download-model', async (_e, { dtype = 'q4', projectDir = '', jobId = null } = {}) => {
+    try {
+      const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+      const studioDir = videoEngine.resolveStudioDir(projectDir, regDirs);
+      return await videoEngine.downloadVoiceCloneModel({
+        dtype,
+        studioDir,
+        jobId: jobId || `voice-dl-${Date.now()}`,
+        onProgress: (p) => emitToRenderer({ type: 'video-job-progress', ...p })
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:voice-pick-sample', async () => {
+    try {
+      const res = await dialog.showOpenDialog(mainWindow, {
+        properties: ['openFile'],
+        title: 'Choose Your Voice Recording (Audio or Video)',
+        filters: [
+          { name: 'Audio & Video', extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'mp4', 'mov', 'webm', 'mkv'] },
+          { name: 'Audio Files', extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg'] },
+          { name: 'Video Files', extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v'] },
+          { name: 'All Files', extensions: ['*'] }
+        ]
+      });
+      if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+        return { ok: true, canceled: true, path: '', name: '' };
+      }
+      const fp = res.filePaths[0];
+      return { ok: true, canceled: false, path: fp, name: path.basename(fp) };
+    } catch (err) {
+      return { ok: false, canceled: false, path: '', name: '', error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:voice-enroll', async (_e, payload = {}) => {
+    try {
+      const { name, inputPath, id = '', start = null, duration = 13.5, delivery = 'cinematic-baritone', setDefault = true, projectDir = '', jobId = null } = payload || {};
+      if (!name || !String(name).trim()) return { ok: false, error: 'Please enter a profile name.' };
+      if (!inputPath || !fs.existsSync(String(inputPath))) return { ok: false, error: 'Please pick a valid audio or video recording.' };
+      const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+      const studioDir = videoEngine.resolveStudioDir(projectDir, regDirs);
+      return await videoEngine.enrollVoiceProfile({
+        name: String(name).trim(),
+        inputPath: path.resolve(String(inputPath)),
+        id: String(id || '').trim(),
+        start: start === '' || start === null || start === undefined ? null : Number(start),
+        duration: duration === '' || duration === null || duration === undefined ? 13.5 : Number(duration),
+        delivery: String(delivery || 'cinematic-baritone'),
+        setDefault: setDefault !== false,
+        studioDir,
+        jobId: jobId || `voice-enroll-${Date.now()}`,
+        onProgress: (p) => emitToRenderer({ type: 'video-job-progress', ...p })
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:voice-set-default', async (_e, { id, projectDir = '' } = {}) => {
+    try {
+      const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+      const studioDir = videoEngine.resolveStudioDir(projectDir, regDirs);
+      return await videoEngine.setDefaultVoiceProfile(String(id || ''), { studioDir });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:voice-delete', async (_e, { id, projectDir = '' } = {}) => {
+    try {
+      const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+      const studioDir = videoEngine.resolveStudioDir(projectDir, regDirs);
+      return await videoEngine.deleteVoiceProfile(String(id || ''), { studioDir });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('video:voice-preview', async (_e, { id = '', text = '', delivery = '', projectDir = '', jobId = null } = {}) => {
+    try {
+      const regDirs = (store?.getState?.()?.projects || []).map((p) => p?.path).filter(Boolean);
+      const studioDir = videoEngine.resolveStudioDir(projectDir, regDirs);
+      return await videoEngine.previewVoiceProfile({
+        id: String(id || ''),
+        text: text ? String(text) : undefined,
+        delivery: String(delivery || ''),
+        studioDir,
+        jobId: jobId || `voice-preview-${Date.now()}`,
+        onProgress: (p) => emitToRenderer({ type: 'video-job-progress', ...p })
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
 
   ipcMain.handle('shell:open-external', async (_e, url) => {
     if (url && /^https?:\/\//i.test(url)) {

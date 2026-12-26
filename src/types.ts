@@ -876,6 +876,38 @@ export interface VideoExportOtioResult {
   error?: string;
 }
 
+export interface VoiceProfileMeta {
+  id: string;
+  name: string;
+  engine?: string;
+  dtype?: string;
+  delivery?: string;
+  sampleRate?: number;
+  referenceDurationSec?: number;
+  referenceRms?: number;
+  sourceName?: string;
+  referenceWav?: string;
+  embeddingPath?: string;
+  embeddingReady?: boolean;
+  referenceReady?: boolean;
+  isDefault?: boolean;
+  modelReady?: boolean;
+  createdAt?: string;
+}
+
+export interface VoiceProfilesListResult {
+  ok?: boolean;
+  voicesRoot?: string;
+  modelReady?: boolean;
+  modelDtype?: string | null;
+  modelDir?: string;
+  defaultProfile?: string | null;
+  count?: number;
+  profiles?: VoiceProfileMeta[];
+  deliveryPresets?: Record<string, { label: string; description: string }>;
+  error?: string;
+}
+
 export interface VideoStudioEngines {
   studioDir?: string;
   ffmpeg?: string | boolean;
@@ -888,6 +920,8 @@ export interface VideoStudioEngines {
   hasHyperFramesStudio?: boolean;
   hasKokoro?: boolean;
   hasFasterWhisper?: boolean;
+  hasPersonalVoiceModel?: boolean;
+  activeVoiceProfile?: VoiceProfileMeta | null;
   hasLibvmaf?: boolean;
   hasRembg?: boolean;
   hasDepthAnything?: boolean;
@@ -950,4 +984,21 @@ export interface GravityVideoAPI {
   listVideoAssets?: (projectDir?: string) => Promise<any>;
   getVideoStudioStatus?: (projectDir?: string) => Promise<VideoStudioStatus>;
   cancelVideoJob?: (jobId: string) => Promise<any>;
+  listVoiceProfiles?: (projectDir?: string) => Promise<VoiceProfilesListResult>;
+  downloadVoiceCloneModel?: (payload?: { dtype?: string; projectDir?: string; jobId?: string }) => Promise<any>;
+  pickVoiceSample?: () => Promise<{ ok?: boolean; canceled?: boolean; path?: string; name?: string; error?: string }>;
+  enrollVoiceProfile?: (payload: {
+    name: string;
+    inputPath: string;
+    id?: string;
+    start?: number | null;
+    duration?: number;
+    delivery?: string;
+    setDefault?: boolean;
+    projectDir?: string;
+    jobId?: string;
+  }) => Promise<any>;
+  setDefaultVoiceProfile?: (payload: { id: string; projectDir?: string }) => Promise<any>;
+  deleteVoiceProfile?: (payload: { id: string; projectDir?: string }) => Promise<any>;
+  previewVoiceProfile?: (payload: { id?: string; text?: string; delivery?: string; projectDir?: string; jobId?: string }) => Promise<any>;
 }

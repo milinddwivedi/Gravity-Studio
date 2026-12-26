@@ -106,6 +106,92 @@ function resolveStudioDir(projectDir = '', registeredProjectDirs = []) {
   return '';
 }
 
+function getVoicesRoot(studioDir = '') {
+  for (const envK of ['VPS_VOICES_DIR', 'GRAVITY_VOICES_ROOT']) {
+    if (process.env[envK] && String(process.env[envK]).trim()) {
+      return path.resolve(String(process.env[envK]).trim());
+    }
+  }
+  const resolvedStudio = studioDir || resolveStudioDir();
+  if (resolvedStudio) return path.join(resolvedStudio, 'voices');
+  return path.join(APP_ROOT, 'data', 'voices');
+}
+
+function hasPersonalVoiceModel(studioDir = '') {
+  const resolvedStudio = studioDir || resolveStudioDir();
+  const candidates = [
+    process.env.VPS_MODELS_DIR ? path.join(process.env.VPS_MODELS_DIR, 'chatterbox-turbo-onnx') : '',
+    resolvedStudio ? path.join(resolvedStudio, '.gravity-runtime', 'models', 'chatterbox-turbo-onnx') : '',
+    path.join(MODELS_DIR, 'chatterbox-turbo-onnx')
+  ].filter(Boolean);
+  for (const mdir of candidates) {
+    try {
+      const tok = path.join(mdir, 'tokenizer.json');
+      const onnxDir = path.join(mdir, 'onnx');
+      if (!fs.existsSync(tok) || !fs.existsSync(onnxDir)) continue;
+      for (const dt of ['q4', 'q4f16', 'q8', 'fp16', 'fp32']) {
+        const suffix = dt === 'fp32' ? '' : dt === 'q8' ? '_quantized' : `_${dt}`;
+        const needed = ['speech_encoder', 'embed_tokens', 'language_model', 'conditional_decoder'];
+        const ok = needed.every((n) => {
+          const gp = path.join(onnxDir, `${n}${suffix}.onnx`);
+          const dp = path.join(onnxDir, `${n}${suffix}.onnx_data`);
+          return fs.existsSync(gp) && fs.existsSync(dp);
+        });
+        if (ok) return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+function getActiveVoiceProfileSummary(studioDir = '') {
+  try {
+    const vroot = getVoicesRoot(studioDir);
+    if (!fs.existsSync(vroot)) return null;
+    let defaultId = '';
+    const activePath = path.join(vroot, 'active_voice.json');
+    if (fs.existsSync(activePath)) {
+      try {
+        const d = JSON.parse(fs.readFileSync(activePath, 'utf8'));
+        defaultId = String(d?.defaultProfile || '').trim();
+      } catch {}
+    }
+    const readProfile = (pid) => {
+      if (!pid) return null;
+      const pdir = path.join(vroot, pid);
+      const pf = path.join(pdir, 'profile.json');
+      const emb = path.join(pdir, 'speaker_profile.npz');
+      if (!fs.existsSync(pf) || !fs.existsSync(emb)) return null;
+      try {
+        const meta = JSON.parse(fs.readFileSync(pf, 'utf8'));
+        return {
+          id: String(meta.id || pid),
+          name: String(meta.name || pid),
+          delivery: String(meta.delivery || 'cinematic-baritone'),
+          dtype: String(meta.dtype || 'q4'),
+          referenceDurationSec: Number(meta.referenceDurationSec || 0),
+          sourceName: String(meta.sourceName || ''),
+          referenceWav: fs.existsSync(path.join(pdir, 'reference.wav')) ? path.join(pdir, 'reference.wav') : '',
+          embeddingReady: true,
+          modelReady: hasPersonalVoiceModel(studioDir)
+        };
+      } catch {
+        return null;
+      }
+    };
+    if (defaultId) {
+      const hit = readProfile(defaultId);
+      if (hit) return hit;
+    }
+    for (const ent of fs.readdirSync(vroot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!ent.isDirectory()) continue;
+      const hit = readProfile(ent.name);
+      if (hit) return hit;
+    }
+  } catch {}
+  return null;
+}
+
 function buildVpsChildEnv(studioDir = '', extraEnv = {}) {
   const resolvedStudio = studioDir || resolveStudioDir();
   const manimBin = process.platform === 'win32' ? 'Scripts' : 'bin';
@@ -114,6 +200,7 @@ function buildVpsChildEnv(studioDir = '', extraEnv = {}) {
   const modelsDir =
     process.env.VPS_MODELS_DIR ||
     (vpsLocalModels && fs.existsSync(vpsLocalModels) ? vpsLocalModels : MODELS_DIR);
+  const voicesDir = getVoicesRoot(resolvedStudio);
   const vpsWorker = resolvedStudio ? path.join(resolvedStudio, 'scripts', 'video_worker.py') : '';
   return {
     ...process.env,
@@ -123,6 +210,7 @@ function buildVpsChildEnv(studioDir = '', extraEnv = {}) {
     VPS_PYTHON: getVenvPythonPath(),
     ...(fs.existsSync(manimPy) ? { VPS_MANIM_PYTHON: manimPy } : {}),
     ...(modelsDir ? { VPS_MODELS_DIR: modelsDir } : {}),
+    ...(voicesDir ? { VPS_VOICES_DIR: voicesDir } : {}),
     ...(vpsWorker && fs.existsSync(vpsWorker) ? { VPS_VIDEO_WORKER: vpsWorker } : {}),
     GRAVITY_STUDIO_ROOT: APP_ROOT,
     ...extraEnv
@@ -246,6 +334,8 @@ function getInstalledCreativeEngines(projectDir = '', registeredProjectDirs = []
   const hasRembg = hasVenvPackage('rembg');
   const hasDepthAnything = hasDepthAnythingModel(studioDir) || hasVenvPackage('onnxruntime');
   const hasLibvmaf = hasFfmpegLibvmaf(sysFfmpeg);
+  const personalVoiceModelReady = hasPersonalVoiceModel(studioDir);
+  const activeVoiceProfile = getActiveVoiceProfileSummary(studioDir);
 
   return {
     ffmpeg: sysFfmpeg || 'bundled-imageio-ffmpeg',
@@ -267,6 +357,8 @@ function getInstalledCreativeEngines(projectDir = '', registeredProjectDirs = []
     hyperframesDir,
     hasKokoro,
     hasFasterWhisper,
+    hasPersonalVoiceModel: personalVoiceModelReady,
+    activeVoiceProfile,
     hasLibvmaf,
     hasRembg,
     hasDepthAnything,
@@ -918,12 +1010,145 @@ async function runQuickVideoOp({ op, inputPath = '', outputPath = '', options = 
   return { ok: false, error: `Unknown video quick op: ${op}` };
 }
 
+async function runVoiceProfileCli(args, { studioDir = '', jobId = null, onProgress = null, timeoutMs = 420000 } = {}) {
+  const py = getVenvPythonPath();
+  const resolvedStudio = studioDir || resolveStudioDir();
+  const script = resolvedStudio ? path.join(resolvedStudio, 'scripts', 'voice_profile.py') : '';
+  if (!fs.existsSync(py) || !script || !fs.existsSync(script)) {
+    return { ok: false, error: 'voice_profile.py or doc-venv Python runtime not found.' };
+  }
+  return new Promise((resolve) => {
+    const child = spawn(py, [script, ...args], {
+      cwd: resolvedStudio,
+      windowsHide: true,
+      env: buildVpsChildEnv(resolvedStudio)
+    });
+    const state = { child, cancelled: false };
+    if (jobId) activeVideoJobs.set(jobId, state);
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (jobId) activeVideoJobs.delete(jobId);
+      resolve(res);
+    };
+    const timer = setTimeout(() => {
+      killChildTree(child);
+      finish({ ok: false, error: `Voice profile command timed out after ${Math.round(timeoutMs / 1000)}s.` });
+    }, timeoutMs);
+    const forward = (chunk) => {
+      const text = chunk.toString('utf8');
+      if (typeof onProgress === 'function') {
+        const line = text.trim().split(/\r?\n/).pop();
+        if (line) onProgress({ jobId, message: line.slice(0, 180) });
+      }
+      return text;
+    };
+    child.stdout.on('data', (d) => { stdout += forward(d); if (stdout.length > 24000) stdout = stdout.slice(-24000); });
+    child.stderr.on('data', (d) => { stderr += forward(d); if (stderr.length > 8000) stderr = stderr.slice(-8000); });
+    child.on('error', (err) => finish({ ok: false, error: err?.message || String(err) }));
+    child.on('close', (code) => {
+      if (state.cancelled) return finish({ ok: false, cancelled: true, error: 'Cancelled by user.' });
+      let parsed = null;
+      const trimmed = stdout.trim();
+      try { parsed = JSON.parse(trimmed); } catch {
+        const m = trimmed.match(/\{[\s\S]*\}\s*$/);
+        if (m) try { parsed = JSON.parse(m[0]); } catch {}
+      }
+      if (parsed && typeof parsed === 'object') {
+        return finish({ ...parsed, ok: code === 0 && parsed.ok !== false, exitCode: code });
+      }
+      finish({
+        ok: code === 0,
+        exitCode: code,
+        stdout: trimmed.slice(-2000),
+        error: stderr.trim().slice(-1000) || `Voice profile CLI exited with code ${code}.`
+      });
+    });
+  });
+}
+
+function listVoiceProfiles(studioDir = '') {
+  return runVoiceProfileCli(['list'], { studioDir, timeoutMs: 25000 });
+}
+
+function downloadVoiceCloneModel({ dtype = 'q4', studioDir = '', jobId = null, onProgress = null } = {}) {
+  return runVoiceProfileCli(['download-model', '--dtype', String(dtype || 'q4')], {
+    studioDir,
+    jobId,
+    onProgress,
+    timeoutMs: 900000
+  });
+}
+
+function enrollVoiceProfile({
+  name,
+  inputPath,
+  id = '',
+  start = null,
+  duration = 13.5,
+  delivery = 'cinematic-baritone',
+  setDefault = true,
+  studioDir = '',
+  jobId = null,
+  onProgress = null
+} = {}) {
+  const args = ['enroll', '--name', String(name || '').trim(), '--input', String(inputPath || '').trim()];
+  if (id) args.push('--id', String(id).trim());
+  if (start !== null && start !== undefined && Number.isFinite(Number(start))) {
+    args.push('--start', String(Number(start)));
+  }
+  if (duration !== null && duration !== undefined && Number.isFinite(Number(duration))) {
+    args.push('--duration', String(Number(duration)));
+  }
+  if (delivery) args.push('--delivery', String(delivery).trim());
+  if (setDefault !== false) args.push('--set-default');
+  return runVoiceProfileCli(args, { studioDir, jobId, onProgress, timeoutMs: 300000 });
+}
+
+function setDefaultVoiceProfile(id, { studioDir = '' } = {}) {
+  return runVoiceProfileCli(['set-default', '--id', String(id || '').trim()], { studioDir, timeoutMs: 25000 });
+}
+
+function deleteVoiceProfile(id, { studioDir = '' } = {}) {
+  return runVoiceProfileCli(['delete', '--id', String(id || '').trim()], { studioDir, timeoutMs: 25000 });
+}
+
+function previewVoiceProfile({
+  id = '',
+  text = 'Every great idea begins in silence. When vision meets relentless execution, ordinary moments become unforgettable.',
+  delivery = '',
+  studioDir = '',
+  jobId = null,
+  onProgress = null
+} = {}) {
+  const resolvedStudio = studioDir || resolveStudioDir();
+  const vroot = getVoicesRoot(resolvedStudio);
+  const safeId = String(id || '').trim() || getActiveVoiceProfileSummary(resolvedStudio)?.id || 'default';
+  const outDir = path.join(vroot, safeId, 'previews');
+  try { fs.mkdirSync(outDir, { recursive: true }); } catch {}
+  const outPath = path.join(outDir, `preview-${Date.now()}.wav`);
+  const args = ['speak', '--text', String(text || '').trim(), '--output', outPath];
+  if (id) args.push('--profile', String(id).trim());
+  if (delivery) args.push('--delivery', String(delivery).trim());
+  return runVoiceProfileCli(args, { studioDir: resolvedStudio, jobId, onProgress, timeoutMs: 420000 }).then((res) => ({
+    ...res,
+    outputPath: res?.output || (fs.existsSync(outPath) ? outPath : outPath)
+  }));
+}
+
 module.exports = {
   VIDEO_WORKER_SCRIPT,
   MANIM_VENV_DIR,
   NODE_VIDEO_STUDIO_DIR,
   isVpsDirectory,
   getSharedPackDir,
+  getVoicesRoot,
+  hasPersonalVoiceModel,
+  getActiveVoiceProfileSummary,
   buildVpsChildEnv,
   resolveStudioDir,
   resolveSystemFfmpeg,
@@ -934,6 +1159,12 @@ module.exports = {
   listStudioAssets,
   listRecentVideoOutputs,
   runStudioEngineCli,
+  listVoiceProfiles,
+  downloadVoiceCloneModel,
+  enrollVoiceProfile,
+  setDefaultVoiceProfile,
+  deleteVoiceProfile,
+  previewVoiceProfile,
   runQaInspector,
   readQaReport,
   listBrandsAndPresets,

@@ -9,12 +9,14 @@ import {
   ChevronRight,
   Clapperboard,
   Cpu,
+  Download,
   FileCode2,
   Film,
   FolderOpen,
   Image as ImageIcon,
   Layers,
   Loader2,
+  Mic,
   Music,
   Palette,
   Play,
@@ -25,7 +27,10 @@ import {
   Sliders,
   Sparkles,
   Square,
+  Star,
+  Trash2,
   Upload,
+  Volume2,
   Wand2,
   X
 } from 'lucide-react';
@@ -35,7 +40,9 @@ import type {
   VideoQaGate,
   VideoQaReport,
   VideoRunOpOptions,
-  VideoStudioStatus
+  VideoStudioStatus,
+  VoiceProfileMeta,
+  VoiceProfilesListResult
 } from '../types';
 
 export interface VideoDirectorHandoffPayload {
@@ -264,20 +271,37 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const [showEngines, setShowEngines] = useState(false);
   const [assetTab, setAssetTab] = useState<'audio' | 'luts' | 'templates' | 'repos'>('audio');
 
+  // Personal Voice Profile state (per-user / bundle-safe)
+  const [voiceData, setVoiceData] = useState<VoiceProfilesListResult | null>(null);
+  const [voiceBusy, setVoiceBusy] = useState<string>('');
+  const [showEnrollForm, setShowEnrollForm] = useState(false);
+  const [enrollName, setEnrollName] = useState('');
+  const [enrollDelivery, setEnrollDelivery] = useState('cinematic-baritone');
+  const [enrollSamplePath, setEnrollSamplePath] = useState('');
+  const [enrollSampleName, setEnrollSampleName] = useState('');
+  const [enrollStartSec, setEnrollStartSec] = useState('');
+  const [enrollDurationSec, setEnrollDurationSec] = useState('13.5');
+  const [previewAudioPath, setPreviewAudioPath] = useState('');
+  const [previewAudioProfileId, setPreviewAudioProfileId] = useState('');
+
   const inspectSeqRef = useRef(0);
   const directorInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const refreshAll = async () => {
     try {
-      const [st, presetsRes, ast, outList] = await Promise.all([
+      const [st, presetsRes, ast, outList, voicesRes] = await Promise.all([
         window.gravityAPI?.getVideoStudioStatus?.(activeProjectDir),
         window.gravityAPI?.getVideoPresetsAndBrands?.(activeProjectDir).catch(() => null),
         window.gravityAPI?.listVideoAssets?.(activeProjectDir),
-        window.gravityAPI?.listVideoOutputs?.(allProjectDirs)
+        window.gravityAPI?.listVideoOutputs?.(allProjectDirs),
+        window.gravityAPI?.listVoiceProfiles?.(activeProjectDir).catch(() => null)
       ]);
       setStatus(st || null);
       if (presetsRes && presetsRes.ok !== false) {
         setPresetsData(presetsRes);
+      }
+      if (voicesRes && voicesRes.ok !== false) {
+        setVoiceData(voicesRes);
       }
       setAssetsData(ast || { assets: [], templates: [], skills: [], githubRepos: [] });
       const list = Array.isArray(outList) ? outList : [];
@@ -682,6 +706,147 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     onNotify(`Loaded "${name}" into AI Director composer.`, 'info');
   };
 
+  const voiceProfiles: VoiceProfileMeta[] = Array.isArray(voiceData?.profiles) ? voiceData!.profiles! : [];
+  const activeVoiceProfile: VoiceProfileMeta | null =
+    voiceProfiles.find((p) => p.isDefault) ||
+    engines.activeVoiceProfile ||
+    voiceProfiles[0] ||
+    null;
+  const voiceModelReady = Boolean(voiceData?.modelReady ?? engines.hasPersonalVoiceModel);
+
+  const handleDownloadVoiceModel = async () => {
+    if (!window.gravityAPI?.downloadVoiceCloneModel) return;
+    setVoiceBusy('download');
+    try {
+      const res = await window.gravityAPI.downloadVoiceCloneModel({ dtype: 'q4', projectDir: activeProjectDir });
+      if (res?.ok) {
+        onNotify(`Personal voice model ready (${res.totalSizeMb || 690} MB).`, 'success');
+        await refreshAll();
+      } else {
+        onNotify(res?.error || 'Could not download voice model.', 'error');
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Voice model download failed.', 'error');
+    } finally {
+      setVoiceBusy('');
+    }
+  };
+
+  const handlePickVoiceSample = async () => {
+    try {
+      const res = await window.gravityAPI?.pickVoiceSample?.();
+      if (!res || res.canceled) return;
+      if (res.ok && res.path) {
+        setEnrollSamplePath(res.path);
+        setEnrollSampleName(res.name || baseName(res.path));
+      } else {
+        onNotify(res?.error || 'Could not pick recording.', 'error');
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Could not pick recording.', 'error');
+    }
+  };
+
+  const handleEnrollVoice = async () => {
+    if (!window.gravityAPI?.enrollVoiceProfile) return;
+    if (!enrollName.trim()) {
+      onNotify('Enter a display name for your voice profile.', 'info');
+      return;
+    }
+    if (!enrollSamplePath) {
+      onNotify('Pick a clean voice recording (audio or video) first.', 'info');
+      return;
+    }
+    setVoiceBusy('enroll');
+    try {
+      const startVal = enrollStartSec.trim() ? Number(enrollStartSec) : null;
+      const durVal = enrollDurationSec.trim() ? Number(enrollDurationSec) : 13.5;
+      const res = await window.gravityAPI.enrollVoiceProfile({
+        name: enrollName.trim(),
+        inputPath: enrollSamplePath,
+        start: startVal !== null && Number.isFinite(startVal) ? startVal : null,
+        duration: Number.isFinite(durVal) ? durVal : 13.5,
+        delivery: enrollDelivery,
+        setDefault: true,
+        projectDir: activeProjectDir
+      });
+      if (res?.ok) {
+        onNotify(`Enrolled "${enrollName.trim()}" as active personal voice.`, 'success');
+        setEnrollName('');
+        setEnrollSamplePath('');
+        setEnrollSampleName('');
+        setEnrollStartSec('');
+        setShowEnrollForm(false);
+        await refreshAll();
+      } else {
+        onNotify(res?.error || 'Voice enrollment failed.', 'error');
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Voice enrollment failed.', 'error');
+    } finally {
+      setVoiceBusy('');
+    }
+  };
+
+  const handleSetDefaultVoice = async (id: string) => {
+    if (!window.gravityAPI?.setDefaultVoiceProfile) return;
+    setVoiceBusy(`default:${id}`);
+    try {
+      const res = await window.gravityAPI.setDefaultVoiceProfile({ id, projectDir: activeProjectDir });
+      if (res?.ok) {
+        onNotify(`Set "${id}" as default personal voice.`, 'success');
+        await refreshAll();
+      } else {
+        onNotify(res?.error || 'Could not update default voice.', 'error');
+      }
+    } finally {
+      setVoiceBusy('');
+    }
+  };
+
+  const handleDeleteVoice = async (profile: VoiceProfileMeta) => {
+    if (!window.gravityAPI?.deleteVoiceProfile) return;
+    setVoiceBusy(`delete:${profile.id}`);
+    try {
+      const res = await window.gravityAPI.deleteVoiceProfile({ id: profile.id, projectDir: activeProjectDir });
+      if (res?.ok) {
+        if (previewAudioProfileId === profile.id) {
+          setPreviewAudioPath('');
+          setPreviewAudioProfileId('');
+        }
+        onNotify(`Deleted voice profile "${profile.name}".`, 'info');
+        await refreshAll();
+      } else {
+        onNotify(res?.error || 'Could not delete voice profile.', 'error');
+      }
+    } finally {
+      setVoiceBusy('');
+    }
+  };
+
+  const handlePreviewVoice = async (profile: VoiceProfileMeta) => {
+    if (!window.gravityAPI?.previewVoiceProfile) return;
+    setVoiceBusy(`preview:${profile.id}`);
+    try {
+      const res = await window.gravityAPI.previewVoiceProfile({
+        id: profile.id,
+        delivery: profile.delivery || 'cinematic-baritone',
+        projectDir: activeProjectDir
+      });
+      if (res?.ok && res.outputPath) {
+        setPreviewAudioPath(res.outputPath);
+        setPreviewAudioProfileId(profile.id);
+        onNotify(`Generated sample for "${profile.name}".`, 'success');
+      } else {
+        onNotify(res?.error || 'Could not generate preview sample.', 'error');
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Preview generation failed.', 'error');
+    } finally {
+      setVoiceBusy('');
+    }
+  };
+
   const engineBadges = [
     { name: 'FFmpeg', ready: Boolean(engines.ffmpeg) },
     { name: 'NVENC', ready: Boolean(status?.nvencAvailable) },
@@ -691,6 +856,10 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     { name: 'Manim', ready: Boolean(engines.manim) },
     { name: 'HyperFrames', ready: Boolean(engines.hasHyperFramesStudio || engines.hasHyperFrames) },
     { name: 'OTIO', ready: Boolean(engines.opentimelineio) },
+    {
+      name: activeVoiceProfile ? `Personal Voice: ${activeVoiceProfile.name}` : 'Personal Voice',
+      ready: Boolean(voiceModelReady && activeVoiceProfile)
+    },
     { name: 'Kokoro TTS', ready: Boolean(engines.hasKokoro) },
     { name: 'Whisper', ready: Boolean(engines.hasFasterWhisper) },
     { name: 'libvmaf', ready: Boolean(engines.hasLibvmaf) },
@@ -1564,6 +1733,179 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             overflow: 'hidden'
           }}
         >
+          {/* Personal Voice Profile Card (Multi-user / bundle-safe) */}
+          <div className="m3-card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 12, fontWeight: 650, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Mic size={13} color="var(--md-sys-color-primary)" />
+                Personal Voice Profile
+              </span>
+              <span
+                className="ag-stage-mini-pill"
+                style={{
+                  fontSize: 10,
+                  background: voiceModelReady ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.14)',
+                  color: voiceModelReady ? '#059669' : '#b45309'
+                }}
+              >
+                {voiceModelReady ? (activeVoiceProfile ? `Active: ${activeVoiceProfile.name}` : 'Model Ready') : 'Model Missing'}
+              </span>
+            </div>
+
+            {!voiceModelReady && (
+              <button
+                type="button"
+                className="m3-btn m3-btn-tonal"
+                style={{ height: 28, fontSize: 11 }}
+                disabled={Boolean(voiceBusy)}
+                onClick={handleDownloadVoiceModel}
+              >
+                {voiceBusy === 'download' ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
+                Download Voice Model (~690 MB)
+              </button>
+            )}
+
+            {voiceProfiles.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 150, overflowY: 'auto' }}>
+                {voiceProfiles.map((vp) => (
+                  <div
+                    key={vp.id}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                      padding: '6px 7px',
+                      borderRadius: 8,
+                      border: `1px solid ${vp.isDefault ? 'var(--md-sys-color-primary)' : 'var(--md-sys-color-outline-variant)'}`,
+                      background: vp.isDefault ? 'rgba(59, 130, 246, 0.06)' : 'transparent'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                        {vp.isDefault && <Star size={11} color="var(--md-sys-color-primary)" fill="var(--md-sys-color-primary)" />}
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{vp.name}</span>
+                      </span>
+                      <span style={{ fontSize: 9.5, opacity: 0.72, whiteSpace: 'nowrap' }}>{vp.delivery || 'cinematic-baritone'}</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      {!vp.isDefault && (
+                        <button
+                          type="button"
+                          className="m3-chip"
+                          style={{ height: 22, fontSize: 10, padding: '0 6px' }}
+                          disabled={Boolean(voiceBusy)}
+                          onClick={() => handleSetDefaultVoice(vp.id)}
+                        >
+                          <Star size={10} /> Set Default
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="m3-chip"
+                        style={{ height: 22, fontSize: 10, padding: '0 6px' }}
+                        disabled={Boolean(voiceBusy) || !voiceModelReady}
+                        onClick={() => handlePreviewVoice(vp)}
+                      >
+                        {voiceBusy === `preview:${vp.id}` ? <Loader2 size={10} className="spin" /> : <Volume2 size={10} />}
+                        Test Sample
+                      </button>
+                      <button
+                        type="button"
+                        className="m3-chip"
+                        style={{ height: 22, fontSize: 10, padding: '0 6px', marginLeft: 'auto' }}
+                        disabled={Boolean(voiceBusy)}
+                        title={`Delete ${vp.name}`}
+                        onClick={() => handleDeleteVoice(vp)}
+                      >
+                        <Trash2 size={10} />
+                      </button>
+                    </div>
+                    {previewAudioPath && previewAudioProfileId === vp.id && (
+                      <audio
+                        controls
+                        src={toMediaUrl(previewAudioPath)}
+                        style={{ width: '100%', height: 28, marginTop: 2 }}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ fontSize: 11, opacity: 0.74, lineHeight: 1.35 }}>
+                No personal voice enrolled yet. Enroll a clean 10–15s recording to narrate videos in your own voice.
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="m3-btn m3-btn-tonal"
+              style={{ height: 26, fontSize: 11 }}
+              disabled={Boolean(voiceBusy)}
+              onClick={() => setShowEnrollForm((v) => !v)}
+            >
+              <Mic size={11} /> {showEnrollForm ? 'Close Enrollment' : 'Learn My Voice'}
+            </button>
+
+            {showEnrollForm && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 4, borderTop: '1px solid var(--md-sys-color-outline-variant)' }}>
+                <input
+                  className="m3-input"
+                  style={{ height: 26, fontSize: 11, padding: '0 7px' }}
+                  placeholder="Profile name (e.g. Alex)"
+                  value={enrollName}
+                  onChange={(e) => setEnrollName(e.target.value)}
+                />
+                <select
+                  className="m3-input"
+                  style={{ height: 26, fontSize: 11, padding: '0 6px' }}
+                  value={enrollDelivery}
+                  onChange={(e) => setEnrollDelivery(e.target.value)}
+                >
+                  <option value="cinematic-baritone">Cinematic Baritone (Deep &amp; Authoritative)</option>
+                  <option value="documentary">Documentary (Warm &amp; Grounded)</option>
+                  <option value="energetic">Energetic (Crisp &amp; Punchy)</option>
+                  <option value="natural">Natural (Clean Identity)</option>
+                </select>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    type="button"
+                    className="m3-btn m3-btn-tonal"
+                    style={{ height: 26, fontSize: 10.5, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    onClick={handlePickVoiceSample}
+                  >
+                    <Upload size={11} /> {enrollSampleName || 'Pick Recording'}
+                  </button>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                  <input
+                    className="m3-input"
+                    style={{ height: 24, fontSize: 10.5, padding: '0 6px' }}
+                    placeholder="Start sec (auto)"
+                    value={enrollStartSec}
+                    onChange={(e) => setEnrollStartSec(e.target.value)}
+                  />
+                  <input
+                    className="m3-input"
+                    style={{ height: 24, fontSize: 10.5, padding: '0 6px' }}
+                    placeholder="Dur sec (13.5)"
+                    value={enrollDurationSec}
+                    onChange={(e) => setEnrollDurationSec(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="m3-btn m3-btn-filled"
+                  style={{ height: 28, fontSize: 11 }}
+                  disabled={Boolean(voiceBusy) || !voiceModelReady || !enrollName.trim() || !enrollSamplePath}
+                  onClick={handleEnrollVoice}
+                >
+                  {voiceBusy === 'enroll' ? <Loader2 size={12} className="spin" /> : <Mic size={12} />}
+                  Enroll Voice Profile
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* AI Director 1-Sentence Box */}
           <div className="m3-card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ fontSize: 12, fontWeight: 650, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 5 }}>

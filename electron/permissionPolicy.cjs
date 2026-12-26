@@ -230,7 +230,7 @@ function isSafeCreativeEngineCommand(command, projectDir = '', { readOnly = fals
       'asset_acquire.py', 'matte_and_depth.py', 'tts_align.py',
       'audio_master.py', 'color_lut.py', 'delivery_packager.py',
       'media_analyze.py', 'context_intake.py', 'project_state.py',
-      'video_worker.py'
+      'video_worker.py', 'voice_profile.py'
     ];
     const allowedStudioScripts = new Set();
     for (const hName of vpsHelperNames) {
@@ -253,7 +253,7 @@ function isSafeCreativeEngineCommand(command, projectDir = '', { readOnly = fals
       const writeSubs = new Set([
         'render', 'polish', 'auto-cut', 'blender', 'manim', 'remotion', 'otio-export',
         'edit', 'tts', 'transcribe', 'acquire', 'project', 'mix-audio', 'matte', 'grade',
-        'color-lut', 'render-html', 'export-platform', 'deliver', 'rebuild-catalog'
+        'color-lut', 'render-html', 'export-platform', 'deliver', 'rebuild-catalog', 'voice'
       ]);
       if (readOnly && allowedStudioScripts.has(scNorm) && writeSubs.has(sub)) return false;
       const outFlags = new Set([
