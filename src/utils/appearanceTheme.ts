@@ -359,3 +359,36 @@ export function applyAppearanceToDocument(
 
   return resolved;
 }
+
+function cssColorToHex(raw: string, fallback: string): string {
+  const s = (raw || '').trim();
+  const hex = normalizeHex(s);
+  if (hex) return hex;
+  const m = s.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (m) {
+    const to2 = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0');
+    return `#${to2(m[1])}${to2(m[2])}${to2(m[3])}`.toUpperCase();
+  }
+  return fallback;
+}
+
+export function syncWindowTitleBarOverlay(resolved: 'light' | 'dark'): void {
+  if (typeof window === 'undefined') return;
+  const api = (window as any).gravityAPI;
+  if (!api?.isElectron || api.platform === 'darwin' || typeof api.setTitleBarOverlay !== 'function') {
+    return;
+  }
+  try {
+    document.documentElement.setAttribute('data-window-controls', 'overlay');
+    const cs = window.getComputedStyle(document.documentElement);
+    const fallbackBg = resolved === 'dark' ? '#191C23' : '#FFFFFF';
+    const fallbackFg = resolved === 'dark' ? '#E3E3E3' : '#181A1F';
+    const color = cssColorToHex(cs.getPropertyValue('--md-sys-color-surface-container-lowest'), fallbackBg);
+    const symbolColor = cssColorToHex(cs.getPropertyValue('--md-sys-color-on-surface'), fallbackFg);
+    const heightRaw = parseFloat(cs.getPropertyValue('--ag-topbar-height'));
+    const height = Number.isFinite(heightRaw) && heightRaw >= 28 ? Math.round(heightRaw) : 42;
+    void api.setTitleBarOverlay({ color, symbolColor, height });
+  } catch {
+    // Non-fatal in non-overlay environments
+  }
+}

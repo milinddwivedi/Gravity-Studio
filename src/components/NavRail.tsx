@@ -61,41 +61,43 @@ export const NavRail: React.FC<NavRailProps> = ({
 }) => {
   return (
     <aside className="nav-rail" aria-label="Primary Navigation">
-      <div
-        title="Gravity Studio"
-        style={{
-          position: 'relative',
-          width: 38,
-          height: 38,
-          borderRadius: 12,
-          background: 'var(--md-sys-color-primary-container)',
-          color: 'var(--md-sys-color-on-primary-container)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontFamily: 'var(--md-font-display)',
-          fontWeight: 700,
-          fontSize: 16,
-          marginBottom: 4,
-          boxShadow: 'var(--md-elevation-1)'
-        }}
-      >
-        G
-        {seasonalTouches && (
-          <span
-            title="Seasonal touches enabled"
-            aria-hidden="true"
-            style={{
-              position: 'absolute',
-              top: -3,
-              right: -3,
-              fontSize: 11,
-              lineHeight: 1
-            }}
-          >
-            ✦
-          </span>
-        )}
+      <div className="nav-rail-brand-bar ag-titlebar-drag">
+        <div
+          title="Gravity Studio"
+          className="ag-no-drag"
+          style={{
+            position: 'relative',
+            width: 30,
+            height: 30,
+            borderRadius: 9,
+            background: 'var(--md-sys-color-primary-container)',
+            color: 'var(--md-sys-color-on-primary-container)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontFamily: 'var(--md-font-display)',
+            fontWeight: 700,
+            fontSize: 14,
+            boxShadow: 'var(--md-elevation-1)'
+          }}
+        >
+          G
+          {seasonalTouches && (
+            <span
+              title="Seasonal touches enabled"
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                top: -3,
+                right: -3,
+                fontSize: 10,
+                lineHeight: 1
+              }}
+            >
+              ✦
+            </span>
+          )}
+        </div>
       </div>
 
       {NAV_ITEMS.map(({ id, label, Icon }) => {

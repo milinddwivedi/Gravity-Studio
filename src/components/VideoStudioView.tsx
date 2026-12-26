@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LocalVideoPlayer } from './LocalVideoPlayer';
 import {
   AlertCircle,
   AlertTriangle,
@@ -717,13 +718,15 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     >
       {/* Clean Header Bar */}
       <header
+        className="ag-titlebar-drag ag-view-topbar"
         style={{
-          height: 48,
+          height: 'var(--ag-topbar-height)',
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           padding: '0 18px',
+          background: 'var(--md-sys-color-surface-container-lowest)',
           borderBottom: '1px solid var(--md-sys-color-outline-variant)',
           gap: 12
         }}
@@ -1395,11 +1398,11 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             ) : selectedPath.toLowerCase().endsWith('.gif') ? (
               <img src={toMediaUrl(selectedPath)} alt="GIF preview" style={{ maxWidth: '100%', maxHeight: 420 }} />
             ) : (
-              <video
-                key={selectedPath}
-                controls
+              <LocalVideoPlayer
                 src={toMediaUrl(selectedPath)}
-                style={{ width: '100%', maxHeight: 420, background: '#000' }}
+                filePath={selectedPath}
+                maxHeight={420}
+                showTransportBar
               />
             )}
           </div>

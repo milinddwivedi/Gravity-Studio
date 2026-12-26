@@ -1836,9 +1836,10 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
     <main className="center-stage" style={{ position: 'relative' }}>
       {/* Antigravity Minimal Single-Row Top Bar */}
       <header
+        className={rightCollapsed ? 'ag-titlebar-drag ag-titlebar-end' : 'ag-titlebar-drag'}
         style={{
           position: 'relative',
-          height: 42,
+          height: 'var(--ag-topbar-height)',
           flexShrink: 0,
           padding: '0 10px',
           borderBottom: '1px solid var(--md-sys-color-outline-variant)',

@@ -17,6 +17,7 @@ import {
   Wrench
 } from 'lucide-react';
 import type { OrchestrationStatus, VerificationResult } from '../types';
+import { LocalVideoPlayer } from './LocalVideoPlayer';
 
 export interface TimelineActionItem {
   id: string;
@@ -496,11 +497,12 @@ export const TurnProgressTimeline: React.FC<TurnProgressTimelineProps> = ({
                         <span className="ag-stage-mini-pill">OTIO</span>
                       </div>
                     ) : (
-                      <video
-                        controls
-                        preload="metadata"
+                      <LocalVideoPlayer
                         src={toMediaUrl(vid.path)}
-                        style={{ width: '100%', maxHeight: 260, borderRadius: 8, background: '#000' }}
+                        filePath={vid.path}
+                        maxHeight={260}
+                        compact
+                        showTransportBar={false}
                       />
                     )}
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>

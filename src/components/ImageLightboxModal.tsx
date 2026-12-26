@@ -14,6 +14,7 @@ import {
   ZoomOut
 } from 'lucide-react';
 import type { ChatAttachment } from '../types';
+import { LocalVideoPlayer } from './LocalVideoPlayer';
 
 export interface LightboxImageItem {
   src: string;
@@ -172,12 +173,14 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
               <div style={{ fontSize: 13, color: 'var(--md-sys-color-error)' }}>{filePreview.error}</div>
             ) : filePreview.kind === 'video' && filePreview.mediaUrl ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <video
-                  data-testid="video-lightbox-player"
+                <LocalVideoPlayer
+                  dataTestId="video-lightbox-player"
                   src={filePreview.mediaUrl}
-                  controls
+                  filePath={filePreview.stagedPath}
                   autoPlay
-                  style={{ width: '100%', maxHeight: '62vh', borderRadius: 10, background: '#000' }}
+                  maxHeight="62vh"
+                  showTransportBar
+                  style={{ borderRadius: 10 }}
                 />
                 {filePreview.previewText && (
                   <div style={{ fontSize: 12, color: 'var(--md-sys-color-on-surface-variant)', fontFamily: 'var(--md-font-mono)' }}>

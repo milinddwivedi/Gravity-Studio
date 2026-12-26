@@ -7,6 +7,8 @@
 
   --ag-base-font-size: 14px;
   --ag-font-scale: 1;
+  --ag-topbar-height: 42px;
+  --ag-window-controls-inset: 0px;
   --md-radius-xs: 8px;
   --md-radius-sm: 12px;
   --md-radius-md: 16px;
@@ -489,11 +491,57 @@ button.m3-card:hover {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 10px 4px;
+  padding: 0 4px 10px;
   background: var(--md-sys-color-surface-container-low);
   border-right: 1px solid var(--md-sys-color-outline-variant);
   gap: 4px;
   user-select: none;
+}
+
+.nav-rail-brand-bar {
+  width: calc(100% + 8px);
+  height: var(--ag-topbar-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--md-sys-color-surface-container-lowest);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  margin-bottom: 4px;
+}
+
+/* Merged Custom Title Bar & Native Window Controls Overlay (Antigravity-style) */
+html[data-window-controls='overlay'] {
+  --ag-window-controls-inset: 138px;
+}
+
+.ag-titlebar-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.ag-titlebar-drag button,
+.ag-titlebar-drag input,
+.ag-titlebar-drag select,
+.ag-titlebar-drag textarea,
+.ag-titlebar-drag a,
+.ag-titlebar-drag [role='tab'],
+.ag-titlebar-drag [role='menuitem'],
+.ag-titlebar-drag [role='button'],
+.ag-titlebar-drag .ag-no-drag,
+.ag-titlebar-drag .ag-workbench-tab,
+.ag-titlebar-drag .ag-context-menu,
+.ag-titlebar-drag .m3-popover {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.ag-titlebar-end {
+  padding-right: calc(8px + var(--ag-window-controls-inset)) !important;
+}
+
+.studio-shell.ag-shell-right-collapsed .ag-view-topbar {
+  padding-right: calc(16px + var(--ag-window-controls-inset)) !important;
 }
 
 .nav-rail-item {
@@ -571,6 +619,8 @@ button.m3-card:hover {
   cursor: col-resize;
   background: transparent;
   flex-shrink: 0;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 .resizer-handle::after {
   content: '';
@@ -889,7 +939,7 @@ button.m3-card:hover {
 }
 
 .ag-workbench-tabbar {
-  height: 36px;
+  height: var(--ag-topbar-height);
   flex-shrink: 0;
   padding: 0 6px;
   border-bottom: 1px solid var(--md-sys-color-outline-variant);

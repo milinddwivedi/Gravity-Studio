@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { LocalVideoPlayer } from './LocalVideoPlayer';
 import {
   Check,
   ChevronDown,
@@ -966,7 +967,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden' }}>
       {/* Dynamic Workbench Tab Strip */}
-      <div className="ag-workbench-tabbar" data-testid="workbench-tab-strip">
+      <div className="ag-workbench-tabbar ag-titlebar-drag ag-titlebar-end" data-testid="workbench-tab-strip">
         <div
           ref={tabsScrollRef}
           className="ag-workbench-tabs-scroll"
@@ -2485,16 +2486,13 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                   </button>
                 </div>
               </div>
-              <div style={{ width: '100%', background: '#000', borderRadius: 12, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 280 }}>
-                <video
-                  key={mediaUrl}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  src={mediaUrl}
-                  style={{ width: '100%', maxHeight: '72vh', display: 'block', background: '#000' }}
-                />
-              </div>
+              <LocalVideoPlayer
+                src={mediaUrl}
+                filePath={absVid}
+                maxHeight="72vh"
+                showTransportBar
+                style={{ minHeight: 280 }}
+              />
             </div>
           );
         })()}

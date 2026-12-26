@@ -18,7 +18,8 @@ import {
   applyAppearanceToDocument,
   DEFAULT_DARK_THEME,
   DEFAULT_LIGHT_THEME,
-  resolveThemeMode
+  resolveThemeMode,
+  syncWindowTitleBarOverlay
 } from './utils/appearanceTheme';
 import { isInternalHiddenMessage } from './utils/chatTurns';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -692,7 +693,9 @@ export default function App() {
 
   // Sync M3 theme, typography, contrast, corners & custom colors on <html>
   useEffect(() => {
-    applyAppearanceToDocument(studioState?.settings, systemPrefersDark);
+    const resolved = applyAppearanceToDocument(studioState?.settings, systemPrefersDark);
+    const raf = window.requestAnimationFrame(() => syncWindowTitleBarOverlay(resolved));
+    return () => window.cancelAnimationFrame(raf);
   }, [
     studioState?.settings.themeMode,
     studioState?.settings.colorSeed,
@@ -3709,7 +3712,7 @@ export default function App() {
   };
 
   return (
-    <div className={`studio-shell ${draggingDivider ? 'is-resizing' : ''}`}>
+    <div className={`studio-shell ${draggingDivider ? 'is-resizing' : ''} ${rightCollapsed ? 'ag-shell-right-collapsed' : ''}`}>
       {draggingDivider && (
         <div
           style={{

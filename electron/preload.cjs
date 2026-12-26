@@ -1,6 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('gravityAPI', {
+  // Runtime Metadata & Window Controls
+  isElectron: true,
+  platform: process.platform,
+  setTitleBarOverlay: (opts) => ipcRenderer.invoke('window:set-titlebar-overlay', opts),
+
   // Engine & Models
   getStatus: () => ipcRenderer.invoke('engine:status'),
   restartEngine: () => ipcRenderer.invoke('engine:restart'),

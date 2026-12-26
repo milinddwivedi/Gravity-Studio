@@ -512,10 +512,12 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
       {/* Top-Left Header with Clickable Version/Update Menu */}
       <div
         ref={popoverRef}
+        className="ag-titlebar-drag"
         style={{
           position: 'relative',
-          height: 42,
+          height: 'var(--ag-topbar-height)',
           padding: '0 8px',
+          background: 'var(--md-sys-color-surface-container-lowest)',
           borderBottom: '1px solid var(--md-sys-color-outline-variant)',
           display: 'flex',
           alignItems: 'center',

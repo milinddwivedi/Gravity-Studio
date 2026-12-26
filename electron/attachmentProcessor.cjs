@@ -15,7 +15,7 @@ const MAX_MEDIA_FILE_BYTES = 100 * 1024 * 1024; // 100 MiB local staging cap for
 const MAX_INLINE_PREVIEW_BYTES = 4 * 1024 * 1024;
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.tif', '.tiff']);
-const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v']);
+const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.ogv', '.mkv', '.avi', '.m4v']);
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac']);
 const CODE_EXTS = new Set([
   '.js', '.jsx', '.ts', '.tsx', '.cjs', '.mjs', '.py', '.java', '.go', '.rs',
@@ -56,6 +56,7 @@ const MIME_BY_EXT = {
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
   '.mkv': 'video/x-matroska',
   '.avi': 'video/x-msvideo',
   '.m4v': 'video/x-m4v',

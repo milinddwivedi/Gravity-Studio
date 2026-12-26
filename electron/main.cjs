@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, protocol, session, shell, webContents } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, session, shell, webContents } = require('electron');
 if (!app.isPackaged) {
   process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
 }
@@ -19,6 +19,7 @@ const { GeminiKeyVault } = require('./geminiKeyVault.cjs');
 const { isSensitivePath } = require('./permissionPolicy.cjs');
 const docEngine = require('./docEngine.cjs');
 const videoEngine = require('./videoEngine.cjs');
+const mediaProtocol = require('./mediaProtocol.cjs');
 const { renderHtmlSceneToMp4 } = require('./htmlVideoRenderer.cjs');
 const { LearnEngine } = require('./learnEngine.cjs');
 const { SwarmEngine } = require('./swarmEngine.cjs');
@@ -194,9 +195,28 @@ function emitToRenderer(payload) {
 async function createWindow() {
   const iconPath = path.join(APP_ROOT, 'build', 'icon.png');
   const hasIcon = fs.existsSync(iconPath);
-  const savedBounds = (!isAuditMode && store?.getState()?.settings?.windowBounds) || {};
+  const savedSettings = (!isAuditMode && store?.getState()?.settings) || {};
+  const savedBounds = savedSettings.windowBounds || {};
   const initW = Math.max(1080, Number(savedBounds.width) || 1460);
   const initH = Math.max(680, Number(savedBounds.height) || 920);
+  const initThemeMode =
+    savedSettings.themeMode === 'system'
+      ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+      : savedSettings.themeMode === 'dark'
+        ? 'dark'
+        : 'light';
+  const initBg =
+    initThemeMode === 'dark'
+      ? (savedSettings.darkTheme?.background || '#13151a')
+      : (savedSettings.lightTheme?.background || '#ffffff');
+  const initFg =
+    initThemeMode === 'dark'
+      ? (savedSettings.darkTheme?.foreground || '#e3e3e3')
+      : (savedSettings.lightTheme?.foreground || '#181a1f');
+  const isHex = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.trim());
+  const overlayColor = isHex(initBg) ? initBg.trim() : (initThemeMode === 'dark' ? '#13151a' : '#ffffff');
+  const overlaySymbol = isHex(initFg) ? initFg.trim() : (initThemeMode === 'dark' ? '#e3e3e3' : '#181a1f');
+  const isMac = process.platform === 'darwin';
 
   mainWindow = new BrowserWindow({
     width: initW,
@@ -204,8 +224,18 @@ async function createWindow() {
     minWidth: 1080,
     minHeight: 680,
     title: 'Gravity Studio',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: overlayColor,
     autoHideMenuBar: true,
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    ...(!isMac
+      ? {
+          titleBarOverlay: {
+            color: overlayColor,
+            symbolColor: overlaySymbol,
+            height: 42
+          }
+        }
+      : {}),
     ...(hasIcon ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -2825,6 +2855,30 @@ function registerIpc() {
     return false;
   });
 
+  ipcMain.handle('window:set-titlebar-overlay', (_event, opts) => {
+    if (!mainWindow || mainWindow.isDestroyed() || process.platform === 'darwin') {
+      return { ok: false };
+    }
+    try {
+      const hexOk = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(v.trim());
+      const patch = {};
+      if (hexOk(opts?.color)) patch.color = opts.color.trim();
+      if (hexOk(opts?.symbolColor)) patch.symbolColor = opts.symbolColor.trim();
+      if (typeof opts?.height === 'number' && opts.height >= 28 && opts.height <= 64) {
+        patch.height = Math.round(opts.height);
+      }
+      if (typeof mainWindow.setTitleBarOverlay === 'function' && Object.keys(patch).length > 0) {
+        mainWindow.setTitleBarOverlay(patch);
+      }
+      if (patch.color && typeof mainWindow.setBackgroundColor === 'function') {
+        mainWindow.setBackgroundColor(patch.color.slice(0, 7));
+      }
+      return { ok: true, applied: patch };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
   ipcMain.handle('app:info', async () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8'));
     return {
@@ -3170,61 +3224,8 @@ app.whenReady().then(async () => {
         } catch {
           return new Response('Not found', { status: 404 });
         }
-        const mime = attachmentProcessor.detectMime(path.basename(safePath));
-        const total = stat.size;
-        if (total === 0) {
-          return new Response(Buffer.alloc(0), {
-            status: 200,
-            headers: {
-              'Content-Type': mime,
-              'Content-Length': '0',
-              'Accept-Ranges': 'bytes',
-              'Cache-Control': 'no-store'
-            }
-          });
-        }
-        const range = request.headers.get('range');
-        if (range) {
-          const MAX_CHUNK = 4 * 1024 * 1024;
-          const m = range.match(/bytes=(\d*)-(\d*)/i);
-          const rawStart = m && m[1] ? parseInt(m[1], 10) : 0;
-          const requestedEnd = m && m[2] ? parseInt(m[2], 10) : total - 1;
-          const start = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
-          const clampedEnd = Number.isFinite(requestedEnd) ? requestedEnd : total - 1;
-          const end = Math.min(total - 1, clampedEnd, start + MAX_CHUNK - 1);
-          if (start >= total || end < start) {
-            return new Response('Range Not Satisfiable', {
-              status: 416,
-              headers: {
-                'Content-Range': `bytes */${total}`,
-                'Cache-Control': 'no-store'
-              }
-            });
-          }
-          const chunkSize = end - start + 1;
-          const nodeStream = fs.createReadStream(safePath, { start, end });
-          const webStream = Readable.toWeb(nodeStream);
-          return new Response(webStream, {
-            status: 206,
-            headers: {
-              'Content-Type': mime,
-              'Content-Length': String(chunkSize),
-              'Content-Range': `bytes ${start}-${end}/${total}`,
-              'Accept-Ranges': 'bytes',
-              'Cache-Control': 'no-store'
-            }
-          });
-        }
-        const fullStream = fs.createReadStream(safePath);
-        return new Response(Readable.toWeb(fullStream), {
-          status: 200,
-          headers: {
-            'Content-Type': mime,
-            'Content-Length': String(total),
-            'Accept-Ranges': 'bytes',
-            'Cache-Control': 'no-store'
-          }
-        });
+        const mime = mediaProtocol.detectMediaMime(safePath, attachmentProcessor.detectMime(path.basename(safePath)));
+        return await mediaProtocol.createLocalMediaResponse({ request, safePath, stat, mime });
       } catch (err) {
         return new Response(err?.message || 'Blocked', { status: 403 });
       }
