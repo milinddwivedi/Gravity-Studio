@@ -692,12 +692,12 @@ function isVideoTaskSignal(userPrompt, opts = {}) {
 
   if (opts.projectDir) {
     try {
-      const abs = path.resolve(String(opts.projectDir));
-      const envStudio = process.env.GRAVITY_VIDEO_STUDIO_DIR || 'M:\\VIDEO PRODUCTION STUDIO';
-      if (envStudio && abs.toLowerCase() === path.resolve(envStudio).toLowerCase()) {
+      const videoEngine = require('./videoEngine.cjs');
+      if (videoEngine && typeof videoEngine.isVpsDirectory === 'function' && videoEngine.isVpsDirectory(opts.projectDir)) {
         return true;
       }
-      if (fs.existsSync(path.join(abs, 'scripts', 'studio_engine.py'))) {
+      const abs = path.resolve(String(opts.projectDir));
+      if (fs.existsSync(path.join(abs, 'studio.manifest.json')) || fs.existsSync(path.join(abs, 'scripts', 'studio_engine.py'))) {
         return true;
       }
     } catch {}

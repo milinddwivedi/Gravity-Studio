@@ -28,6 +28,7 @@ export type WorkbenchTabKind =
   | 'review'
   | 'file'
   | 'image'
+  | 'video'
   | 'task'
   | 'side-question'
   | 'browser'

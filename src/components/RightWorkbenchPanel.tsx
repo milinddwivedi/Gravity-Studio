@@ -10,6 +10,7 @@ import {
   FileCode2,
   FileDiff,
   FileText,
+  Film,
   FolderOpen,
   FolderTree,
   GitBranch,
@@ -853,6 +854,7 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
       case 'review': return <FileDiff size={12} color="var(--md-sys-color-primary)" />;
       case 'file': return <FileCode2 size={12} style={{ color: getFileTint(tab.filePath || tab.title) }} />;
       case 'image': return <ImageIcon size={12} color="#db2777" />;
+      case 'video': return <Film size={12} color="#7c3aed" />;
       case 'task': return <TerminalIcon size={12} color="var(--md-sys-color-primary)" />;
       case 'side-question': return <MessageSquarePlus size={12} color="var(--md-sys-color-primary)" />;
       case 'browser': return <Globe size={12} />;
@@ -2280,6 +2282,30 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
                     >
                       <Download size={11} /> Download
                     </button>
+                    {activeTab.filePath && (
+                      <>
+                        <button
+                          className="m3-chip"
+                          style={{ height: 23, fontSize: 11, padding: '0 8px' }}
+                          title="Open folder with this file selected"
+                          onClick={() => window.gravityAPI?.revealFile?.(resolveAbsPath(projectPath, activeTab.filePath!))}
+                        >
+                          <FolderOpen size={11} /> Show in Folder
+                        </button>
+                        <button
+                          className="m3-chip"
+                          style={{ height: 23, fontSize: 11, padding: '0 8px' }}
+                          title="Copy full file path"
+                          onClick={() => {
+                            const abs = resolveAbsPath(projectPath, activeTab.filePath!);
+                            navigator.clipboard?.writeText(abs).catch(() => {});
+                            onNotify('Copied image path', 'success');
+                          }}
+                        >
+                          <Copy size={11} /> Copy Path
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
               </div>
@@ -2407,6 +2433,71 @@ export const RightWorkbenchPanel: React.FC<RightWorkbenchPanelProps> = (props) =
             )}
           </div>
         )}
+
+        {/* 4B. INTERCONNECTED VIDEO PREVIEW + EXPLORER REVEAL + REFERENCE IN CHAT */}
+        {activeTab.kind === 'video' && activeTab.filePath && (() => {
+          const absVid = resolveAbsPath(projectPath, activeTab.filePath);
+          const mediaUrl = `gravity-media://local/?path=${encodeURIComponent(absVid)}`;
+          return (
+            <div
+              data-testid="workbench-video-tab"
+              style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {activeTab.title}
+                  </div>
+                  <div style={{ fontSize: 10.5, opacity: 0.68, fontFamily: 'var(--md-font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={absVid}>
+                    {absVid}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    className="m3-btn m3-btn-tonal"
+                    style={{ height: 26, fontSize: 11, padding: '0 10px' }}
+                    title="Open File Explorer with this video selected"
+                    onClick={() => window.gravityAPI?.revealFile?.(absVid)}
+                  >
+                    <FolderOpen size={12} /> Show in Folder
+                  </button>
+                  <button
+                    className="m3-chip"
+                    style={{ height: 26, fontSize: 11, padding: '0 9px' }}
+                    title="Copy full path"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(absVid).catch(() => {});
+                      onNotify('Copied video path', 'success');
+                    }}
+                  >
+                    <Copy size={11} /> Copy Path
+                  </button>
+                  <button
+                    className="m3-chip"
+                    style={{ height: 26, fontSize: 11, padding: '0 9px' }}
+                    title="Attach path into chat composer to edit or follow up"
+                    onClick={() => {
+                      onInsertTextToChat(`"${absVid}" `);
+                      onNotify('Inserted video reference into chat', 'success');
+                    }}
+                  >
+                    <Send size={11} /> Reference in Chat
+                  </button>
+                </div>
+              </div>
+              <div style={{ width: '100%', background: '#000', borderRadius: 12, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 280 }}>
+                <video
+                  key={mediaUrl}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  src={mediaUrl}
+                  style={{ width: '100%', maxHeight: '72vh', display: 'block', background: '#000' }}
+                />
+              </div>
+            </div>
+          );
+        })()}
 
         {/* 5. INTERCONNECTED BACKGROUND TASK OUTPUT TAB */}
         {activeTab.kind === 'task' && (

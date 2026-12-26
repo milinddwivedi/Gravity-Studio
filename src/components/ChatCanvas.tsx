@@ -20,6 +20,7 @@ import {
   FileSpreadsheet,
   FileText,
   Film,
+  FolderOpen,
   GitFork,
   ImagePlus,
   Loader2,
@@ -397,6 +398,10 @@ function getFileBadgeMeta(nameOrPath: string): { label: string; color: string } 
   if (/\.(css|scss)$/.test(clean)) return { label: '#', color: '#a855f7' };
   if (/\.md$/.test(clean)) return { label: 'M', color: '#06b6d4' };
   if (/\.(png|jpg|jpeg|webp|gif|svg)$/.test(clean)) return { label: 'IMG', color: '#ec4899' };
+  if (/\.(mp4|mov|webm|mkv|avi|m4v)$/.test(clean)) return { label: 'VID', color: '#7c3aed' };
+  if (/\.(wav|mp3|m4a|aac|flac|ogg)$/.test(clean)) return { label: 'AUD', color: '#0ea5e9' };
+  if (/\.(srt|vtt|ass|otio)$/.test(clean)) return { label: 'SUB', color: '#14b8a6' };
+  if (/\.(pdf|docx?|xlsx?|pptx?|txt)$/.test(clean)) return { label: 'DOC', color: '#f97316' };
   return { label: '•', color: 'var(--md-sys-color-on-surface-variant)' };
 }
 
@@ -3460,11 +3465,13 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                               const fileMatch =
                                 !className &&
                                 onOpenFileInRightPanel &&
-                                !raw.includes(' ')
-                                  ? raw.match(/^(.+?\.(?:tsx?|jsx?|cjs|mjs|css|scss|json|md|html|py|ts|png|jpg|jpeg|webp|gif|svg))(?::(\d+)(?::\d+)?(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)?$/i)
+                                raw.length <= 260 &&
+                                !/[\r\n]/.test(raw) &&
+                                !/[;|<>"]/.test(raw)
+                                  ? raw.match(/^((?:[A-Za-z]:[\\/]|(?:\.\.?[\\/])?[\w .()_-]+[\\/])?[^:*?\r\n]+?\.(?:tsx?|jsx?|cjs|mjs|css|scss|json|md|html|py|png|jpg|jpeg|webp|gif|svg|mp4|mov|webm|mkv|avi|m4v|wav|mp3|srt|vtt|ass|otio|pdf|docx|xlsx|pptx|txt|cube))(?::(\d+)(?::\d+)?(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)?$/i)
                                   : null;
                               if (fileMatch) {
-                                const cleanPath = fileMatch[1];
+                                const cleanPath = fileMatch[1].trim();
                                 const startLn = fileMatch[2]
                                   ? Number(fileMatch[2])
                                   : fileMatch[4]
@@ -3475,28 +3482,59 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                                   : fileMatch[5]
                                     ? Number(fileMatch[5])
                                     : undefined;
+                                const isAbsPath = /^[A-Za-z]:[\\/]|^\//.test(cleanPath);
+                                const absReveal = isAbsPath
+                                  ? cleanPath
+                                  : project?.path
+                                    ? `${project.path.replace(/[\\/]+$/, '')}\\${cleanPath.replace(/[\\/]+/g, '\\')}`
+                                    : cleanPath;
                                 const badge = getFileBadgeMeta(cleanPath);
                                 return (
-                                  <code
-                                    onClick={() => {
-                                      if (/\.(png|jpg|jpeg|webp|gif|svg)$/i.test(cleanPath)) {
-                                        onOpenImageInRightPanel?.(cleanPath, cleanPath);
-                                      } else {
-                                        onOpenFileInRightPanel!(cleanPath, startLn, endLn);
-                                      }
-                                    }}
-                                    style={{
-                                      cursor: 'pointer',
-                                      color: 'var(--md-sys-color-primary)',
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: 4
-                                    }}
-                                    title={`Open ${cleanPath} in right workbench`}
-                                  >
-                                    <span style={{ fontSize: 9.5, fontWeight: 700, color: badge.color }}>{badge.label}</span>
-                                    <span>{children}</span>
-                                  </code>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, verticalAlign: 'middle' }}>
+                                    <code
+                                      onClick={() => {
+                                        if (/\.(png|jpg|jpeg|webp|gif|svg)$/i.test(cleanPath)) {
+                                          onOpenImageInRightPanel?.(cleanPath, cleanPath);
+                                        } else {
+                                          onOpenFileInRightPanel!(cleanPath, startLn, endLn);
+                                        }
+                                      }}
+                                      style={{
+                                        cursor: 'pointer',
+                                        color: 'var(--md-sys-color-primary)',
+                                        textDecoration: 'underline',
+                                        textDecorationColor: 'color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent)',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4
+                                      }}
+                                      title={`Preview ${cleanPath} in right side panel`}
+                                    >
+                                      <span style={{ fontSize: 9.5, fontWeight: 700, color: badge.color }}>{badge.label}</span>
+                                      <span>{children}</span>
+                                    </code>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        window.gravityAPI?.revealFile?.(absReveal);
+                                      }}
+                                      title="Open folder with this file selected"
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        border: 'none',
+                                        background: 'transparent',
+                                        color: 'var(--md-sys-color-on-surface-variant)',
+                                        cursor: 'pointer',
+                                        padding: '1px 2px',
+                                        borderRadius: 4,
+                                        opacity: 0.72
+                                      }}
+                                    >
+                                      <FolderOpen size={11} />
+                                    </button>
+                                  </span>
                                 );
                               }
                               return <code className={className}>{children}</code>;

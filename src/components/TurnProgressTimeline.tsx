@@ -542,7 +542,19 @@ export const TurnProgressTimeline: React.FC<TurnProgressTimelineProps> = ({
                           <span className="ag-stage-mini-pill">{vid.meanVolumeDb.toFixed(1)} dB</span>
                         )}
                       </div>
-                      <div style={{ display: 'flex', gap: 5 }}>
+                      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                        {!isOtio && onOpenFile && (
+                          <button
+                            type="button"
+                            className="m3-btn m3-btn-tonal"
+                            style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                            title="Play in right side panel"
+                            onClick={() => onOpenFile(vid.path)}
+                          >
+                            <Film size={11} />
+                            Watch in Panel
+                          </button>
+                        )}
                         {vid.contactSheetPath && (
                           <button
                             type="button"
@@ -556,22 +568,23 @@ export const TurnProgressTimeline: React.FC<TurnProgressTimelineProps> = ({
                         {onOpenVideoStudio && (
                           <button
                             type="button"
-                            className="m3-btn m3-btn-tonal"
+                            className="m3-btn m3-btn-outlined"
                             style={{ height: 24, padding: '0 8px', fontSize: 11 }}
                             onClick={() => onOpenVideoStudio(vid.path)}
                           >
                             <Clapperboard size={11} />
-                            Open in Video Studio
+                            Video Studio
                           </button>
                         )}
                         <button
                           type="button"
-                          className="m3-btn m3-btn-text"
-                          style={{ height: 24, padding: '0 6px', fontSize: 11 }}
-                          title="Reveal in folder"
+                          className="m3-btn m3-btn-outlined"
+                          style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                          title="Open File Explorer with this video selected"
                           onClick={() => window.gravityAPI?.revealFile?.(vid.path)}
                         >
                           <FolderOpen size={11} />
+                          Open Folder
                         </button>
                       </div>
                     </div>

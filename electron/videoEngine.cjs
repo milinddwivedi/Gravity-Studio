@@ -50,39 +50,83 @@ function hasVenvPackage(pkgName) {
   }
 }
 
-function hasDepthAnythingModel() {
+function hasDepthAnythingModel(studioDir = '') {
   try {
     const candidates = [
       path.join(MODELS_DIR, 'depth'),
       path.join(MODELS_DIR, 'depth-anything-v2'),
-      MODELS_DIR
-    ];
+      MODELS_DIR,
+      studioDir ? path.join(studioDir, '.gravity-runtime', 'models', 'depth') : '',
+      studioDir ? path.join(studioDir, '.gravity-runtime', 'models') : ''
+    ].filter(Boolean);
     for (const dir of candidates) {
       if (!fs.existsSync(dir)) continue;
       for (const name of fs.readdirSync(dir)) {
-        if (/depth.*anything.*\.onnx$/i.test(name) || /depth_anything/i.test(name)) return true;
+        if (/depth.*anything.*\.onnx$/i.test(name) || /depth_anything/i.test(name) || /^model_quantized\.onnx$/i.test(name)) return true;
       }
     }
   } catch {}
   return false;
 }
 
+function isVpsDirectory(dir) {
+  if (!dir) return false;
+  try {
+    const abs = path.resolve(String(dir));
+    return (
+      fs.existsSync(path.join(abs, 'studio.manifest.json')) ||
+      fs.existsSync(path.join(abs, 'scripts', 'studio_engine.py'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getSharedPackDir() {
+  const base = process.platform === 'win32'
+    ? (process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'))
+    : (process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'));
+  return path.join(base, 'GravityPacks', 'vps');
+}
+
 function resolveStudioDir(projectDir = '', registeredProjectDirs = []) {
   const candidates = [
+    process.env.VPS_ROOT,
     process.env.GRAVITY_VIDEO_STUDIO_DIR,
     projectDir,
     ...(Array.isArray(registeredProjectDirs) ? registeredProjectDirs : []),
+    getSharedPackDir(),
     DEFAULT_STUDIO_DIR
   ].filter(Boolean);
   for (const dir of candidates) {
-    try {
-      const abs = path.resolve(String(dir));
-      if (fs.existsSync(path.join(abs, 'scripts', 'studio_engine.py'))) {
-        return abs;
-      }
-    } catch {}
+    if (isVpsDirectory(dir)) {
+      return path.resolve(String(dir));
+    }
   }
-  return fs.existsSync(DEFAULT_STUDIO_DIR) ? DEFAULT_STUDIO_DIR : '';
+  return '';
+}
+
+function buildVpsChildEnv(studioDir = '', extraEnv = {}) {
+  const resolvedStudio = studioDir || resolveStudioDir();
+  const manimBin = process.platform === 'win32' ? 'Scripts' : 'bin';
+  const manimPy = path.join(MANIM_VENV_DIR, manimBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  const vpsLocalModels = resolvedStudio ? path.join(resolvedStudio, '.gravity-runtime', 'models') : '';
+  const modelsDir =
+    process.env.VPS_MODELS_DIR ||
+    (vpsLocalModels && fs.existsSync(vpsLocalModels) ? vpsLocalModels : MODELS_DIR);
+  const vpsWorker = resolvedStudio ? path.join(resolvedStudio, 'scripts', 'video_worker.py') : '';
+  return {
+    ...process.env,
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONUTF8: '1',
+    ...(resolvedStudio ? { VPS_ROOT: resolvedStudio } : {}),
+    VPS_PYTHON: getVenvPythonPath(),
+    ...(fs.existsSync(manimPy) ? { VPS_MANIM_PYTHON: manimPy } : {}),
+    ...(modelsDir ? { VPS_MODELS_DIR: modelsDir } : {}),
+    ...(vpsWorker && fs.existsSync(vpsWorker) ? { VPS_VIDEO_WORKER: vpsWorker } : {}),
+    GRAVITY_STUDIO_ROOT: APP_ROOT,
+    ...extraEnv
+  };
 }
 
 function resolveSystemFfmpeg() {
@@ -200,7 +244,7 @@ function getInstalledCreativeEngines(projectDir = '', registeredProjectDirs = []
   const hasKokoro = hasVenvPackage('kokoro_onnx');
   const hasFasterWhisper = hasVenvPackage('faster_whisper');
   const hasRembg = hasVenvPackage('rembg');
-  const hasDepthAnything = hasDepthAnythingModel() || hasVenvPackage('onnxruntime');
+  const hasDepthAnything = hasDepthAnythingModel(studioDir) || hasVenvPackage('onnxruntime');
   const hasLibvmaf = hasFfmpegLibvmaf(sysFfmpeg);
 
   return {
@@ -501,7 +545,7 @@ function runStudioEngineCli(args, { jobId = null, onProgress = null, timeoutMs =
     const child = spawn(py, [script, ...args], {
       cwd: resolvedStudio,
       windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', GRAVITY_STUDIO_ROOT: APP_ROOT }
+      env: buildVpsChildEnv(resolvedStudio)
     });
     const state = { child, cancelled: false };
     if (jobId) activeVideoJobs.set(jobId, state);
@@ -568,7 +612,7 @@ async function runQaInspector(inputPath, { reportPath = '', contactSheetPath = '
     const child = spawn(py, [script, ...args], {
       cwd: resolvedStudio,
       windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+      env: buildVpsChildEnv(resolvedStudio)
     });
     let stdout = '';
     let stderr = '';
@@ -878,6 +922,9 @@ module.exports = {
   VIDEO_WORKER_SCRIPT,
   MANIM_VENV_DIR,
   NODE_VIDEO_STUDIO_DIR,
+  isVpsDirectory,
+  getSharedPackDir,
+  buildVpsChildEnv,
   resolveStudioDir,
   resolveSystemFfmpeg,
   getVenvPythonPath,

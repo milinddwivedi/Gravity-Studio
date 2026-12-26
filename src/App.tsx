@@ -2001,9 +2001,49 @@ export default function App() {
     [openWorkbenchTab]
   );
 
+  const openImageTab = useCallback(
+    (srcOrPath: string, label?: string) => {
+      const isData = /^data:image\//i.test(srcOrPath);
+      const base = label || (isData ? 'Screenshot' : srcOrPath.split(/[\\/]/).pop() || 'Image');
+      openWorkbenchTab({
+        id: `img-${base}-${isData ? srcOrPath.length : srcOrPath}`,
+        kind: 'image',
+        title: base,
+        closable: true,
+        imageDataUrl: isData ? srcOrPath : undefined,
+        filePath: isData ? undefined : srcOrPath,
+        imageLabel: base
+      });
+    },
+    [openWorkbenchTab]
+  );
+
+  const openVideoTab = useCallback(
+    (srcOrPath: string, label?: string) => {
+      const clean = String(srcOrPath || '').trim().replace(/^file:\/\/\/?/i, '');
+      const base = label || clean.split(/[\\/]/).pop() || 'Video';
+      openWorkbenchTab({
+        id: `vid-${clean}`,
+        kind: 'video',
+        title: base,
+        closable: true,
+        filePath: clean
+      });
+    },
+    [openWorkbenchTab]
+  );
+
   const openFileTab = useCallback(
     (relPath: string, startLine?: number, endLine?: number, workspaceRoot?: string) => {
       let clean = relPath.trim().replace(/^@/, '').replace(/\\/g, '/');
+      if (/\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(clean)) {
+        openVideoTab(clean);
+        return;
+      }
+      if (/\.(png|jpg|jpeg|webp|gif|svg)$/i.test(clean)) {
+        openImageTab(clean);
+        return;
+      }
       let resolvedRoot = workspaceRoot;
       if (!resolvedRoot) {
         const secondary = attachedWorkspacesRef.current.find(
@@ -2027,7 +2067,7 @@ export default function App() {
         endLine
       });
     },
-    [openWorkbenchTab]
+    [openWorkbenchTab, openVideoTab, openImageTab]
   );
 
   const openReviewTab = useCallback(() => {
@@ -2038,23 +2078,6 @@ export default function App() {
       closable: true
     });
   }, [openWorkbenchTab]);
-
-  const openImageTab = useCallback(
-    (srcOrPath: string, label?: string) => {
-      const isData = /^data:image\//i.test(srcOrPath);
-      const base = label || (isData ? 'Screenshot' : srcOrPath.split(/[\\/]/).pop() || 'Image');
-      openWorkbenchTab({
-        id: `img-${base}-${isData ? srcOrPath.length : srcOrPath}`,
-        kind: 'image',
-        title: base,
-        closable: true,
-        imageDataUrl: isData ? srcOrPath : undefined,
-        filePath: isData ? undefined : srcOrPath,
-        imageLabel: base
-      });
-    },
-    [openWorkbenchTab]
-  );
 
   const openTaskTab = useCallback(
     (taskId: string) => {

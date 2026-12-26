@@ -126,7 +126,7 @@ function classifyVideoInteractionMode({
   if (hasActiveProject && /\b(?:too\s+slow|too\s+fast|change\s+the\s+(?:opening|intro|ending|hook|music|pacing|color|style)|revise|add\s+(?:a|an)\s+[\w\s]{0,30}(?:scene|sequence|shot|chart))\b/.test(pl)) {
     return 'revise';
   }
-  if (/^\s*(?:i\s+want\s+to\s+create|i'?d\s+like\s+to\s+(?:make|create|explore)|i\s+want\s+something|let'?s\s+(?:brainstorm|plan|discuss)|use\s+these\s+|here\s+are\s+)/.test(pl) && !/\b(?:create|make|render|generate|produce)\s+(?:a|an|the)\s+(?:\w+\s+){0,3}(?:video|reel|short|film|documentary|explainer|ad)\b/.test(pl)) {
+  if (/^\s*(?:i\s+want\s+to\s+create|i'?d\s+like\s+to\s+(?:make|create|explore)|i\s+want\s+something|let'?s\s+(?:brainstorm|plan|discuss)|help\s+me\s+(?:plan|come\s+up|brainstorm|think)|ideas?\s+for|use\s+these\s+|here\s+are\s+)/.test(pl) && !/\b(?:create|make|render|generate|produce)\s+(?:a|an|the)\s+(?:\w+\s+){0,3}(?:video|reel|short|film|documentary|explainer|ad)\b/.test(pl)) {
     return 'collaborate';
   }
   if (/\b(?:create|make|render|generate|produce|edit|polish|trim|auto[- ]?cut|reframe|turn\s+[\s\S]{0,40}\binto|convert\s+[\s\S]{0,40}\binto)\b/.test(pl)) {
@@ -212,27 +212,37 @@ function slugifyPrompt(text = '', maxLen = 28) {
 
 function reserveVideoOutputPaths({ outputRoot = '', userPrompt = '', runId = '' } = {}) {
   const root = outputRoot ? path.resolve(outputRoot) : process.cwd();
-  const useExamples =
-    isVideoStudioWorkspace(root) ||
-    (fs.existsSync(path.join(root, 'examples')) && fs.statSync(path.join(root, 'examples')).isDirectory());
-  const outputDir = useExamples ? path.join(root, 'examples') : root;
-  try {
-    fs.mkdirSync(outputDir, { recursive: true });
-  } catch {}
-
+  const isStudio = isVideoStudioWorkspace(root);
+  const baseOutputs = isStudio ? path.join(root, 'outputs') : root;
   const slug = slugifyPrompt(userPrompt);
   const cleanRun = String(runId || Date.now()).replace(/[^a-zA-Z0-9]/g, '');
   const suffix = (cleanRun.slice(-6) || 'run001').toLowerCase();
-  const base = `${slug}-${suffix}`;
+  const now = new Date();
+  const yyyymmdd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const folderName = isStudio ? `${yyyymmdd}-${slug}-${suffix}` : `${slug}-${suffix}`;
+  const runDir = isStudio ? path.join(baseOutputs, folderName) : baseOutputs;
+  const intakeDir = path.join(runDir, 'intake');
+  const assetsDir = path.join(runDir, 'assets');
+  try {
+    fs.mkdirSync(runDir, { recursive: true });
+    if (isStudio) {
+      fs.mkdirSync(intakeDir, { recursive: true });
+      fs.mkdirSync(assetsDir, { recursive: true });
+    }
+  } catch {}
 
+  const base = isStudio ? slug : `${slug}-${suffix}`;
   return {
-    outputDir,
+    outputDir: runDir,
+    runDir,
+    intakeDir,
+    assetsDir,
     baseName: base,
-    videoPath: path.join(outputDir, `${base}.mp4`),
-    contactSheetPath: path.join(outputDir, `${base}-cs.jpg`),
-    qaReportPath: path.join(outputDir, `${base}-qa.json`),
-    specPath: path.join(outputDir, `${base}-spec.json`),
-    otioPath: path.join(outputDir, `${base}.otio`)
+    videoPath: path.join(runDir, `${base}.mp4`),
+    contactSheetPath: path.join(runDir, isStudio ? 'contact-sheet.jpg' : `${base}-cs.jpg`),
+    qaReportPath: path.join(runDir, isStudio ? 'qa-report.json' : `${base}-qa.json`),
+    specPath: path.join(runDir, isStudio ? 'spec.json' : `${base}-spec.json`),
+    otioPath: path.join(runDir, isStudio ? 'timeline.otio' : `${base}.otio`)
   };
 }
 
@@ -322,7 +332,7 @@ function normalizeAttachedMediaInputs({
   };
 }
 
-function runJsonCli(exe, args, { cwd = '', timeoutMs = 10000 } = {}) {
+function runJsonCli(exe, args, { cwd = '', timeoutMs = 10000, env = null } = {}) {
   if (!exe || !fs.existsSync(exe)) {
     return Promise.resolve({ ok: false, error: `Executable not found: ${exe || '(none)'}` });
   }
@@ -334,7 +344,7 @@ function runJsonCli(exe, args, { cwd = '', timeoutMs = 10000 } = {}) {
       cwd: cwd || undefined,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+      env: env || { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
     });
     const finish = (payload) => {
       if (settled) return;
@@ -558,9 +568,13 @@ async function prepareVideoProductionContext({
   let payloadTmp = '';
   let bundleOutPath = '';
 
+  const vpsEnv = typeof videoEngine.buildVpsChildEnv === 'function'
+    ? videoEngine.buildVpsChildEnv(engines.studioDir || projectDir)
+    : undefined;
+
   if (engines.studioEngineScript && engines.videoWorkerPython) {
     try {
-      const tmpDir = path.join(reserved.outputDir, '.intake');
+      const tmpDir = reserved.intakeDir || path.join(reserved.outputDir, 'intake');
       fs.mkdirSync(tmpDir, { recursive: true });
       payloadTmp = path.join(tmpDir, `${reserved.baseName}-intake-input.json`);
       bundleOutPath = path.join(tmpDir, `${reserved.baseName}-context-bundle.json`);
@@ -587,7 +601,8 @@ async function prepareVideoProductionContext({
       const effectiveIntakeTimeout = (hasRichMedia || hasUrlsInPrompt) ? Math.max(timeoutMs, 45000) : timeoutMs;
       const intakeRes = await runJsonCli(engines.videoWorkerPython, intakeArgs, {
         cwd: engines.studioDir || projectDir,
-        timeoutMs: effectiveIntakeTimeout
+        timeoutMs: effectiveIntakeTimeout,
+        env: vpsEnv
       });
       if (intakeRes?.ok) {
         intakeBundle = intakeRes;
@@ -606,7 +621,7 @@ async function prepareVideoProductionContext({
         const mergeRes = await runJsonCli(
           engines.videoWorkerPython,
           projectArgs,
-          { cwd: engines.studioDir || projectDir, timeoutMs: 10000 }
+          { cwd: engines.studioDir || projectDir, timeoutMs: 10000, env: vpsEnv }
         );
         if (mergeRes?.ok && mergeRes.project) {
           projectState = mergeRes.project;
@@ -696,7 +711,9 @@ async function prepareVideoProductionContext({
     scenes ? `- Source Scene Analysis (PySceneDetect): ${scenes.sceneCount} shot(s), avg ${scenes.avgShotSec}s (${scenes.pacing} pacing), duration ${scenes.durationSec}s` : '',
     ...attachmentLines,
     ``,
-    `**LOCKED SINGLE-WRITER OUTPUT TARGETS (ZERO COLLISIONS):**`,
+    `**LOCKED SINGLE-WRITER OUTPUT TARGETS (STRUCTURED RUN FOLDER):**`,
+    `- Run Output Folder: \`${reserved.outputDir}\``,
+    `- Assets Folder: \`${reserved.assetsDir || path.join(reserved.outputDir, 'assets')}\``,
     `- Primary Video Output: \`${reserved.videoPath}\``,
     `- Contact Sheet: \`${reserved.contactSheetPath}\``,
     `- QA Report JSON: \`${reserved.qaReportPath}\``,
@@ -1140,8 +1157,8 @@ function buildVideoCollaboratePrompt({
     `The user is discussing, refining, or adding references for a video project — DO NOT render an MP4 yet unless they ask to render now.`,
     `Respond thoughtfully and concisely like an experienced creative production agency:`,
     `- Acknowledge and analyze ALL supplied URLs, documents, images, videos, and audio (clearly separating \`style_reference\` inspiration from assets meant to appear in the video).`,
-    `- Propose or refine a project-specific creative concept, distinct visual identity (including living Ghibli-inspired painterly animation for personal stories — never static slideshows), original script angle, and potential engine/audio approach tailored to THIS project (never generic boilerplate checklists, \`VerticalReelKinetic\`, or AI meta-labels like "Founder Story", "Scene 01", "Process 01/03", "Key Features", "Chapter 1").`,
-    `- Do NOT force a technical questionnaire (aspect ratio, FPS, resolution, LUT, encoder). Ask at most 1 concise creative question ONLY if an essential direction choice truly cannot be inferred.`,
+    `- Propose 2–3 distinct, wild, creator-grade creative concepts (including real moving video footage via \`studio_engine.py acquire videos\`, real photography, 2.5D depth parallax, Blender 3D, Manim, or living Ghibli-inspired painterly animation — NEVER static image slideshows, boilerplate checklists, \`VerticalReelKinetic\`, or AI meta-labels like "Founder Story", "Scene 01", "Process 01/03", "Key Features", "Chapter 1").`,
+    `- Ask **1–3 crisp, focused creative questions** covering what's genuinely unspecified (visual/motion world, real footage vs animation, tone/energy, voiceover language). **NEVER** ask robotic technical specs (FPS, codec, resolution, LUFS, pixel format, encoder).`,
     workspaceBoundaryBlock,
     videoCtx?.contextBlock || '',
     skillContext,

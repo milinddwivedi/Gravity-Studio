@@ -629,10 +629,6 @@ function resolveStudioDirSafe(projectDir = '', registeredDirs = []) {
       if (resolved) return path.resolve(resolved);
     }
   } catch {}
-  const fallback = process.env.GRAVITY_VIDEO_STUDIO_DIR || 'M:\\VIDEO PRODUCTION STUDIO';
-  try {
-    if (fallback && fs.existsSync(fallback)) return path.resolve(fallback);
-  } catch {}
   return '';
 }
 
