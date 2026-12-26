@@ -59,7 +59,7 @@ async function run() {
 
   try {
     await bridge.start();
-    const s = await bridge.createSession({ title: 'Million-Views Mantis Shrimp Reel', cwd: STUDIO_DIR });
+    const s = await bridge.createSession({ title: 'Volcano Eruption Viral Reel (Hands-Off)', cwd: STUDIO_DIR });
     const orch = new GravityOrchestrator({
       bridge,
       store: makeSilentStore(realStore),
@@ -79,9 +79,9 @@ async function run() {
     });
 
     const userPrompt =
-      'Create a million-views viral vertical reel about how the mantis shrimp punches so fast it literally boils water and creates flashes of light underwater. Pull real photography via studio_engine.py acquire images, write a punchy scroll-stopping spoken script with Kokoro narration + word-synced captions, build wild high-craft animated visuals & beat-synced SFX (zero dark-navy slide decks, zero VerticalReelKinetic, zero AI meta-labels like Scene 01 or The Hook).';
+      'Create a cinematic 9:16 viral science reel about how an erupting volcano blasts glowing lava fountains and ash plumes visible even from space. Use genuine moving video footage from studio_engine.py acquire videos (inspect videos_preview.jpg to pick only crisp volcano/lava shots and reject off-topic clips), smooth xfade transitions, Kokoro narration with strictly non-overlapping word-synced captions inside 9:16 safe zones, and tailored music + SFX. Zero static photo slideshows, zero VerticalReelKinetic, zero AI meta-labels like Scene 01 or The Hook.';
 
-    console.log('[RUN] Live Gravity Studio -> VPS viral reel test started...');
+    console.log('[RUN] Live 100% hands-off Gravity Studio -> VPS viral reel test started (no hardcoded timeoutMs)...');
     const res = await orch.runTask({
       sessionID: s.id,
       projectDir: STUDIO_DIR,
@@ -94,7 +94,6 @@ async function run() {
       autoFailover: true,
       allowPaidModels: false,
       networkPreference: 'online',
-      timeoutMs: 240000,
       orchestrationModels: {
         planner: 'opencode/subq-savant-1.4-free',
         builder: 'opencode/deepseek-v4.1-flash-free',

@@ -221,28 +221,49 @@ function isSafeCreativeEngineCommand(command, projectDir = '', { readOnly = fals
     return { flag: tok, val: toks[idx + 1], consumedNext: true };
   };
 
-  // 1. M:\VIDEO PRODUCTION STUDIO\scripts\studio_engine.py / qa_inspector.py / hardware_probe.py
+  // 1. M:\VIDEO PRODUCTION STUDIO\scripts\* helper scripts OR workspace-local Python render/assembly scripts
   if (norm(tokens[0]) === norm(DOC_VENV_PYTHON) && tokens[1]) {
     const scResolved = resolveScriptToken(tokens[1]);
     const scNorm = norm(scResolved);
-    const allowedStudioScripts = new Set([
-      norm(path.join(studioScriptsDir, 'hardware_probe.py')),
-      norm(path.join(studioScriptsDir, 'qa_inspector.py')),
-      norm(path.join(studioScriptsDir, 'studio_engine.py')),
-      norm(path.join(STUDIO_SCRIPTS_DIR, 'hardware_probe.py')),
-      norm(path.join(STUDIO_SCRIPTS_DIR, 'qa_inspector.py')),
-      norm(path.join(STUDIO_SCRIPTS_DIR, 'studio_engine.py'))
-    ]);
-    if (allowedStudioScripts.has(scNorm)) {
+    const vpsHelperNames = [
+      'hardware_probe.py', 'qa_inspector.py', 'studio_engine.py',
+      'asset_acquire.py', 'matte_and_depth.py', 'tts_align.py',
+      'audio_master.py', 'color_lut.py', 'delivery_packager.py',
+      'media_analyze.py', 'context_intake.py', 'project_state.py',
+      'video_worker.py'
+    ];
+    const allowedStudioScripts = new Set();
+    for (const hName of vpsHelperNames) {
+      allowedStudioScripts.add(norm(path.join(studioScriptsDir, hName)));
+      allowedStudioScripts.add(norm(path.join(STUDIO_SCRIPTS_DIR, hName)));
+    }
+    const isWorkspaceRenderScript =
+      !readOnly &&
+      /\.py$/i.test(scResolved) &&
+      !isSensitivePath(scResolved) &&
+      [
+        path.join(resolvedStudioDir, 'outputs'),
+        path.join(resolvedStudioDir, 'projects'),
+        projectDir ? path.join(projectDir, 'outputs') : '',
+        projectDir ? path.join(projectDir, 'projects') : '',
+        QUICK_CHATS_OUTPUTS_DIR
+      ].filter(Boolean).some((root) => isPathInsideDir(root, scResolved));
+    if (allowedStudioScripts.has(scNorm) || isWorkspaceRenderScript) {
       const sub = String(tokens[2] || '').toLowerCase();
       const writeSubs = new Set([
         'render', 'polish', 'auto-cut', 'blender', 'manim', 'remotion', 'otio-export',
-        'edit', 'tts', 'mix-audio', 'matte', 'grade', 'color-lut', 'render-html',
-        'export-platform', 'deliver', 'rebuild-catalog'
+        'edit', 'tts', 'transcribe', 'acquire', 'project', 'mix-audio', 'matte', 'grade',
+        'color-lut', 'render-html', 'export-platform', 'deliver', 'rebuild-catalog'
       ]);
-      if (readOnly && writeSubs.has(sub)) return false;
-      const outFlags = new Set(['--output', '-o', '--out-dir', '--contact-sheet', '--export-gif', '--report', '--blend-out', '--export-glb']);
-      const inFlags = new Set(['--script', '--input', '--spec', '--lut', '--props', '--music', '--vo', '--sfx', '--reference', '--subtitles']);
+      if (readOnly && allowedStudioScripts.has(scNorm) && writeSubs.has(sub)) return false;
+      const outFlags = new Set([
+        '--output', '-o', '--out-dir', '--contact-sheet', '--export-gif',
+        '--report', '--blend-out', '--export-glb', '--filmstrip-out', '--filmstrip-dir'
+      ]);
+      const inFlags = new Set([
+        '--script', '--input', '--spec', '--lut', '--props', '--music', '--vo', '--sfx',
+        '--reference', '--subtitles', '--text-file', '--depth', '--model-path', '--input-json', '--bundle'
+      ]);
       for (let i = 2; i < tokens.length; i++) {
         const { flag, val, consumedNext } = parseFlagAt(tokens, i);
         if (outFlags.has(flag)) {

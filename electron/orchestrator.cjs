@@ -2871,6 +2871,7 @@ class GravityOrchestrator {
           model: producerModel,
           workspaceDir: videoOutRoot,
           autoFailover,
+          isVideoProduction: true,
           ...bridgePolicyOpts,
           isCancelled: () => runState.cancelled,
           onActivity: recordActivity,
@@ -2929,6 +2930,7 @@ class GravityOrchestrator {
             model: producerModel,
             workspaceDir: videoOutRoot,
             autoFailover,
+            isVideoProduction: true,
             ...bridgePolicyOpts,
             onModelChange: ({ model: activeM }) => {
               if (!activeM) return;
@@ -3071,7 +3073,13 @@ class GravityOrchestrator {
           } else {
             videoSteps[reviewStepIdx].status = 'in_progress';
             emitStatus('reviewing', 'Reviewing video quality metrics & creative brief...', videoSteps);
-            const reviewerModel = videoModels.reviewer;
+            let reviewerModel = videoModels.reviewer;
+            if (!hasExplicitVideoModelOverride && networkPreference !== 'offline' && !attachmentProcessor.modelSupportsVision(reviewerModel)) {
+              const visionAlt = [videoModels.visual, videoModels.builder, videoModels.planner].find(
+                (cand) => cand && attachmentProcessor.modelSupportsVision(cand)
+              );
+              if (visionAlt) reviewerModel = visionAlt;
+            }
             const reviewerFiles = [];
             if (attachmentProcessor.modelSupportsVision(reviewerModel)) {
               const csCandidate =
@@ -3178,6 +3186,7 @@ class GravityOrchestrator {
             model: producerModel,
             workspaceDir: videoOutRoot,
             autoFailover,
+            isVideoProduction: true,
             ...bridgePolicyOpts,
             onModelChange: ({ model: activeM }) => {
               if (!activeM) return;

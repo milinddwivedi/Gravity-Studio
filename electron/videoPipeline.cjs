@@ -156,7 +156,11 @@ function isQuickVideoTask({ userPrompt = '', attachedFileKinds = [], effort = 's
 
 function collectMediaDirs(dirs = [], maxDepth = 3) {
   const out = new Set();
-  const skipNames = new Set(['node_modules', '.git', '.gravity-runtime', 'dist', 'build', 'partial_movie_files', '__pycache__']);
+  const skipNames = new Set([
+    'node_modules', '.git', '.gravity-runtime', 'dist', 'build', 'partial_movie_files', '__pycache__',
+    'assets', 'render_tmp', 'tmp', 'temp', 'intake', 'audio', 'frames', 'blender_frames', 'scratch',
+    '.intake', '.video-projects'
+  ]);
   const walk = (rootDir, depth) => {
     if (!rootDir || depth > maxDepth) return;
     try {
@@ -203,6 +207,7 @@ function snapshotVideoOutputs(dirs = []) {
 function slugifyPrompt(text = '', maxLen = 28) {
   const words = String(text || '')
     .toLowerCase()
+    .replace(/\b(\d+):(\d+)\b/g, '$1x$2')
     .replace(/[^a-z0-9\s]+/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 2 && !STOP_SLUG_WORDS.has(w));
@@ -659,7 +664,7 @@ async function prepareVideoProductionContext({
     const scRes = await runJsonCli(
       engines.videoWorkerPython,
       [engines.studioEngineScript, 'scenes', '--input', primaryVideoPath],
-      { cwd: engines.studioDir || projectDir, timeoutMs }
+      { cwd: engines.studioDir || projectDir, timeoutMs, env: vpsEnv }
     );
     if (scRes?.ok) scenes = scRes;
   }
@@ -702,7 +707,8 @@ async function prepareVideoProductionContext({
     `- HyperFrames (Apache-2.0 HTML/CSS/SVG/GSAP): ${engines.studioDir && fs.existsSync(path.join(engines.studioDir, 'scripts', 'render_html_scene.mjs')) ? 'AVAILABLE' : 'UNAVAILABLE'}`,
     `- Blender 3D: ${engines.blender ? `AVAILABLE (\`"${engines.blender}"\`)` : 'UNAVAILABLE'}`,
     `- Manim + OpenTimelineIO: ${engines.manim ? `AVAILABLE (\`"${engines.manim}"\`, python: \`"${engines.manimPython}"\`)` : 'UNAVAILABLE'}`,
-    `- \`asset_acquire.py\`: Dynamic SVG icons (Iconify), public images (Wikimedia/URL), 8-mood stereo music & 8-kind SFX synthesis.`,
+    `- \`asset_acquire.py\`: Dynamic SVG icons (Iconify), public images (Wikimedia/URL), **real moving CC/PD videos (\`studio_engine.py acquire videos --query "..." --limit 3 --out-dir ...\`, auto-generates \`videos_preview.jpg\` contact sheet!)**, 8-mood stereo music & 8-kind SFX synthesis.`,
+    `- \`matte --mode parallax\`: Depth-Anything-V2 ONNX 2.5D camera parallax (\`--input <img> --output <mp4> --motion orbit|dolly-in|arc\`).`,
     ``,
     `**IMPORTANT:** Existing Remotion compositions (including \`VerticalReelKinetic\`), templates, and LUTs are **optional building blocks only**. NEVER auto-select \`VerticalReelKinetic\` — design a fresh, topic-matched visual concept, script, duration, and audio bed for this project.`,
     bundleOutPath && fs.existsSync(bundleOutPath) ? `- Full untruncated context bundle saved at: \`${bundleOutPath}\`` : '',
@@ -753,12 +759,30 @@ function findChangedVideoFiles({
 } = {}) {
   const found = [];
   const seen = new Set();
-  const extraDirs = normalizeAdditionalWorkspacePaths(additionalWorkspaces);
-  const dirs = collectMediaDirs([reserved?.outputDir, outputRoot, projectDir, ...extraDirs].filter(Boolean));
+  const INTERMEDIATE_SEGMENT_SET = new Set([
+    'assets', 'render_tmp', 'tmp', 'temp', 'intake', 'audio', 'frames',
+    'blender_frames', 'scratch', '.intake', '.video-projects'
+  ]);
+  const baseRoots = [reserved?.outputDir, outputRoot, projectDir].filter(Boolean).map((p) => {
+    try { return path.resolve(p); } catch { return ''; }
+  }).filter(Boolean);
+  const isInsideIntermediateSubdir = (fullPath) => {
+    const abs = path.resolve(fullPath);
+    for (const root of baseRoots) {
+      const rel = path.relative(root, abs);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        const parts = rel.split(/[\\/]+/).slice(0, -1); // directory segments only, relative to workspace/run root!
+        if (parts.some((seg) => INTERMEDIATE_SEGMENT_SET.has(seg.toLowerCase()))) return true;
+        return false;
+      }
+    }
+    return false;
+  };
   const checkFile = (full) => {
     const key = full.toLowerCase();
     if (seen.has(key)) return;
     if (/^tmp-|partial_movie_files/i.test(full)) return;
+    if (isInsideIntermediateSubdir(full)) return;
     try {
       const st = fs.statSync(full);
       if (!st.isFile()) return;
@@ -774,6 +798,27 @@ function findChangedVideoFiles({
   if (reserved?.videoPath && fs.existsSync(reserved.videoPath)) {
     checkFile(reserved.videoPath);
   }
+  const hasDedicatedRunDir = Boolean(
+    reserved?.outputDir &&
+    /[\\/]outputs[\\/][^\\/]+$/i.test(path.resolve(reserved.outputDir)) &&
+    fs.existsSync(reserved.outputDir)
+  );
+  const SCRATCH_MEDIA_NAME_RX = /^(?:step\d+|trim|test|tmp|plate|part|clip|seg)[-_]/i;
+  if (hasDedicatedRunDir && found.length > 0 && found[0].size > 0) {
+    // Primary locked output was produced: keep ONLY primary video + .otio timeline exports (never scratch plates)
+    try {
+      for (const ent of fs.readdirSync(reserved.outputDir, { withFileTypes: true })) {
+        if (!ent.isFile()) continue;
+        const ext = path.extname(ent.name).toLowerCase();
+        if (ext !== '.otio') continue;
+        checkFile(path.join(reserved.outputDir, ent.name));
+      }
+    } catch {}
+    return found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  }
+
+  const extraDirs = normalizeAdditionalWorkspacePaths(additionalWorkspaces);
+  const dirs = collectMediaDirs([reserved?.outputDir, outputRoot, projectDir, ...extraDirs].filter(Boolean));
   for (const dir of dirs) {
     let entries = [];
     try {
@@ -788,7 +833,9 @@ function findChangedVideoFiles({
       checkFile(path.join(dir, ent.name));
     }
   }
-  return found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const nonScratch = found.filter((f) => !SCRATCH_MEDIA_NAME_RX.test(f.name) || f.ext === '.otio');
+  const finalList = nonScratch.length > 0 ? nonScratch : found;
+  return finalList.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
 function normalizeQaGates(rawGates = []) {
@@ -840,6 +887,9 @@ async function verifyVideoDeliverables({
 
   const pyExe = videoEngine.getVenvPythonPath();
   const engines = videoEngine.getInstalledCreativeEngines(projectDir || outputRoot);
+  const vpsEnv = typeof videoEngine.buildVpsChildEnv === 'function'
+    ? videoEngine.buildVpsChildEnv(engines.studioDir || projectDir)
+    : undefined;
   const qaInspectorPath = engines.studioDir
     ? path.join(engines.studioDir, 'scripts', 'qa_inspector.py')
     : '';
@@ -880,11 +930,11 @@ async function verifyVideoDeliverables({
         const qaArgs = [qaInspectorPath, '--input', item.path, '--report', qaPath, '--contact-sheet', csPath];
         if (allowSilent) qaArgs.push('--allow-silent');
         if (profile) qaArgs.push('--profile', String(profile));
-        qaRes = await runJsonCli(pyExe, qaArgs, { cwd: engines.studioDir || projectDir, timeoutMs: 60000 });
+        qaRes = await runJsonCli(pyExe, qaArgs, { cwd: engines.studioDir || projectDir, timeoutMs: 120000, env: vpsEnv });
         if (profile && (!qaRes || !Array.isArray(qaRes.gates)) && /unrecognized arguments.*--profile/i.test(String(qaRes?.error || ''))) {
           const retryArgs = [qaInspectorPath, '--input', item.path, '--report', qaPath, '--contact-sheet', csPath];
           if (allowSilent) retryArgs.push('--allow-silent');
-          qaRes = await runJsonCli(pyExe, retryArgs, { cwd: engines.studioDir || projectDir, timeoutMs: 60000 });
+          qaRes = await runJsonCli(pyExe, retryArgs, { cwd: engines.studioDir || projectDir, timeoutMs: 120000, env: vpsEnv });
         }
       } else if (typeof videoEngine.runQaInspector === 'function') {
         try {
@@ -1185,6 +1235,7 @@ function buildVideoPlannerPrompt({
     `- NEVER auto-select \`VerticalReelKinetic\`, default dark-navy/amber palettes, or boilerplate "WATCH THIS" / "Check Link" checklists.`,
     `- **ZERO UNNECESSARY AI META-LABELS:** Ban structural/workflow text overlays on video frames ("Founder Story", "Scene 01", "Process 01/03", "Key Features", "Chapter 1", "The Hook", "The Setup", "The Proof", "The Takeaway", "01 / 04"). Let narration, visuals, animation, and scene transitions carry the story.`,
     `- Choose a **distinct visual language** (for personal life journeys/memories, use living animated **Ghibli-inspired painterly cinema** via \`painterlyMotion.tsx\` or Canvas2D+SVG+GSAP — NOT static image slideshows!), **project-specific palette & typography**, **story-driven duration**, and **dynamic scene structure** (1.5–3s visual pattern interrupts on 9:16 Reels/Shorts; 3.5–6s on 16:9).`,
+    `- **GENUINE MOVING VIDEO FIRST (NO PHOTO SLIDESHOWS):** Plan real continuous motion for every beat — fetch CC/PD moving video clips via \`studio_engine.py acquire videos\` (and inspect the generated \`videos_preview.jpg\` sheet), use Depth-Anything-V2 2.5D parallax (\`matte --mode parallax\`) for hero stills, Blender 3D, Manim, or living Canvas/SVG/GSAP motion with smooth \`xfade\` transitions. NEVER plan a static image slideshow with captions.`,
     `- Respect asset roles strictly: \`style_reference\` guides look/feel ONLY (\`embedInFinalVideo: false\`); \`visual_asset\` / \`source_footage_to_edit\` / \`narration_audio\` go into the film.`,
     `Include concise, project-specific sections covering:`,
     `- **SOURCE & CONTEXT SUMMARY:** key verified facts from URLs/docs/attachments (or note if any URL was unreachable)`,
@@ -1224,7 +1275,9 @@ function buildVideoProducerPrompt({
     `2. Execute **ONE clean command per shell call** (NO \`&&\`, \`||\`, \`;\`, or piping).`,
     `3. **Build project-specific visuals — NEVER auto-select \`VerticalReelKinetic\`!** Prefer bespoke HyperFrames HTML/CSS/SVG/Canvas2D/GSAP scenes (\`studio_engine.py render-html\`), custom Remotion compositions (\`studio_engine.py remotion --entry src/projects/<slug>/index.ts\` using \`src/lib/viralMotion.tsx\` or \`src/lib/painterlyMotion.tsx\` living animation primitives), Blender 3D, Manim diagrams, or real FFmpeg footage edits tailored to the story.`,
     `4. **ZERO UNNECESSARY AI META-LABELS:** Never render "Founder Story", "Scene 01", "Process 01/03", "Key Features", "Chapter 1", "The Hook", "The Setup", "The Proof", "The Takeaway", "Editorial Data Brief", "WATCH THIS", "Check Link", or "01 / 04" on video frames. Automated RapidOCR \`ai_meta_label_hygiene\` QA checks every frame.`,
-    `5. Acquire/synthesize tailored assets on demand: \`studio_engine.py acquire icons\`, \`acquire images\`, \`acquire music --mood <mood> --duration <sec>\`, \`acquire sfx --kind <kind>\`, and \`tts\` / \`transcribe\` / \`mix-audio\` when narration fits the concept.`,
+    `5. **GENUINE MOVING VIDEO FIRST (NO STATIC SLIDESHOWS):** Prefer real CC/PD moving video clips via \`studio_engine.py acquire videos --query "<subject>" --limit 3 --out-dir "${videoCtx?.reserved?.assetsDir || ''}\\videos"\` (then inspect \`videos_preview.jpg\` to reject off-topic footage and crop out any lab scale bars/watermarks/unwanted borders BEFORE editing!), Depth-Anything-V2 2.5D parallax (\`matte --mode parallax\`), Blender 3D, Manim, or real continuous motion — join clips with smooth \`xfade\` transitions. Also acquire/synthesize \`icons\`, \`images\`, \`music --mood <mood> --duration <sec>\`, \`sfx --kind <kind>\`, and \`tts\` / \`transcribe\` / \`mix-audio\` as needed.`,
+    `   - **Caption & Color Hygiene:** Enforce strictly non-overlapping caption timestamps (\`end <= next_start - 0.02s\`) well inside \`9:16\` safe zones (Top 140px / Bottom 280px / Right 110px) and tag SDR BT.709 color explicitly (\`-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -x264-params colorprim=bt709:transfer=bt709:colormatrix=bt709\`). Save all intermediate downloaded clips & temp renders under \`assets/\` or \`render_tmp/\` inside the Run Output Folder.`,
+    `   - **Execution Discipline (Finish The Render):** Fetch **1–2** focused \`acquire videos\` batches (4–6 clips max), inspect \`videos_preview.jpg\` **once**, synthesize **1** narration + caption pass, then **immediately** write and run a self-contained \`assemble.py\` inside the Run Output Folder to produce the actual final \`.mp4\` at \`${videoCtx?.reserved?.videoPath || ''}\`. Never stop after asset prep — deliver the finished encoded MP4 before summarizing.`,
     `6. **NEVER overwrite or modify** any original source clip or user attachment. NEVER embed \`style_reference\` assets as video footage.`,
     `7. Honor corroborated facts and exact published-vs-event dates from \`context_bundle.json\`. Do not fabricate numbers or claims.`,
     `8. Report only real verified output details (resolution, duration, FPS, audio, visual craft score, meta-label hygiene, file path).`,
@@ -1265,7 +1318,7 @@ function buildVideoReviewerPrompt({
     `You are an **Independent Video Quality Reviewer** (read-only: DO NOT render or edit files).`,
     `Do NOT call the "question" tool. Inspect the **real Adaptive Video QA output**${contactSheetAttached ? ' and the **attached contact-sheet image frames**' : ''} below.`,
     contactSheetAttached
-      ? `Visual Contact Sheet Inspection: Carefully inspect every frame for black/blank frames, clipped or overlapping text, safe-zone compliance, monotonous repeated card layouts, readability on mobile screens, and genuine creative craft.`
+      ? `Visual Contact Sheet Inspection: Carefully inspect every frame for: (a) black/blank frames, (b) **static photo slideshows** masquerading as video, (c) **overlapping or clipped captions** and safe-zone violations (Top 140px / Bottom 280px / Right 110px on 9:16), (d) **unintended stock labels, lab scale bars, watermarks, or off-topic clips**, (e) **3D render artifacts** (black rings, blown-out clipping), (f) monotonous repeated card layouts, and (g) genuine creative craft.`
       : '',
     `Check: (1) output file exists and matches the brief, (2) resolution/duration/FPS match target profile, (3) motionDelta > 0.25 and zero unintended black frames, (4) audio present & healthy (unless silent requested), (5) **visual diversity & anti-template craft** (check \`visual_variety\` gate — flag repetitive dark-navy slide decks or static slideshows), (6) **AI meta-label hygiene** (check \`ai_meta_label_hygiene\` gate — reject "Founder Story", "Scene 01", "Process 01/03", "Key Features", "Chapter 1", "The Hook", "The Takeaway", "WATCH THIS", etc.), (7) factual & date accuracy against supplied URLs/docs.`,
     `If ANY gate failed, meta-labels appeared, visuals are monotonous/generic, or the deliverable misses the brief, end with \`VERDICT: FIX_REQUIRED\` and list exact scene-level creative + technical fixes.`,
@@ -1288,7 +1341,7 @@ function buildVideoRepairPrompt({ userPrompt = '', videoCtx, verification, revie
   return [
     `[VIDEO QA REPAIR PASS #${passNumber}]`,
     `Your previous render needs targeted improvement based on Adaptive Video QA. Fix the exact issue(s) below and re-render to \`${videoCtx?.reserved?.videoPath || ''}\`.`,
-    `Common fixes: meta-labels detected -> remove "Founder Story"/"Scene 01"/"Process 01/03"/"Key Features"/"Chapter 1"/"The Hook"/"The Takeaway" overlays immediately; missing audio -> synthesize tailored music via \`studio_engine.py acquire music\` and mix; monotonous layout -> diversify scene composition, backdrop contrast, charts, or living animation primitives; blank WebGL -> pass \`--gl angle\`; black start/end frames -> set \`fadeInSec: 0, fadeOutSec: 0\`; NVENC error -> retry with CPU encoding.`,
+    `Common fixes: meta-labels detected -> remove "Founder Story"/"Scene 01"/"Process 01/03"/"Key Features"/"Chapter 1"/"The Hook"/"The Takeaway" overlays immediately; overlapping captions -> clamp every cue \`end <= next_start - 0.02s\` and shrink/wrap within safe zones; static slideshow/low motion -> replace stills with real \`acquire videos\` footage, \`matte --mode parallax\`, or animated plates with \`xfade\` transitions; untagged color -> pass \`-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -x264-params colorprim=bt709:transfer=bt709:colormatrix=bt709\`; missing audio -> synthesize tailored music via \`studio_engine.py acquire music\` and mix; monotonous layout -> diversify scene composition, backdrop contrast, charts, or living animation primitives; blank WebGL -> pass \`--gl angle\`; black start/end frames -> set \`fadeInSec: 0, fadeOutSec: 0\`; NVENC error -> retry with CPU encoding.`,
     midRunFollowUpBlock,
     failing ? `\nFailing / Warning QA Checks:\n${failing}` : '',
     reviewText ? `\nIndependent Video Reviewer Notes:\n${reviewText.slice(0, 3500)}` : '',

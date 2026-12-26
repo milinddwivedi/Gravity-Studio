@@ -89,14 +89,18 @@ function parseModelRef(modelStr) {
   };
 }
 
-function getModelWaitPolicy(modelRef, requestedTimeoutMs) {
+function getModelWaitPolicy(modelRef, requestedTimeoutMs, opts = {}) {
   const model = parseModelRef(modelRef);
   if (Number.isFinite(Number(requestedTimeoutMs)) && Number(requestedTimeoutMs) > 0) {
     const timeoutMs = Number(requestedTimeoutMs);
-    return { maxWaitMs: timeoutMs, idleWaitMs: timeoutMs, label: `${Math.ceil(timeoutMs / 1000)} seconds` };
+    const idleWaitMs = Number(opts?.idleWaitMs) > 0 ? Number(opts.idleWaitMs) : timeoutMs;
+    return { maxWaitMs: timeoutMs, idleWaitMs, label: `${Math.ceil(timeoutMs / 1000)} seconds` };
   }
 
   if (model.providerID !== 'ollama') {
+    if (opts?.isVideoProduction) {
+      return { maxWaitMs: 25 * 60_000, idleWaitMs: 6 * 60_000, label: '25 minutes' };
+    }
     return { maxWaitMs: 8 * 60_000, idleWaitMs: 4 * 60_000, label: '8 minutes' };
   }
 
@@ -1549,6 +1553,10 @@ class OpencodeBridge {
       }
       const activeToolCount = activeToolParts.length;
       const currentActiveTool = activeToolParts[activeToolParts.length - 1] || null;
+      // Keep the turn alive while a local tool (e.g. Blender, Depth parallax, FFmpeg, Whisper) is actively executing
+      if (activeToolCount > 0) {
+        lastProgressAt = Date.now();
+      }
 
       // For local Ollama models, verify whether Ollama /api/ps is actively running the model
       if (isLocalModel && Date.now() - lastProgressAt >= 15_000 && Date.now() - lastOllamaPsPollAt >= 15_000) {
@@ -1736,7 +1744,8 @@ class OpencodeBridge {
     networkPreference = 'either',
     allowPaidModels = false,
     paidAutoFallbackEnabled = false,
-    safetyGuard = null
+    safetyGuard = null,
+    isVideoProduction = false
   }) {
     const currentModel = parseModelRef(model);
     const requestedTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : null;
@@ -1889,15 +1898,15 @@ class OpencodeBridge {
         }
         const candidate = orderedCandidates[i];
         const candidateKey = `${candidate.providerID}/${candidate.id}`;
-        const waitPolicy = getModelWaitPolicy(candidate, requestedTimeoutMs);
+        const waitPolicy = getModelWaitPolicy(candidate, requestedTimeoutMs, { isVideoProduction });
         if (i > 0 && !requestedTimeoutMs) {
           const size = Number(String(candidate.id || '').match(/(?:^|[:\-])(\d+(?:\.\d+)?)b/i)?.[1] || 0);
           const fallbackMaxMs = candidate.providerID === 'ollama'
             ? (size >= 24 ? 25 * 60_000 : 15 * 60_000)
-            : 6 * 60_000;
+            : (isVideoProduction ? 15 * 60_000 : 6 * 60_000);
           const fallbackIdleMs = candidate.providerID === 'ollama'
             ? (size >= 24 ? 12 * 60_000 : 8 * 60_000)
-            : 3 * 60_000;
+            : (isVideoProduction ? 5 * 60_000 : 3 * 60_000);
           waitPolicy.maxWaitMs = Math.min(waitPolicy.maxWaitMs, fallbackMaxMs);
           waitPolicy.idleWaitMs = Math.min(waitPolicy.idleWaitMs, fallbackIdleMs);
           waitPolicy.label = `${Math.ceil(waitPolicy.maxWaitMs / 60_000)} minute fallback window`;
@@ -2083,7 +2092,7 @@ class OpencodeBridge {
                 onPermissions,
                 safetyGuard
               });
-              if (isAbortedError(turnResult.error) || isCancelled?.()) {
+              if (isCancelled?.() || isExplicitUserCancel(turnResult.error)) {
                 return { ok: false, aborted: true, error: 'Stopped by user', messages: turnResult.messages, model: candidate };
               }
               if (turnResult.error || !turnResult.hasOutput) break;
@@ -2101,7 +2110,8 @@ class OpencodeBridge {
               metrics: snapshotMetrics()
             };
           }
-          if (isAbortedError(result.error) || (typeof isCancelled === 'function' && isCancelled())) {
+          const userCancelledNow = typeof isCancelled === 'function' && Boolean(isCancelled());
+          if (userCancelledNow || isExplicitUserCancel(result.error)) {
             return {
               ok: false,
               aborted: true,
@@ -2222,7 +2232,7 @@ class OpencodeBridge {
             metrics: snapshotMetrics()
           };
         } catch (err) {
-          if (isAbortedError(err) || (typeof isCancelled === 'function' && isCancelled())) {
+          if ((typeof isCancelled === 'function' && isCancelled()) || isExplicitUserCancel(err)) {
             return { ok: false, aborted: true, error: 'Stopped by user', messages: [], model: candidate, attemptedModels };
           }
           this.markModelUnhealthy(candidateKey, getCooldownForError(err));
@@ -2321,6 +2331,12 @@ function isQuotaOrAuthError(err) {
   }
   const msg = typeof err === 'string' ? err : JSON.stringify(err);
   return /free usage limit|FreeUsageLimitError|RESOURCE_EXHAUSTED|quota|rate limit|429|401|403|API key/i.test(msg);
+}
+
+function isExplicitUserCancel(err) {
+  if (!err) return false;
+  const hay = typeof err === 'string' ? err : JSON.stringify(err);
+  return /cancelled by user|stopped by user/i.test(hay);
 }
 
 function isAbortedError(err) {
