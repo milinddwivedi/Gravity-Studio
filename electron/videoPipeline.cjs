@@ -115,21 +115,26 @@ function classifyVideoInteractionMode({
   hasActiveProject = false,
   intakeResult = null
 } = {}) {
+  const pl = String(userPrompt || '').toLowerCase().trim();
+  const explicitNoRender = /\b(?:do\s+not\s+render|don't\s+render|brainstorm\s+only|plan\s+only|just\s+discuss|without\s+rendering)\b/.test(pl);
+  const explicitProduceAction = /\b(?:polish|enhance|improve|upgrade|transform|remaster|actively\s+edit|re[- ]?edit|now\s+render|render\s+(?:the\s+)?final|export\s+(?:the\s+)?final|build\s+it\s+now|(?:create|make|generate|produce|animate|edit)\s+(?:a|an|the|my|our)\s+(?:[\w:/.-]+\s+){0,6}(?:video|reel|short|film|explainer|ad|clip|footage))\b/.test(pl);
   const fromIntake = intakeResult?.interactionMode || intakeResult?.contextBundle?.interactionMode;
+  if (fromIntake === 'collaborate' && explicitProduceAction && !explicitNoRender) {
+    return 'produce';
+  }
   if (fromIntake === 'collaborate' || fromIntake === 'revise' || fromIntake === 'produce') {
     return fromIntake;
   }
-  const pl = String(userPrompt || '').toLowerCase().trim();
   if (/\b(?:now\s+render|render\s+(?:the\s+)?final|export\s+(?:the\s+)?final|build\s+it\s+now)\b/.test(pl)) {
     return 'produce';
   }
   if (hasActiveProject && /\b(?:too\s+slow|too\s+fast|change\s+the\s+(?:opening|intro|ending|hook|music|pacing|color|style)|revise|add\s+(?:a|an)\s+[\w\s]{0,30}(?:scene|sequence|shot|chart))\b/.test(pl)) {
     return 'revise';
   }
-  if (/^\s*(?:i\s+want\s+to\s+create|i'?d\s+like\s+to\s+(?:make|create|explore)|i\s+want\s+something|let'?s\s+(?:brainstorm|plan|discuss)|help\s+me\s+(?:plan|come\s+up|brainstorm|think)|ideas?\s+for|use\s+these\s+|here\s+are\s+)/.test(pl) && !/\b(?:create|make|render|generate|produce)\s+(?:a|an|the)\s+(?:\w+\s+){0,3}(?:video|reel|short|film|documentary|explainer|ad)\b/.test(pl)) {
+  if (/^\s*(?:i\s+want\s+to\s+create|i'?d\s+like\s+to\s+(?:make|create|explore)|i\s+want\s+something|let'?s\s+(?:brainstorm|plan|discuss)|help\s+me\s+(?:plan|come\s+up|brainstorm|think)|ideas?\s+for|use\s+these\s+|here\s+are\s+)/.test(pl) && !explicitProduceAction) {
     return 'collaborate';
   }
-  if (/\b(?:create|make|render|generate|produce|edit|polish|trim|auto[- ]?cut|reframe|turn\s+[\s\S]{0,40}\binto|convert\s+[\s\S]{0,40}\binto)\b/.test(pl)) {
+  if (explicitProduceAction || /\b(?:trim|auto[- ]?cut|reframe|turn\s+[\s\S]{0,40}\binto|convert\s+[\s\S]{0,40}\binto)\b/.test(pl)) {
     return 'produce';
   }
   return hasActiveProject ? 'collaborate' : 'produce';
@@ -603,7 +608,7 @@ async function prepareVideoProductionContext({
       if (hasUrlsInPrompt) {
         intakeArgs.push('--verify-news');
       }
-      const effectiveIntakeTimeout = (hasRichMedia || hasUrlsInPrompt) ? Math.max(timeoutMs, 45000) : timeoutMs;
+      const effectiveIntakeTimeout = (hasRichMedia || hasUrlsInPrompt) ? Math.max(timeoutMs, 150000) : timeoutMs;
       const intakeRes = await runJsonCli(engines.videoWorkerPython, intakeArgs, {
         cwd: engines.studioDir || projectDir,
         timeoutMs: effectiveIntakeTimeout,
@@ -672,6 +677,19 @@ async function prepareVideoProductionContext({
   const attachmentLines = [];
   if (mediaInputs.videoPaths.length === 1) {
     attachmentLines.push(`- Read-only Source Video Attachment: \`${mediaInputs.videoPaths[0]}\` (NEVER overwrite or modify this file!)`);
+    // Detect sibling VPS run folder artifacts so polish/enhancement upgrades real source assets instead of blindly re-filtering a flat MP4
+    try {
+      const srcDir = path.dirname(mediaInputs.videoPaths[0]);
+      const siblingHits = [];
+      for (const rel of ['assemble.py', 'spec.json', 'qa-report.json', 'assets', 'render_tmp']) {
+        const cand = path.join(srcDir, rel);
+        if (fs.existsSync(cand)) siblingHits.push(cand);
+      }
+      if (siblingHits.length > 0) {
+        attachmentLines.push(`- Detected Source Run Folder Assets (READ-ONLY — copy/reuse real presenter cuts, VO stems, music, Blender scripts, & verified photos into your new run folder instead of re-filtering the flattened MP4!):`);
+        siblingHits.forEach((p) => attachmentLines.push(`  - \`${p}\``));
+      }
+    } catch {}
   } else if (mediaInputs.videoPaths.length > 1) {
     attachmentLines.push(`- Read-only Multi-Clip Video Attachments (${mediaInputs.videoPaths.length} clips — NEVER overwrite or modify any source file!):`);
     mediaInputs.videoPaths.forEach((vp, idx) => attachmentLines.push(`  - Clip ${idx + 1}: \`${vp}\``));
@@ -726,8 +744,11 @@ async function prepareVideoProductionContext({
     `- HyperFrames (Apache-2.0 HTML/CSS/SVG/GSAP): ${engines.studioDir && fs.existsSync(path.join(engines.studioDir, 'scripts', 'render_html_scene.mjs')) ? 'AVAILABLE' : 'UNAVAILABLE'}`,
     `- Blender 3D: ${engines.blender ? `AVAILABLE (\`"${engines.blender}"\`)` : 'UNAVAILABLE'}`,
     `- Manim + OpenTimelineIO: ${engines.manim ? `AVAILABLE (\`"${engines.manim}"\`, python: \`"${engines.manimPython}"\`)` : 'UNAVAILABLE'}`,
-    `- \`asset_acquire.py\`: Dynamic SVG icons (Iconify), public images (Wikimedia/URL), **real moving CC/PD videos (\`studio_engine.py acquire videos --query "..." --limit 3 --out-dir ...\`, auto-generates \`videos_preview.jpg\` contact sheet!)**, 8-mood stereo music & 8-kind SFX synthesis.`,
-    `- \`matte --mode parallax\`: Depth-Anything-V2 ONNX 2.5D camera parallax (\`--input <img> --output <mp4> --motion orbit|dolly-in|arc\`).`,
+    `- \`asset_acquire.py\`: Dynamic SVG icons (Iconify), public images (Wikimedia/URL + \`images_preview.jpg\`), **multi-source verified real moving videos (\`studio_engine.py acquire videos --query "..." --limit 3 --out-dir ...\`, Pexels/Pixabay if keyed + Archive.org + relevance-filtered Wikimedia + FFmpeg integrity check + \`videos_preview.jpg\`!)**, 8-mood stereo music & 8-kind SFX synthesis.`,
+    `- \`motion-scene\`: Declarative HyperFrames + GSAP animated flowcharts (camera-following nodes, glowing Bezier connectors & traveling data pulses), inline Iconify SVG icons, comparisons, matrix-explainers & kinetic callouts (\`studio_engine.py motion-scene --spec <scene.json> --output <out.mp4|out.webm>\`).`,
+    `- \`matte --mode parallax\`: Fast Depth-Anything-V2 ONNX 2.5D camera parallax (\`--input <img> --output <mp4> --size 1080x1920 --motion dolly-in|dolly-out|pan-left|pan-right|tilt-up|tilt-down|orbit|arc|dolly-zoom|rack-focus --dof 0.35 --inpaint fast\`).`,
+    `- \`blender_fast_utils.py\`: GPU-friendly Blender 5.3.x EEVEE Next AgX helpers (\`configure_fast_eevee\`, \`animate_camera_orbit\`, \`setup_three_point_lighting\`, \`encode_frames_to_mp4\`) for real multi-frame 3D orbits & dollies on 4 GB GPUs.`,
+    `- \`tts / transcribe\`: Word-emphasis animated captions inside platform safe zones (\`--aspect 9:16 --caption-style viral-pop --emphasis-words "word1,word2"\`).`,
     ``,
     `**IMPORTANT:** Existing Remotion compositions (including \`VerticalReelKinetic\`), templates, and LUTs are **optional building blocks only**. NEVER auto-select \`VerticalReelKinetic\` — design a fresh, topic-matched visual concept, script, duration, and audio bed for this project.`,
     bundleOutPath && fs.existsSync(bundleOutPath) ? `- Full untruncated context bundle saved at: \`${bundleOutPath}\`` : '',
@@ -1257,7 +1278,7 @@ function buildVideoPlannerPrompt({
     `- **ZERO UNNECESSARY AI META-LABELS:** Ban structural/workflow text overlays on video frames ("Founder Story", "Scene 01", "Process 01/03", "Key Features", "Chapter 1", "The Hook", "The Setup", "The Proof", "The Takeaway", "01 / 04"). Let narration, visuals, animation, and scene transitions carry the story.`,
     `- **PERSONAL VOICE & UNIFIED CINEMA (MANDATORY):** When an active personal voice profile is present in \`<video_production_context>\`, plan narration using \`studio_engine.py tts --engine auto\` (which selects that user's enrolled voice with deep, commanding \`cinematic-baritone\` delivery preserving their real identity — NEVER plan generic Kokoro/Edge/SAPI AI voices). Plan one continuous, cohesive visual story tailored to its format (Live-Action/Doc: authentic moving video/B-roll; 2D/3D Animation: lighting/textures/fluid motion, live-action not mandatory; Cartoon/Illustrated: expressive cohesive art direction; Hybrid: seamless blend). NEVER dump random stock footage or repetitive cuts.`,
     `- Choose a **distinct visual language** (for personal life journeys/memories, use living animated **Ghibli-inspired painterly cinema** via \`painterlyMotion.tsx\` or Canvas2D+SVG+GSAP — NOT static image slideshows!), **project-specific palette & typography**, **story-driven duration**, and **dynamic scene structure** (1.5–3s visual pattern interrupts on 9:16 Reels/Shorts; 3.5–6s on 16:9).`,
-    `- **FORMAT-AWARE CONTINUOUS MOTION (NO PHOTO SLIDESHOWS):** Plan real continuous motion for every beat suited to the format — for Live-Action/Doc/Real-World stories, fetch CC/PD moving video clips via \`studio_engine.py acquire videos\` (and inspect \`videos_preview.jpg\`) plus Depth-Anything-V2 2.5D parallax (\`matte --mode parallax\`); for 2D/3D/Cartoon/Illustrated stories, plan rich Blender 3D, Manim, or living Canvas/SVG/GSAP character & environment motion with smooth \`xfade\` transitions. NEVER plan a static image slideshow with captions.`,
+    `- **FORMAT-AWARE CONTINUOUS MOTION (NO PHOTO SLIDESHOWS):** Plan real continuous motion for every beat suited to the format — for Live-Action/Doc/Real-World stories, fetch verified moving video clips via \`studio_engine.py acquire videos\` (and inspect \`videos_preview.jpg\`) plus fast Depth-Anything-V2 2.5D parallax (\`matte --mode parallax --size 1080x1920 --motion dolly-zoom|rack-focus|orbit|arc|tilt-up --dof 0.35 --inpaint fast\`); for concepts, workflows, icons, and data, plan declarative animated flowcharts/comparisons/matrix-explainers via \`studio_engine.py motion-scene\`; for 2D/3D/Cartoon/Illustrated stories, plan real multi-frame Blender 3D camera orbits (\`blender_fast_utils.py\`), Manim, or living Canvas/SVG/GSAP motion with smooth \`xfade\` transitions. Every camera move MUST be motivated by the narration/subject — NEVER apply arbitrary zooms to static images as a substitute for footage or animation.`,
     `- Respect asset roles strictly: \`style_reference\` guides look/feel ONLY (\`embedInFinalVideo: false\`); \`visual_asset\` / \`source_footage_to_edit\` / \`narration_audio\` go into the film.`,
     `Include concise, project-specific sections covering:`,
     `- **SOURCE & CONTEXT SUMMARY:** key verified facts from URLs/docs/attachments (or note if any URL was unreachable)`,
@@ -1298,9 +1319,9 @@ function buildVideoProducerPrompt({
     `3. **Build project-specific visuals — NEVER auto-select \`VerticalReelKinetic\`!** Prefer bespoke HyperFrames HTML/CSS/SVG/Canvas2D/GSAP scenes (\`studio_engine.py render-html\`), custom Remotion compositions (\`studio_engine.py remotion --entry src/projects/<slug>/index.ts\` using \`src/lib/viralMotion.tsx\` or \`src/lib/painterlyMotion.tsx\` living animation primitives), Blender 3D, Manim diagrams, or real FFmpeg footage edits tailored to the story.`,
     `4. **ZERO UNNECESSARY AI META-LABELS:** Never render "Founder Story", "Scene 01", "Process 01/03", "Key Features", "Chapter 1", "The Hook", "The Setup", "The Proof", "The Takeaway", "Editorial Data Brief", "WATCH THIS", "Check Link", or "01 / 04" on video frames. Automated RapidOCR \`ai_meta_label_hygiene\` QA checks every frame.`,
     `5. **PERSONAL VOICE — MANDATORY DEFAULT:** When an active personal voice profile is shown in \`<video_production_context>\`, synthesize ALL narration using \`studio_engine.py tts --mode speak --engine auto\` (automatically uses \`personal:<id>\` with commanding, authoritative \`cinematic-baritone\` gravitas preserving the user's real vocal identity, accent, and pronunciation). Write natural, expressive spoken-cadence scripts with purposeful pauses and emphasis. **NEVER substitute generic Kokoro/Edge/SAPI AI voices when a personal voice profile is enrolled.**`,
-    `6. **UNIFIED FORMAT-AWARE CINEMATIC VISUALS (NO SLIDESHOWS OR GENERIC EDITING):** Every scene must feel like one continuous cohesive visual story matching the narration. For Live-Action/Doc, fetch real CC/PD moving video clips via \`studio_engine.py acquire videos --query "<subject>" --limit 3 --out-dir "${videoCtx?.reserved?.assetsDir || ''}\\videos"\` (inspect \`videos_preview.jpg\` to reject off-topic footage and crop out lab scale bars/watermarks/unwanted borders BEFORE editing!) and use Depth-Anything-V2 2.5D parallax (\`matte --mode parallax\`) for hero stills. For 2D/3D/Cartoon/Illustrated stories, prioritize expressive characters, lighting, textures, depth, and fluid motion in Blender 3D, Manim, or living Canvas/SVG/GSAP (live-action footage is NOT mandatory there). Join scenes with smooth \`xfade\`/match cuts — never dump random stock footage or static slides.`,
-    `   - **Caption & Color Hygiene:** Enforce strictly non-overlapping caption timestamps (\`end <= next_start - 0.02s\`) well inside \`9:16\` safe zones (Top 140px / Bottom 280px / Right 110px) and tag SDR BT.709 color explicitly (\`-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -x264-params colorprim=bt709:transfer=bt709:colormatrix=bt709\`). Save all intermediate downloaded clips & temp renders under \`assets/\` or \`render_tmp/\` inside the Run Output Folder.`,
-    `   - **Execution Discipline (Finish The Render):** Fetch **1–2** focused \`acquire videos\` batches (when live-action/doc fits), inspect \`videos_preview.jpg\` **once**, synthesize **1** narration + caption pass in the active personal voice, then **immediately** write and run a self-contained \`assemble.py\` inside the Run Output Folder to produce the actual final \`.mp4\` at \`${videoCtx?.reserved?.videoPath || ''}\`. Never stop after asset prep — deliver the finished encoded MP4 before summarizing.`,
+    `6. **UNIFIED FORMAT-AWARE CINEMATIC VISUALS (NO SLIDESHOWS OR GENERIC EDITING):** Every scene must feel like one continuous cohesive visual story matching the narration, with **visually motivated camera moves** (dolly, tilt, orbit, arc, dolly-zoom, rack-focus — NEVER arbitrary zooms on flat stills!). If the source video came from an earlier VPS run folder listed under \`Detected Source Run Folder Assets\`, reuse/upgrade its real presenter cuts, VO stems, music, scripts, and assets directly inside your new run folder. For Live-Action/Doc, fetch real verified moving clips via \`studio_engine.py acquire videos --query "<subject>" --limit 3 --out-dir "${videoCtx?.reserved?.assetsDir || ''}\\videos"\` (inspect \`videos_preview.jpg\` to reject off-topic footage!) and use fast Depth-Anything-V2 2.5D parallax (\`studio_engine.py matte --mode parallax --size 1080x1920 --motion dolly-zoom|rack-focus|orbit|arc --dof 0.35 --inpaint fast\`) for hero stills. For processes, architecture, flowcharts, and animated SVG icons, build camera-following motion plates via \`studio_engine.py motion-scene --spec <scene.json> --output <out.mp4>\` (fetching Iconify SVGs via \`acquire icons\`!). For 3D scenes, use \`scripts/blender_fast_utils.py\` (\`configure_fast_eevee\`, \`animate_camera_orbit\`) so real multi-frame orbits render quickly on GTX 1650. Join scenes with smooth \`xfade\`/match cuts — never dump random stock footage or static slides.`,
+    `   - **Caption & Color Hygiene:** Prefer word-emphasis animated captions synced to Whisper timestamps inside \`9:16\` safe zones (\`studio_engine.py transcribe --aspect 9:16 --caption-style viral-pop --emphasis-words "..."\`, strictly non-overlapping \`end <= next_start - 0.02s\`, Top 140px / Bottom 280px / Right 110px) and tag SDR BT.709 color explicitly (\`-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -x264-params colorprim=bt709:transfer=bt709:colormatrix=bt709\`). Save all intermediate downloaded clips & temp renders under \`assets/\` or \`render_tmp/\` inside the Run Output Folder.`,
+    `   - **Execution Discipline (Finish The Render):** Fetch **1–2** focused \`acquire videos\` batches (when live-action/doc fits), inspect \`videos_preview.jpg\` **once**, synthesize **1** narration + caption pass in the active personal voice (using the exact \`videoWorkerPython\` path from above — NEVER bare \`python\`), reuse newly generated \`motion-scene\` \`.mp4\`, \`matte --mode parallax\` \`.mp4\`, and \`transcribe --caption-style viral-pop\` \`.ass\` files directly (do NOT hand-format ASS timestamps!), verify any copied legacy \`.mp4\` plate decodes cleanly before including it, then **immediately** write and run a self-contained \`assemble.py\` inside the Run Output Folder to produce the actual final \`.mp4\` at \`${videoCtx?.reserved?.videoPath || ''}\`. Never stop after asset prep — deliver the finished encoded MP4 before summarizing.`,
     `7. **NEVER overwrite or modify** any original source clip, voice recording, or user attachment. NEVER embed \`style_reference\` assets as video footage.`,
     `8. Honor corroborated facts and exact published-vs-event dates from \`context_bundle.json\`. Do not fabricate numbers or claims.`,
     `9. Report only real verified output details (voice engine used, resolution, duration, FPS, audio, visual craft score, meta-label hygiene, file path).`,
@@ -1343,7 +1364,7 @@ function buildVideoReviewerPrompt({
     contactSheetAttached
       ? `Visual Contact Sheet Inspection: Carefully inspect every frame for: (a) black/blank frames, (b) **static photo slideshows** masquerading as video, (c) **overlapping or clipped captions** and safe-zone violations (Top 140px / Bottom 280px / Right 110px on 9:16), (d) **unintended stock labels, lab scale bars, watermarks, or off-topic clips**, (e) **3D render artifacts** (black rings, blown-out clipping), (f) monotonous repeated card layouts, and (g) genuine creative craft.`
       : '',
-    `Check: (1) output file exists and matches the brief, (2) resolution/duration/FPS match target profile, (3) motionDelta > 0.25 and zero unintended black frames, (4) audio present & healthy (unless silent requested), (5) **Personal Voice enforcement**${videoCtx?.activeVoiceProfile?.modelReady ? ` — ACTIVE personal voice profile \`${videoCtx.activeVoiceProfile.name}\` (\`${videoCtx.activeVoiceProfile.id}\`) MUST have been used; **FLAG \`VERDICT: FIX_REQUIRED\` if the Producer substituted a generic Kokoro/Edge/SAPI AI voice instead of \`personal:${videoCtx.activeVoiceProfile.id}\`!**` : ' — verify narration matches user request (never silently claim generic TTS is a personal voice clone)'}, (6) **unified visual storytelling, format-aware craft & anti-template diversity** (check \`visual_variety\` gate — flag repetitive dark-navy slide decks, static slideshows, random stock dumps, or abrupt disconnected cuts), (7) **AI meta-label hygiene** (check \`ai_meta_label_hygiene\` gate — reject "Founder Story", "Scene 01", "Process 01/03", "Key Features", "Chapter 1", "The Hook", "The Takeaway", "WATCH THIS", etc.), (8) factual & date accuracy against supplied URLs/docs.`,
+    `Check: (1) output file exists and matches the brief, (2) resolution/duration/FPS match target profile, (3) motionDelta > 0.25 and zero unintended black frames, (4) audio present & healthy (unless silent requested), (5) **Personal Voice enforcement**${videoCtx?.activeVoiceProfile?.modelReady ? ` — ACTIVE personal voice profile \`${videoCtx.activeVoiceProfile.name}\` (\`${videoCtx.activeVoiceProfile.id}\`) MUST have been used; **FLAG \`VERDICT: FIX_REQUIRED\` if the Producer substituted a generic Kokoro/Edge/SAPI AI voice instead of \`personal:${videoCtx.activeVoiceProfile.id}\`!**` : ' — verify narration matches user request (never silently claim generic TTS is a personal voice clone)'}, (6) **unified visual storytelling, motivated cinematography & anti-slideshow gate** (inspect \`visual_variety\` gate AND \`motionRichness\` / \`slideshowRisk\`: **FLAG \`VERDICT: FIX_REQUIRED\` if \`slideshowRisk=True\` or the video looks like static images with basic zooms when real footage, 2.5D parallax, animated flowcharts, SVG icons, or 3D camera choreography were requested**), (7) **AI meta-label hygiene** (check \`ai_meta_label_hygiene\` gate — reject "Founder Story", "Scene 01", "Process 01/03", "Key Features", "Chapter 1", "The Hook", "The Takeaway", "WATCH THIS", etc.), (8) factual & date accuracy against supplied URLs/docs.`,
     `If ANY gate failed, meta-labels appeared, visuals are monotonous/generic, or the deliverable misses the brief, end with \`VERDICT: FIX_REQUIRED\` and list exact scene-level creative + technical fixes.`,
     `Otherwise, end with \`VERDICT: PASS\`.`,
     midRunFollowUpBlock,

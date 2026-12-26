@@ -126,4 +126,89 @@ await test('4. run_studio_command enforces video-session gate and blocks chained
   assert.ok(safeValidate.output.length > 20, 'Expected help output');
 });
 
+await test('5. write_file enforces workspace safety and auto-approves outputs/ inside studio sessions', async () => {
+  const vpsDir = 'M:\\VIDEO PRODUCTION STUDIO';
+  const parsed = parseStructuredToolCall(JSON.stringify({
+    name: 'write_file',
+    arguments: { path: 'outputs/_smoke_write_test/hello.json', content: '{"ok":true}' }
+  }));
+  assert.equal(parsed?.ok, true);
+  assert.equal(parsed?.tool, 'write_file');
+
+  const needsApprovalSrc = await executeWorkspaceTool(
+    { ok: true, tool: 'write_file', arguments: { path: 'scripts/should_not_touch.py', content: '# nope' } },
+    { workspaceDir: vpsDir, allowStudioCommands: true, approved: false }
+  );
+  assert.equal(needsApprovalSrc.ok, false);
+  assert.equal(needsApprovalSrc.requiresApproval, true);
+
+  const blockedSecret = await executeWorkspaceTool(
+    { ok: true, tool: 'write_file', arguments: { path: '.env', content: 'SECRET=1' } },
+    { workspaceDir: vpsDir, allowStudioCommands: true, approved: true }
+  );
+  assert.equal(blockedSecret.ok, false);
+
+  const testFile = path.join(vpsDir, 'outputs', '_smoke_write_test', 'hello.json');
+  try {
+    const okOut = await executeWorkspaceTool(parsed, { workspaceDir: vpsDir, allowStudioCommands: true, approved: false });
+    assert.equal(okOut.ok, true, `Expected outputs/ write_file to succeed: ${okOut.error}`);
+    assert.ok(fs.existsSync(testFile), 'Expected file written to disk');
+  } finally {
+    try { fs.rmSync(path.join(vpsDir, 'outputs', '_smoke_write_test'), { recursive: true, force: true }); } catch {}
+  }
+});
+
+await test('6. isSafeCreativeEngineCommand allows safe ffmpeg/ffprobe/motion_scene_builder and blocks chaining or escapes', () => {
+  const { isSafeCreativeEngineCommand } = require(path.join(repoRoot, 'electron', 'permissionPolicy.cjs'));
+  const vpsDir = 'M:\\VIDEO PRODUCTION STUDIO';
+  const pyExe = 'M:\\Free and more usage -AG\\gravity-studio\\.gravity-runtime\\doc-venv\\Scripts\\python.exe';
+
+  assert.equal(
+    isSafeCreativeEngineCommand(`"${pyExe}" "${vpsDir}\\scripts\\motion_scene_builder.py" --help`, vpsDir, { readOnly: false }),
+    true
+  );
+  assert.equal(
+    isSafeCreativeEngineCommand(`"M:\\Tools\\ffmpeg\\bin\\ffprobe.exe" -v error "${vpsDir}\\outputs\\test.mp4"`, vpsDir, { readOnly: true }),
+    true
+  );
+  assert.equal(
+    isSafeCreativeEngineCommand(`"M:\\Tools\\ffmpeg\\bin\\ffmpeg.exe" -y -i "${vpsDir}\\outputs\\in.mp4" -c:v libx264 "${vpsDir}\\outputs\\out.mp4"`, vpsDir, { readOnly: false }),
+    true
+  );
+  assert.equal(
+    isSafeCreativeEngineCommand(`"M:\\Tools\\ffmpeg\\bin\\ffmpeg.exe" -y -i "${vpsDir}\\outputs\\in.mp4" "C:\\Windows\\System32\\bad.mp4"`, vpsDir, { readOnly: false }),
+    false
+  );
+  assert.equal(
+    isSafeCreativeEngineCommand(`"M:\\Tools\\ffmpeg\\bin\\ffmpeg.exe" -y -i "${vpsDir}\\outputs\\in.mp4" "${vpsDir}\\outputs\\out.mp4" && dir`, vpsDir, { readOnly: false }),
+    false
+  );
+  assert.equal(
+    isSafeCreativeEngineCommand(`"M:\\Tools\\ffmpeg\\bin\\ffmpeg.exe" -y -i "${vpsDir}\\outputs\\in.mp4" "${vpsDir}\\outputs\\out.mp4"`, vpsDir, { readOnly: true }),
+    false
+  );
+});
+
+await test('7. classifyVideoInteractionMode treats polish/enhance/actively edit prompts as produce even if intake returned collaborate', () => {
+  const { classifyVideoInteractionMode } = require(path.join(repoRoot, 'electron', 'videoPipeline.cjs'));
+  const polishPrompt =
+    'Polish and professionally enhance the entire attached 9:16 video. I want you to actively edit and improve the video, not simply review it or suggest changes.';
+  assert.equal(
+    classifyVideoInteractionMode({ userPrompt: polishPrompt, intakeResult: { interactionMode: 'collaborate' } }),
+    'produce'
+  );
+  const brainstormPrompt = 'Let us brainstorm ideas for a tech documentary. Do not render yet.';
+  assert.equal(
+    classifyVideoInteractionMode({ userPrompt: brainstormPrompt, intakeResult: { interactionMode: 'collaborate' } }),
+    'collaborate'
+  );
+});
+
+await test('8. opencodeBridge tries auto-starting offline Ollama before returning on cloud timeout', () => {
+  const timeoutIdx = bridgeSrc.indexOf("classifyProviderError(err).category === 'timeout'");
+  assert.ok(timeoutIdx > 0, 'timeout catch branch missing');
+  const slice = bridgeSrc.slice(timeoutIdx, timeoutIdx + 600);
+  assert.ok(slice.includes('maybeAutoStartOfflineOllama'), 'Expected maybeAutoStartOfflineOllama before timeout early return');
+});
+
 console.log(`\nFAILOVER RESILIENCE VERIFICATION: ${passed}/${passed} PASS`);

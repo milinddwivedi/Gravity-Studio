@@ -2391,7 +2391,27 @@ class GravityOrchestrator {
           if (ma.kind === 'video') attachedVideoPaths.push(resolvedPath);
           else if (ma.kind === 'audio') attachedAudioPaths.push(resolvedPath);
         }
-        const attachedVideoPath = attachedVideoPaths[0] || '';
+        let attachedVideoPath = attachedVideoPaths[0] || '';
+        // Auto-inherit latest deliverable video on polish/enhance/re-edit follow-ups inside the same video session
+        if (
+          !attachedVideoPath &&
+          /\b(?:polish|enhance|improve|upgrade|re[- ]?edit|make\s+(?:this|the)\s+video|fix\s+(?:this|the)\s+video|the\s+current\s+output|entire\s+video)\b/i.test(userPrompt)
+        ) {
+          const priorDeliverablePath =
+            connectedRunContext?.videoDeliverables?.[0]?.path ||
+            this.lastCompletedRunBySession.get(sessionID)?.videoDeliverables?.[0]?.path ||
+            '';
+          if (priorDeliverablePath && fs.existsSync(priorDeliverablePath)) {
+            const resolvedPrior = path.resolve(priorDeliverablePath);
+            attachedVideoPath = resolvedPrior;
+            attachedVideoPaths.push(resolvedPrior);
+            attachedMediaPaths.push({
+              path: resolvedPrior,
+              kind: 'video',
+              name: path.basename(resolvedPrior)
+            });
+          }
+        }
 
         runState.workflowKind = 'video';
         runState.executionPattern = videoExecMode;

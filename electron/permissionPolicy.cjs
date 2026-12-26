@@ -230,7 +230,8 @@ function isSafeCreativeEngineCommand(command, projectDir = '', { readOnly = fals
       'asset_acquire.py', 'matte_and_depth.py', 'tts_align.py',
       'audio_master.py', 'color_lut.py', 'delivery_packager.py',
       'media_analyze.py', 'context_intake.py', 'project_state.py',
-      'video_worker.py', 'voice_profile.py'
+      'video_worker.py', 'voice_profile.py', 'motion_scene_builder.py',
+      'blender_fast_utils.py'
     ];
     const allowedStudioScripts = new Set();
     for (const hName of vpsHelperNames) {
@@ -342,6 +343,35 @@ function isSafeCreativeEngineCommand(command, projectDir = '', { readOnly = fals
       if (flag === '--props' && val && (val.endsWith('.json') || /[\\/]/.test(val))) {
         if (!checkIn(val)) return false;
         if (consumedNext) i++;
+      }
+    }
+    return true;
+  }
+
+  // 5. Safe FFprobe (read-only/write) & FFmpeg (write-only, all inputs checkIn, final output checkOut)
+  if (exeBase === 'ffprobe.exe' || exeBase === 'ffprobe') {
+    for (let i = 1; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (!t || t.startsWith('-')) continue;
+      if (path.isAbsolute(t) || /\.(mp4|mov|mkv|webm|avi|wav|mp3|m4a|jpg|jpeg|png|webp|ass|srt|vtt)$/i.test(t) || (/[\\/]/.test(t) && !/^\d+\/\d+$/.test(t))) {
+        if (!checkIn(t)) return false;
+      }
+    }
+    return true;
+  }
+  if (exeBase === 'ffmpeg.exe' || exeBase === 'ffmpeg') {
+    if (readOnly) return false;
+    const outArg = tokens[tokens.length - 1];
+    if (!outArg || outArg.startsWith('-')) return false;
+    const isNullSink = outArg === '-' || /^nul$/i.test(outArg);
+    if (!isNullSink && !checkOut(outArg)) return false;
+    for (let i = 1; i < tokens.length - 1; i++) {
+      if (tokens[i] === '-i' && tokens[i + 1]) {
+        const inp = tokens[i + 1];
+        const prevFmt = (i >= 2 && tokens[i - 2] === '-f') ? String(tokens[i - 1] || '').toLowerCase() : '';
+        if (prevFmt === 'lavfi' || inp === 'pipe:0') { i++; continue; }
+        if (!checkIn(inp)) return false;
+        i++;
       }
     }
     return true;

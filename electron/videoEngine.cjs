@@ -61,8 +61,18 @@ function hasDepthAnythingModel(studioDir = '') {
     ].filter(Boolean);
     for (const dir of candidates) {
       if (!fs.existsSync(dir)) continue;
-      for (const name of fs.readdirSync(dir)) {
-        if (/depth.*anything.*\.onnx$/i.test(name) || /depth_anything/i.test(name) || /^model_quantized\.onnx$/i.test(name)) return true;
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (ent.isFile() && (/depth.*anything.*\.onnx$/i.test(ent.name) || /depth_anything/i.test(ent.name) || /^model_quantized\.onnx$/i.test(ent.name))) {
+          return true;
+        }
+        if (ent.isDirectory() && ent.name.toLowerCase() === 'onnx') {
+          const subDir = path.join(dir, ent.name);
+          for (const subName of fs.readdirSync(subDir)) {
+            if (/depth.*anything.*\.onnx$/i.test(subName) || /depth_anything/i.test(subName) || /^model_quantized\.onnx$/i.test(subName)) {
+              return true;
+            }
+          }
+        }
       }
     }
   } catch {}
@@ -372,7 +382,7 @@ function getInstalledCreativeEngines(projectDir = '', registeredProjectDirs = []
     hasLibvmaf,
     hasRembg,
     hasDepthAnything,
-    hasDepthAnythingModel: hasDepthAnythingModel(),
+    hasDepthAnythingModel: hasDepthAnythingModel(studioDir),
     hasBrands: Boolean(brandsDir),
     brandsDir,
     hasQaProfiles: Boolean(qaProfilesPath),

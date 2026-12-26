@@ -14,7 +14,9 @@ const TOOL_ALIASES = new Map([
   ['search', 'search_files'],
   ['search_files', 'search_files'],
   ['edit', 'edit_file'],
-  ['write', 'edit_file'],
+  ['write', 'write_file'],
+  ['write_file', 'write_file'],
+  ['create_file', 'write_file'],
   ['patch', 'edit_file'],
   ['edit_file', 'edit_file'],
   ['run_project_verification', 'run_project_verification'],
@@ -109,6 +111,7 @@ function parseStructuredToolCall(text) {
     list_files: new Set(['path', 'directory', 'maxResults']),
     search_files: new Set(['query', 'pattern', 'path', 'directory', 'filePattern', 'maxResults']),
     edit_file: new Set(['path', 'filePath', 'file_path', 'oldText', 'old_text', 'oldString', 'old_string', 'newText', 'new_text', 'newString', 'new_string', 'replaceAll', 'replace_all']),
+    write_file: new Set(['path', 'filePath', 'file_path', 'content']),
     run_project_verification: new Set(['check']),
     run_studio_command: new Set(['command'])
   }[tool];
@@ -148,6 +151,12 @@ function parseStructuredToolCall(text) {
     }
     if (normalized.filePattern.length > 80 || normalized.filePattern.includes('..')) {
       return { recognized: true, ok: false, error: 'The file filter is not valid.' };
+    }
+  }
+  if (tool === 'write_file') {
+    normalized.content = typeof args.content === 'string' ? args.content : '';
+    if (normalized.content.length > 100_000) {
+      return { recognized: true, ok: false, error: 'write_file content must be under 100,000 characters.' };
     }
   }
   if (tool === 'edit_file') {
@@ -241,8 +250,15 @@ function resolveWorkspacePath(workspaceDir, requestedPath, allowMissing = false,
     return { root, resolved: actual, relative: path.relative(root, actual), readOnly: targetReadOnly };
   }
   if (!allowMissing) throw new Error(`The project file “${path.relative(root, resolved)}” does not exist.`);
-  const parent = fs.realpathSync(path.dirname(resolved));
-  if (!isInside(root, parent)) throw new Error('That file location resolves outside the open/attached project. The local tool was blocked.');
+  // Walk up to the nearest existing ancestor directory so nested new paths (e.g. outputs/<run>/assemble.py) validate safely without symlink escapes
+  let ancestor = path.dirname(resolved);
+  while (!fs.existsSync(ancestor)) {
+    const up = path.dirname(ancestor);
+    if (up === ancestor) break;
+    ancestor = up;
+  }
+  const realAncestor = fs.realpathSync(ancestor);
+  if (!isInside(root, realAncestor)) throw new Error('That file location resolves outside the open/attached project. The local tool was blocked.');
   return { root, resolved, relative: path.relative(root, resolved), readOnly: targetReadOnly };
 }
 
@@ -356,7 +372,7 @@ async function executeWorkspaceTool(request, { workspaceDir, authorizedWorkspace
           try { child.kill(); } catch {}
           finish({ ok: false, status, output: output.trim(), error });
         };
-        const timer = setTimeout(() => stop('failed', 'Studio command exceeded its 3 minute safety limit.'), 180_000);
+        const timer = setTimeout(() => stop('failed', 'Studio command exceeded its 10 minute safety limit.'), 600_000);
         const cancelPoll = setInterval(() => {
           if (typeof isCancelled === 'function' && isCancelled()) stop('cancelled', 'Stopped by user.');
         }, 250);
@@ -378,10 +394,33 @@ async function executeWorkspaceTool(request, { workspaceDir, authorizedWorkspace
       }
       return await runProjectVerification(check.root, check.script, check.command, { isCancelled });
     }
-    const target = resolveWorkspacePath(workspaceDir, args.path, request.tool === 'edit_file', {
+    const target = resolveWorkspacePath(workspaceDir, args.path, request.tool === 'edit_file' || request.tool === 'write_file', {
       authorizedWorkspaces,
-      isWrite: request.tool === 'edit_file'
+      isWrite: request.tool === 'edit_file' || request.tool === 'write_file'
     });
+    if (request.tool === 'write_file') {
+      const relNorm = String(target.relative || '').replace(/\\/g, '/').toLowerCase();
+      const absNorm = String(target.resolved || '').replace(/\\/g, '/').toLowerCase();
+      const isStudioOutputWrite = Boolean(
+        allowStudioCommands &&
+        (/(?:^|\/)(?:outputs|projects)\//.test(relNorm) || /(?:^|\/)(?:outputs|projects)\//.test(absNorm))
+      );
+      if (!approved && !isStudioOutputWrite) {
+        return {
+          ok: false,
+          requiresApproval: true,
+          tool: request.tool,
+          path: target.relative,
+          preview: {
+            before: fs.existsSync(target.resolved) ? '(existing file)' : '(new file)',
+            after: args.content.slice(0, 300)
+          }
+        };
+      }
+      fs.mkdirSync(path.dirname(target.resolved), { recursive: true });
+      fs.writeFileSync(target.resolved, args.content, 'utf8');
+      return { ok: true, tool: request.tool, path: target.relative, output: `Wrote ${target.relative} (${args.content.length} chars).` };
+    }
     if (request.tool === 'read_file') {
       const stat = fs.statSync(target.resolved);
       if (!stat.isFile() || stat.size > 250_000) throw new Error('This file is too large or is not a regular file.');

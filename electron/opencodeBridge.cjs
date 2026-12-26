@@ -100,7 +100,7 @@ function getModelWaitPolicy(modelRef, requestedTimeoutMs, opts = {}) {
 
   if (model.providerID !== 'ollama') {
     if (opts?.isVideoProduction) {
-      return { maxWaitMs: 25 * 60_000, idleWaitMs: 6 * 60_000, label: '25 minutes' };
+      return { maxWaitMs: 25 * 60_000, idleWaitMs: 3 * 60_000, label: '25 minutes' };
     }
     return { maxWaitMs: 8 * 60_000, idleWaitMs: 4 * 60_000, label: '8 minutes' };
   }
@@ -2001,7 +2001,7 @@ class OpencodeBridge {
             : (isVideoProduction ? 15 * 60_000 : 6 * 60_000);
           const fallbackIdleMs = candidate.providerID === 'ollama'
             ? (size >= 24 ? 12 * 60_000 : 8 * 60_000)
-            : (isVideoProduction ? 5 * 60_000 : 3 * 60_000);
+            : (isVideoProduction ? 150_000 : 120_000);
           waitPolicy.maxWaitMs = Math.min(waitPolicy.maxWaitMs, fallbackMaxMs);
           waitPolicy.idleWaitMs = Math.min(waitPolicy.idleWaitMs, fallbackIdleMs);
           waitPolicy.label = `${Math.ceil(waitPolicy.maxWaitMs / 60_000)} minute fallback window`;
@@ -2032,15 +2032,15 @@ class OpencodeBridge {
             } catch {}
           }
           const effectiveText =
-            candidate.providerID === 'ollama' && String(text || '').length > 16000
-              ? `${String(text).slice(0, 4500)}\n\n...[condensed to fit this local model's context]...\n\n${String(text).slice(-10500)}`
+            candidate.providerID === 'ollama' && String(text || '').length > 28000
+              ? `${String(text).slice(0, 7500)}\n\n...[condensed to fit this local model's context]...\n\n${String(text).slice(-19500)}`
               : text;
           let candidateText = effectiveText;
           if (candidate.providerID === 'ollama') {
             const capability = await inspectOllamaModel(candidate.id);
             if (forceLocalStructuredToolFallback || !capability.available || !capability.nativeToolCalling) {
               const studioHint = isVideoProduction
-                ? '\nFor Video Production Studio runs, you may also request {"name":"run_studio_command","arguments":{"command":"<single allowlisted studio_engine.py command>"}} (no &&, ||, or ;).'
+                ? '\nFor Video Production Studio runs, you may also request {"name":"write_file","arguments":{"path":"outputs/<run>/assemble.py","content":"..."}} (to create scene specs/scripts inside outputs/ or projects/) and {"name":"run_studio_command","arguments":{"command":"<single allowlisted studio_engine.py, qa_inspector.py, ffmpeg, blender, or outputs/*.py command>"}} (no &&, ||, or ;).'
                 : '';
               candidateText = `${LOCAL_STRUCTURED_TOOL_GUIDE}${studioHint}\n\n${effectiveText}`;
             }
@@ -2077,6 +2077,7 @@ class OpencodeBridge {
             emitSessionUpdates,
             isCancelled,
             idleWaitMs: waitPolicy.idleWaitMs,
+            firstTokenTimeoutMs: candidate.providerID === 'ollama' ? 0 : (i === 0 ? 35_000 : 25_000),
             maxWaitLabel: waitPolicy.label,
             isChildSession,
             modelKey: candidateKey,
@@ -2088,7 +2089,7 @@ class OpencodeBridge {
           mergeTurnMetrics(initialResult.metrics);
           let turnResult = initialResult;
           if (candidate.providerID === 'ollama' && !initialResult.error && initialResult.hasOutput) {
-            const MAX_FALLBACK_TOOLS = 8;
+            const MAX_FALLBACK_TOOLS = isVideoProduction ? 24 : 8;
             let fallbackTurns = 0;
             while (fallbackTurns <= MAX_FALLBACK_TOOLS) {
               const fallbackText = extractAssistantText(turnResult.assistant);
@@ -2137,7 +2138,7 @@ class OpencodeBridge {
                 });
                 if (fallback.ok) {
                   completedFallbackActions.set(fingerprint, fallback);
-                  if (fallback.tool === 'edit_file') workspaceRevision += 1;
+                  if (fallback.tool === 'edit_file' || fallback.tool === 'write_file') workspaceRevision += 1;
                 }
               }
               if (!fallback.handled) break;
@@ -2348,6 +2349,10 @@ class OpencodeBridge {
             (!autoFailover || i === orderedCandidates.length - 1) &&
             classifyProviderError(err).category === 'timeout'
           ) {
+            if (autoFailover && i === orderedCandidates.length - 1) {
+              const addedLocal = await maybeAutoStartOfflineOllama(i);
+              if (addedLocal) continue;
+            }
             return {
               ok: false,
               error: err.message || String(err),
