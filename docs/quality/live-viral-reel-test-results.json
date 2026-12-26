@@ -1,0 +1,292 @@
+{
+  "ok": false,
+  "elapsedMs": 259523,
+  "executionPattern": "",
+  "workflowKind": "video",
+  "error": "",
+  "verification": null,
+  "reviewVerdict": "",
+  "reviewSummary": "",
+  "events": [
+    {
+      "tSec": 66,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 70,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 75,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 77,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 93,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 95,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 105,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 108,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 115,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 118,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 119,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 122,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Editing file..."
+    },
+    {
+      "tSec": 124,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 126,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 128,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 147,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 149,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 154,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 158,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 162,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Editing file..."
+    },
+    {
+      "tSec": 163,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 166,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 179,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 183,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 214,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 221,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 223,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 226,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Editing file..."
+    },
+    {
+      "tSec": 227,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 231,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 231,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 241,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 242,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 245,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 251,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Summarizing render output..."
+    },
+    {
+      "tSec": 256,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 258,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Running command..."
+    },
+    {
+      "tSec": 258,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Producing & rendering video locally..."
+    },
+    {
+      "tSec": 259,
+      "stage": "building",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Producing & rendering video locally..."
+    },
+    {
+      "tSec": 260,
+      "stage": "cancelled",
+      "executionPattern": "video_plan_and_produce",
+      "autoRoutedAgent": "video-director",
+      "focusText": "Stopped by user"
+    }
+  ]
+}

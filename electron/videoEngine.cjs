@@ -825,8 +825,16 @@ async function runQuickVideoOp({ op, inputPath = '', outputPath = '', options = 
     return { ...res, outputPath: finalOut, contactSheetPath: fs.existsSync(csOut) ? csOut : '', qa };
   }
   if (op === 'remotion-render') {
-    const comp = options.composition || 'VerticalReelKinetic';
+    const comp = String(options.composition || '').trim();
+    const entry = String(options.entry || '').trim();
+    if (!comp) {
+      return {
+        ok: false,
+        error: 'Missing Remotion composition id (never auto-defaulting to VerticalReelKinetic). Pass options.composition (and optional options.entry for custom TSX).'
+      };
+    }
     const args = ['remotion', '--composition', comp, '--output', finalOut];
+    if (entry) args.push('--entry', entry);
     if (options.music || options.musicPath) args.push('--music', options.music || options.musicPath);
     if (comp === 'ThreeProductShowcase') args.push('--gl', 'angle');
     let tmpProps = '';

@@ -1,6 +1,6 @@
 ---
 name: video-studio
-description: Local multi-engine AI Video Production Studio (18 skills, 11 specialist agents, 27 gravity-tools MCP tools including 16 video_* tools, Remotion/HyperFrames/Blender/Manim/FFmpeg, brand kits, and profile-aware QA).
+description: Autonomous AI-directed local multi-engine Video Production Studio (18 skills, 11 specialist agents, 28 studio_engine subcommands, deep intake/analyze, real photo/icon/music/SFX acquisition, custom Remotion/HyperFrames/Blender/Manim, zero meta-labels, profile-aware QA).
 ---
 
 # Gravity Studio — Video Production Studio Skill
@@ -26,7 +26,7 @@ Prefer `gravity-tools` MCP video tools for structured, workspace-validated execu
 8. `video_scenes` — shot-boundary detection via PySceneDetect.
 9. `video_auto_cut` — automatic dead-air silence removal with optional one-pass polish.
 10. `video_polish` — one-pass footage denoise/grade/sharpen/loudnorm (NVENC with automatic `libx264` CPU fallback).
-11. `video_remotion` — render Remotion 4.0 + GSAP + Three.js compositions (`BenchmarkDocumentary`, `VerticalReelKinetic`, `ThreeProductShowcase --gl angle`, `StudioDocumentary`, `StudioReel`).
+11. `video_remotion` — render Remotion 4.0 + GSAP + Three.js compositions (prefer custom `--entry` TSX using `viralMotion.tsx` or `painterlyMotion.tsx`; NEVER auto-select `VerticalReelKinetic`).
 12. `video_blender` — headless Blender 5.3.1 EEVEE Next / Cycles renders (AgX color management, optional `--export-glb`).
 13. `video_manim` — Manim Community 0.22.1 vector/chart explainers (`BenchmarkManimScene`, zero-LaTeX `Text`, `.gravity-runtime/manim-venv`).
 14. `video_render_html` — render deterministic HTML/CSS/SVG/GSAP scenes via HyperFrames 0.10.70 (Apache-2.0) / `render_html_scene.mjs`.
@@ -37,11 +37,11 @@ Prefer `gravity-tools` MCP video tools for structured, workspace-validated execu
 Use `;` (never `&&` or `||`) and run **one clean command per shell call**:
 - Python venv: `$PY = "M:\Free and more usage -AG\gravity-studio\.gravity-runtime\doc-venv\Scripts\python.exe"`
 - Manim/OTIO venv: `$MANIM_PY = "M:\Free and more usage -AG\gravity-studio\.gravity-runtime\manim-venv\Scripts\python.exe"`
-- Subcommands on `scripts/studio_engine.py`: `brief`, `probe`, `scenes`, `auto-cut`, `polish`, `edit`, `render`, `remotion`, `blender`, `manim`, `render-html`, `tts`, `transcribe`, `mix-audio`, `matte`, `grade`, `color-lut`, `qa`, `otio-export`, `export-platform`, `deliver`, `rebuild-catalog`, `validate`.
-- Modular pipeline scripts: `scripts/qa_inspector.py` (`--profile`), `scripts/audio_master.py`, `scripts/tts_align.py`, `scripts/matte_and_depth.py` (MIT `rembg` + Apache-2.0 Depth-Anything-V2; zero GPL Python imports), `scripts/color_lut.py`, `scripts/delivery_packager.py`, `scripts/render_html_scene.mjs`.
+- Subcommands on `scripts/studio_engine.py` (28): `intake` (`--deep-media --verify-news`), `analyze`, `project`, `acquire` (`icons|images|music|sfx`), `brief`, `probe`, `scenes`, `auto-cut`, `polish`, `edit`, `render`, `remotion` (`--entry`), `blender`, `manim`, `render-html`, `tts`, `transcribe`, `mix-audio`, `matte`, `grade`, `color-lut`, `qa`, `otio-export`, `export-platform`, `deliver`, `rebuild-catalog`, `validate`.
+- Modular pipeline scripts: `scripts/context_intake.py`, `scripts/media_analyze.py`, `scripts/asset_acquire.py`, `scripts/qa_inspector.py` (`--profile` + RapidOCR `ai_meta_label_hygiene`), `scripts/audio_master.py`, `scripts/tts_align.py`, `scripts/matte_and_depth.py` (MIT `rembg` + Apache-2.0 Depth-Anything-V2; zero GPL Python imports), `scripts/color_lut.py`, `scripts/delivery_packager.py`, `scripts/render_html_scene.mjs`.
 
 ## Safety & Mandatory QA Gate
 1. **Strict Workspace Boundary:** Never read, run scripts from, or write outputs outside authorized workspace roots (active project, linked VPS directory, or staged attachments/outputs). Never overwrite original user source footage.
 2. **Spec-First Execution:** Write JSON specs/props inside the authorized output directory first, then execute one clean MCP call or CLI command.
-3. **Mandatory Profile-Aware QA:** Every rendered or edited video MUST pass `scripts/qa_inspector.py --input <out.mp4> --profile <profile> --report <out-qa.json> --contact-sheet <out-cs.jpg>` (or `video_qa` MCP). Pass `--profile silent-plate` / `--allow-silent` only for intentionally silent 3D/Manim plates.
+3. **Mandatory Profile-Aware QA & Zero Meta-Labels:** Never render unnecessary AI/meta labels (`Founder Story`, `Scene 01`, `Process 01/03`, `Key Features`, `Chapter 1`, `The Hook`, `The Takeaway`, `WATCH THIS`). Every rendered or edited video MUST pass `scripts/qa_inspector.py --input <out.mp4> --profile <profile> --report <out-qa.json> --contact-sheet <out-cs.jpg>` (or `video_qa` MCP), including RapidOCR `ai_meta_label_hygiene`. Pass `--profile silent-plate` / `--allow-silent` only for intentionally silent 3D/Manim plates.
 4. **Visual + Metric Verification:** Inspect the generated contact sheet visually for safe-zone clipping, black/frozen frames, or framing defects, and report only real verified probe/QA metrics (`gates`, resolution, FPS, duration, LUFS/dBTP, VMAF when reference provided). Fix and re-render if any gate fails.
