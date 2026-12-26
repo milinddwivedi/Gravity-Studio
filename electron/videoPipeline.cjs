@@ -703,6 +703,9 @@ async function prepareVideoProductionContext({
     : activeVoiceProfile
       ? `- **Active Personal Voice Profile:** \`${activeVoiceProfile.name}\` (\`id=${activeVoiceProfile.id}\`, delivery=\`${activeVoiceProfile.delivery}\`) — NOTE: voice clone model weights not ready yet; download via \`studio_engine.py voice download-model\` before substituting any generic AI voice.`
       : `- **Personal Voice Profile:** None enrolled yet for this user. Do NOT invent a hardcoded person's voice; ask/offer enrollment in Video Studio → Personal Voice Profile when narration is needed.`;
+  const personalCharacterLine = activeVoiceProfile?.characterReady
+    ? `- **Active Personal Character & Visual Identity Benchmark:** Sheet=\`${activeVoiceProfile.characterSheetPath}\`, Profile=\`${activeVoiceProfile.characterProfilePath}\` — ${activeVoiceProfile.characterSummary || 'Preserve the active user facial features, expressions, mannerisms, and screen presence whenever depicting them on screen or as a character.'}`
+    : '';
 
   const lines = [
     `<video_production_context>`,
@@ -715,6 +718,7 @@ async function prepareVideoProductionContext({
     `3. **Format-Aware Cinematic Visual Production:** Live-Action/Doc -> authentic moving video/B-roll/archival; 2D/3D Animation -> character design, lighting, textures, fluid motion (live-action not mandatory); Cartoon/Illustrated -> cohesive art direction & expressive fluid motion; Hybrid -> blended seamlessly.`,
     `4. **Avoid Generic Editing:** No random stock dumps, unrelated images, static slides, repetitive patterns, or abrupt transitions.`,
     personalVoiceLine,
+    personalCharacterLine,
     `**Available Local Studio Toolbox (choose only what serves THIS story):**`,
     `- FFmpeg: ${engines.ffmpeg || 'UNAVAILABLE'}`,
     `- \`studio_engine.py\` (intake / project / acquire / probe / scenes / auto-cut / polish / edit / render-html / remotion --entry / blender / manim / tts / transcribe / mix-audio / matte / grade / qa): ${engines.studioEngineScript ? `AVAILABLE (\`"${engines.videoWorkerPython}" "${engines.studioEngineScript}"\`)` : 'UNAVAILABLE'}`,

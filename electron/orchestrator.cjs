@@ -1531,8 +1531,10 @@ class GravityOrchestrator {
     additionalWorkspaces = [],
     connectedRunContext = null,
     isQueuedCarryover = false,
+    isUserRetry = false,
     timeoutMs = null
   }) {
+    const retryMeta = isUserRetry ? { isUserRetry: true, isInternalTurn: true } : {};
     const runId = `run-${Date.now()}`;
     const earlyRunState = {
       runId,
@@ -2102,6 +2104,7 @@ class GravityOrchestrator {
           isCancelled: () => runState.cancelled,
           onModelChange: ({ model: activeM }) => { if (activeM) modelsUsedSet.add(activeM); },
           metadata: {
+            ...retryMeta,
             displayPrompt: visibleUserPrompt,
             agentId: 'requirements-coach',
             agentName: 'Requirements Coach (/grill)',
@@ -2261,6 +2264,7 @@ class GravityOrchestrator {
               steps
             ),
           metadata: {
+            ...retryMeta,
             displayPrompt: visibleUserPrompt,
             agentId: readAgentId,
             agentName: readAgentName,
@@ -2489,6 +2493,7 @@ class GravityOrchestrator {
             ...bridgePolicyOpts,
             isCancelled: () => runState.cancelled,
             metadata: {
+              ...retryMeta,
               displayPrompt: visibleUserPrompt,
               agentId: effectiveAgent?.id,
               agentName: 'Video Creative Director',
@@ -2898,6 +2903,7 @@ class GravityOrchestrator {
             }
           },
           metadata: {
+            ...retryMeta,
             displayPrompt: visibleUserPrompt,
             agentId: effectiveAgent?.id,
             agentName: videoAgentName,
@@ -3447,6 +3453,7 @@ class GravityOrchestrator {
             }
           },
           metadata: {
+            ...retryMeta,
             displayPrompt: visibleUserPrompt,
             agentId: resolvedAgent?.id,
             agentName: resolvedAgent?.name,
@@ -4249,6 +4256,7 @@ class GravityOrchestrator {
           }
         },
         metadata: {
+          ...retryMeta,
           displayPrompt: visibleUserPrompt,
           agentId: resolvedAgent?.id,
           agentName: resolvedAgent?.name,

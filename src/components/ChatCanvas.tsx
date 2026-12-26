@@ -147,7 +147,7 @@ interface ChatCanvasProps {
   onRespondPlanApproval: (approved: boolean, feedback?: string, action?: 'approve' | 'revise' | 'cancel') => void;
   isBusy: boolean;
   failoverBanner: string | null;
-  onSend: (text: string, overrideModelKey?: string, displayPromptOverride?: string) => void;
+  onSend: (text: string, overrideModelKey?: string, displayPromptOverride?: string, options?: { isRetry?: boolean }) => void;
   onInterrupt: () => void;
   quickPrompts: QuickPrompt[];
   skills: SkillItem[];
@@ -3156,7 +3156,9 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                           if (lastUser) {
                             onSend(
                               lastUser.metadata?.displayPrompt || lastUser.text || '',
-                              typeof pickedLocalKey === 'string' ? pickedLocalKey : undefined
+                              typeof pickedLocalKey === 'string' ? pickedLocalKey : undefined,
+                              undefined,
+                              { isRetry: true }
                             );
                           }
                         }}
@@ -3186,7 +3188,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       className="m3-chip"
                       style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
                       disabled={isBusy || !retryErrorPrompt}
-                      onClick={() => retryErrorPrompt && onSend(retryErrorPrompt, failedModelKey)}
+                      onClick={() => retryErrorPrompt && onSend(retryErrorPrompt, failedModelKey, undefined, { isRetry: true })}
                     >
                       <RotateCcw size={11} /> Retry same model
                     </button>
@@ -3310,7 +3312,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                       onOpenFile={onOpenFileInRightPanel}
                       onOpenImage={onOpenImageInRightPanel}
                       onOpenReview={onOpenReviewInRightPanel}
-                      onRetry={attachOrch && lastUserIndex >= 0 ? () => onSend(extractCleanUserDisplay(visibleMessages[lastUserIndex])) : undefined}
+                      onRetry={attachOrch && lastUserIndex >= 0 ? () => onSend(extractCleanUserDisplay(visibleMessages[lastUserIndex]), undefined, undefined, { isRetry: true }) : undefined}
                       onSwitchModel={onOpenModelPicker}
                       onOpenVideoStudio={onOpenVideoStudio}
                       onHelpTest={attachOrch && changedFileCount > 0 ? () => onSend('Help me test the changes you just made step by step.') : undefined}
@@ -3765,7 +3767,7 @@ export const ChatCanvas: React.FC<ChatCanvasProps> = ({
                         .slice(0, msgIdx)
                         .reverse()
                         .find((m) => m.type === 'user');
-                      if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '');
+                      if (lastUser) onSend(lastUser.metadata?.displayPrompt || lastUser.text || '', undefined, undefined, { isRetry: true });
                     }}
                   >
                     <RotateCcw size={12} />

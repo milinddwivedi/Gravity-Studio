@@ -1019,10 +1019,20 @@ class OpencodeBridge {
   }
 
   async getMessages(sessionID) {
-    const res = await this.request(
-      'GET',
-      `/api/session/${encodeURIComponent(sessionID)}/message?limit=200&order=asc`
-    );
+    const sid = encodeURIComponent(sessionID);
+    try {
+      const res = await this.request('GET', `/api/session/${sid}/message?limit=1000&order=desc`);
+      if (Array.isArray(res?.data)) {
+        return [...res.data].reverse();
+      }
+    } catch {}
+    try {
+      const res = await this.request('GET', `/api/session/${sid}/message?limit=1000&order=asc`);
+      if (Array.isArray(res?.data)) {
+        return res.data;
+      }
+    } catch {}
+    const res = await this.request('GET', `/api/session/${sid}/message?limit=200&order=asc`);
     return res?.data || [];
   }
 

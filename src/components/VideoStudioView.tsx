@@ -1784,6 +1784,15 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                       <span style={{ fontSize: 11.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
                         {vp.isDefault && <Star size={11} color="var(--md-sys-color-primary)" fill="var(--md-sys-color-primary)" />}
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{vp.name}</span>
+                        {vp.characterReady && (
+                          <span
+                            className="ag-stage-mini-pill"
+                            style={{ fontSize: 9, padding: '1px 5px', background: 'rgba(59, 130, 246, 0.14)', color: 'var(--md-sys-color-primary)' }}
+                            title={vp.characterSummary || 'Visual character benchmark sheet available'}
+                          >
+                            Character Ref
+                          </span>
+                        )}
                       </span>
                       <span style={{ fontSize: 9.5, opacity: 0.72, whiteSpace: 'nowrap' }}>{vp.delivery || 'cinematic-baritone'}</span>
                     </div>

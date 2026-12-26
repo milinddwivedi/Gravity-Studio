@@ -384,6 +384,7 @@ export interface SessionMessage {
     failoverAttempt?: number;
     localToolContinuation?: boolean;
     isInternalTurn?: boolean;
+    isUserRetry?: boolean;
     internalRole?: 'planner' | 'replan' | 'fix';
     error?: any;
   };
@@ -892,6 +893,10 @@ export interface VoiceProfileMeta {
   referenceReady?: boolean;
   isDefault?: boolean;
   modelReady?: boolean;
+  characterReady?: boolean;
+  characterProfilePath?: string;
+  characterSheetPath?: string;
+  characterSummary?: string;
   createdAt?: string;
 }
 

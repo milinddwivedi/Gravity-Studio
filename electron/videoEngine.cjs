@@ -164,6 +164,12 @@ function getActiveVoiceProfileSummary(studioDir = '') {
       if (!fs.existsSync(pf) || !fs.existsSync(emb)) return null;
       try {
         const meta = JSON.parse(fs.readFileSync(pf, 'utf8'));
+        const charPath = path.join(pdir, 'character_profile.json');
+        const charSheet = path.join(pdir, 'character', 'character_sheet.jpg');
+        let charMeta = null;
+        if (fs.existsSync(charPath)) {
+          try { charMeta = JSON.parse(fs.readFileSync(charPath, 'utf8')); } catch {}
+        }
         return {
           id: String(meta.id || pid),
           name: String(meta.name || pid),
@@ -173,7 +179,11 @@ function getActiveVoiceProfileSummary(studioDir = '') {
           sourceName: String(meta.sourceName || ''),
           referenceWav: fs.existsSync(path.join(pdir, 'reference.wav')) ? path.join(pdir, 'reference.wav') : '',
           embeddingReady: true,
-          modelReady: hasPersonalVoiceModel(studioDir)
+          modelReady: hasPersonalVoiceModel(studioDir),
+          characterReady: Boolean(charMeta && fs.existsSync(charSheet)),
+          characterProfilePath: charMeta ? charPath : '',
+          characterSheetPath: fs.existsSync(charSheet) ? charSheet : '',
+          characterSummary: String(charMeta?.summary || meta.characterSummary || '')
         };
       } catch {
         return null;
@@ -1106,6 +1116,9 @@ function enrollVoiceProfile({
   }
   if (delivery) args.push('--delivery', String(delivery).trim());
   if (setDefault !== false) args.push('--set-default');
+  if (/\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(String(inputPath || ''))) {
+    args.push('--extract-character');
+  }
   return runVoiceProfileCli(args, { studioDir, jobId, onProgress, timeoutMs: 300000 });
 }
 

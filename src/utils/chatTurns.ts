@@ -56,7 +56,8 @@ export function isInternalHiddenMessage(msg: SessionMessage): boolean {
   if (
     msg.metadata?.isFailoverRetry ||
     msg.metadata?.localToolContinuation ||
-    msg.metadata?.isInternalTurn
+    msg.metadata?.isInternalTurn ||
+    msg.metadata?.isUserRetry
   ) {
     return true;
   }
@@ -218,20 +219,55 @@ function promptsMatchSameTurn(plannerMsg: SessionMessage, visibleUserMsg: Sessio
   return a === b || a.endsWith(b) || b.endsWith(a);
 }
 
+function isAssistantTurnUnfinished(assistantMsgs: RenderMessage[]): boolean {
+  if (assistantMsgs.length === 0) return true;
+  const isBrokenOrErr = (m: RenderMessage) =>
+    Boolean(m._groupedErrors?.length || m.error || m.metadata?.error || isErrorOnlyAssistant(m) || isBrokenDisclosureOnly(m));
+  if (assistantMsgs.every(isBrokenOrErr)) return true;
+  const last = assistantMsgs[assistantMsgs.length - 1];
+  if (isBrokenOrErr(last)) return true;
+  const parts = Array.isArray(last.content) ? last.content : [];
+  let lastToolIdx = -1;
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i]?.type === 'tool') lastToolIdx = i;
+  }
+  if (lastToolIdx >= 0) {
+    const hasFinalTextAfterTools = parts
+      .slice(lastToolIdx + 1)
+      .some((p) => p?.type === 'text' && !p.intermediate && String(p.text || '').trim().length > 0);
+    if (!hasFinalTextAfterTools) return true;
+  }
+  return false;
+}
+
+function findLastVisibleUser(list: SessionMessage[]): { index: number; msg: SessionMessage } | null {
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i];
+    if (m.type === 'user' && !isInternalHiddenMessage(m)) {
+      return { index: i, msg: m };
+    }
+  }
+  return null;
+}
+
 /**
  * Reorders in-session two-phase Planner turns so the user's visible message always
  * sits above the Planner's assistant reply (both live during Stage 1 and after
- * Stage 2 appends the visible Builder/Producer user turn).
+ * Stage 2 appends the visible Builder/Producer user turn), ignoring non-chat
+ * OpenCode rows (idle, model-switched, synthetic, compaction).
  */
 export function normalizePlannerTurnOrder(raw: SessionMessage[]): SessionMessage[] {
+  const chatOnly = (Array.isArray(raw) ? raw : []).filter(
+    (m) => m && (m.type === 'user' || m.type === 'assistant')
+  );
   const out: SessionMessage[] = [];
 
-  for (let i = 0; i < raw.length; i++) {
-    const m = raw[i];
+  for (let i = 0; i < chatOnly.length; i++) {
+    const m = chatOnly[i];
     if (m.type === 'user' && isInternalHiddenMessage(m) && m.metadata?.internalRole === 'planner') {
       let k = i + 1;
-      while (k < raw.length) {
-        const cur = raw[k];
+      while (k < chatOnly.length) {
+        const cur = chatOnly[k];
         if (cur.type === 'assistant') {
           k++;
           continue;
@@ -239,7 +275,10 @@ export function normalizePlannerTurnOrder(raw: SessionMessage[]): SessionMessage
         if (
           cur.type === 'user' &&
           isInternalHiddenMessage(cur) &&
-          (cur.metadata?.internalRole === 'planner' || cur.metadata?.internalRole === 'replan')
+          (cur.metadata?.internalRole === 'planner' ||
+            cur.metadata?.internalRole === 'replan' ||
+            cur.metadata?.isFailoverRetry ||
+            cur.metadata?.isUserRetry)
         ) {
           k++;
           continue;
@@ -247,25 +286,41 @@ export function normalizePlannerTurnOrder(raw: SessionMessage[]): SessionMessage
         break;
       }
 
-      const plannerBlock = raw.slice(i, k);
-      const next = raw[k];
-      const prevOut = out[out.length - 1];
-      const hasPrevVisibleUser = Boolean(prevOut && prevOut.type === 'user' && !isInternalHiddenMessage(prevOut));
+      const plannerBlock = chatOnly.slice(i, k);
+      const next = chatOnly[k];
+      const lastVis = findLastVisibleUser(out);
+      const sameUnfinishedTurn = Boolean(
+        lastVis &&
+          promptsMatchSameTurn(lastVis.msg, m) &&
+          isAssistantTurnUnfinished(out.slice(lastVis.index + 1).filter((x) => x.type === 'assistant') as RenderMessage[])
+      );
 
       // Case A: Trailing visible user message belongs to this same turn
       if (next && next.type === 'user' && !isInternalHiddenMessage(next) && promptsMatchSameTurn(m, next)) {
-        if (hasPrevVisibleUser && promptsMatchSameTurn(prevOut, next)) {
-          out[out.length - 1] = next;
+        if (sameUnfinishedTurn) {
+          out.push(...plannerBlock);
+          out.push({
+            ...next,
+            metadata: { ...(next.metadata || {}), isUserRetry: true, isInternalTurn: true }
+          });
+        } else if (lastVis && lastVis.index === out.length - 1 && promptsMatchSameTurn(lastVis.msg, next)) {
+          out[lastVis.index] = next;
+          out.push(...plannerBlock);
         } else {
           out.push(next);
+          out.push(...plannerBlock);
         }
-        out.push(...plannerBlock);
         i = k;
         continue;
       }
 
       // Case B: No matching trailing visible user message (live Stage 1 or interrupted/different next turn)
-      if (!hasPrevVisibleUser) {
+      const shouldSynthesize =
+        !m.metadata?.isFailoverRetry &&
+        !m.metadata?.isUserRetry &&
+        !sameUnfinishedTurn &&
+        !(lastVis && lastVis.index === out.length - 1 && promptsMatchSameTurn(lastVis.msg, m));
+      if (shouldSynthesize) {
         const cleanPrompt = extractCleanUserDisplay(m);
         if (cleanPrompt) {
           out.push({
@@ -289,15 +344,16 @@ export function normalizePlannerTurnOrder(raw: SessionMessage[]): SessionMessage
 }
 
 /**
- * Collapses internal retry/continuation messages, deduplicates consecutive identical
- * user messages, groups consecutive error-only assistant messages, and merges
- * consecutive normal assistant steps (read -> edit -> bash -> final reply) inside
- * the SAME user turn into ONE cohesive collapsible Antigravity/Codex turn.
+ * Collapses internal retry/continuation messages, deduplicates consecutive or
+ * unfinished-turn identical user retries, groups consecutive error-only assistant
+ * messages, and merges consecutive normal assistant steps (read -> edit -> bash -> final reply)
+ * inside the SAME user turn into ONE cohesive collapsible Antigravity/Codex turn.
  */
 export function groupConversationTurns(raw: SessionMessage[]): RenderMessage[] {
   const normalized = normalizePlannerTurnOrder(raw);
   const result: RenderMessage[] = [];
   let pendingInternalRole: 'planner' | 'replan' | 'fix' | null = null;
+  let lastVisibleUserIdx = -1;
 
   for (let i = 0; i < normalized.length; i++) {
     const m = normalized[i];
@@ -311,15 +367,24 @@ export function groupConversationTurns(raw: SessionMessage[]): RenderMessage[] {
       }
       pendingInternalRole = null;
       const clean = extractCleanUserDisplay(m);
-      const prev = result[result.length - 1];
-      if (prev && prev.type === 'user') {
-        const prevClean = extractCleanUserDisplay(prev);
-        if (clean === prevClean) {
-          prev._collapsedRetries = (prev._collapsedRetries || 1) + 1;
-          continue;
+      if (lastVisibleUserIdx >= 0) {
+        const prevUser = result[lastVisibleUserIdx];
+        const prevClean = extractCleanUserDisplay(prevUser);
+        if (clean && clean === prevClean) {
+          const isAdjacent = lastVisibleUserIdx === result.length - 1;
+          const unfinishedBetween =
+            !isAdjacent &&
+            isAssistantTurnUnfinished(
+              result.slice(lastVisibleUserIdx + 1).filter((x) => x.type === 'assistant')
+            );
+          if (isAdjacent || unfinishedBetween) {
+            prevUser._collapsedRetries = (prevUser._collapsedRetries || 1) + 1;
+            continue;
+          }
         }
       }
       result.push({ ...m });
+      lastVisibleUserIdx = result.length - 1;
       continue;
     }
 

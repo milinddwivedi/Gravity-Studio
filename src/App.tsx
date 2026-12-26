@@ -21,7 +21,7 @@ import {
   resolveThemeMode,
   syncWindowTitleBarOverlay
 } from './utils/appearanceTheme';
-import { isInternalHiddenMessage } from './utils/chatTurns';
+import { extractCleanUserDisplay, isInternalHiddenMessage } from './utils/chatTurns';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SkillsView } from './components/SkillsView';
 import { TerminalDrawer } from './components/TerminalDrawer';
@@ -2472,7 +2472,7 @@ export default function App() {
     rawText: string,
     overrideModelKey?: string,
     displayPromptOverride?: string,
-    options?: { attachmentsOverride?: ChatAttachment[]; connectedRunContext?: any }
+    options?: { attachmentsOverride?: ChatAttachment[]; connectedRunContext?: any; isRetry?: boolean }
   ) => {
     const isQuickTurn = activeWorkspaceModeRef.current === 'quick';
     const turnDir = isQuickTurn ? quickChatsDirRef.current : activeProject?.path;
@@ -2616,6 +2616,15 @@ export default function App() {
       .map((a) => ({ uri: (a.dataUrl || a.previewDataUrl) as string, name: a.name }));
 
     const visiblePrompt = (displayPromptOverride && displayPromptOverride.trim()) || cleanPrompt;
+    const isDuplicateRetry = Boolean(
+      options?.isRetry &&
+        (() => {
+          const lastVis = [...messages]
+            .reverse()
+            .find((m) => m.type === 'user' && !isInternalHiddenMessage(m));
+          return Boolean(lastVis && extractCleanUserDisplay(lastVis) === visiblePrompt);
+        })()
+    );
     const optimisticMsg: SessionMessage = {
       id: 'temp-' + Date.now(),
       type: 'user',
@@ -2624,7 +2633,8 @@ export default function App() {
       metadata: {
         displayPrompt: visiblePrompt,
         screenshotPreview: previewShot,
-        ...(attsSnapshot.length > 0 ? { attachments: attsSnapshot } : {})
+        ...(attsSnapshot.length > 0 ? { attachments: attsSnapshot } : {}),
+        ...(options?.isRetry ? { isUserRetry: true, isInternalTurn: true } : {})
       }
     };
 
@@ -2654,19 +2664,21 @@ export default function App() {
     if (!options?.attachmentsOverride) {
       setPendingAttachments([]);
     }
-    if (activeSessionId) {
-      pendingOptimisticRef.current = {
-        sessionID: activeSessionId,
-        msg: optimisticMsg,
-        prevUserCount,
-        prevServerLen
-      };
+    if (!isDuplicateRetry) {
+      if (activeSessionId) {
+        pendingOptimisticRef.current = {
+          sessionID: activeSessionId,
+          msg: optimisticMsg,
+          prevUserCount,
+          prevServerLen
+        };
+      }
+      setMessages((prev) => {
+        const next = [...prev, optimisticMsg];
+        lastMsgSigRef.current = msgSignature(next);
+        return next;
+      });
     }
-    setMessages((prev) => {
-      const next = [...prev, optimisticMsg];
-      lastMsgSigRef.current = msgSignature(next);
-      return next;
-    });
 
     let autoModelReason = '';
     let autoRoleModels: Record<string, string> | null = null;
@@ -2730,14 +2742,16 @@ export default function App() {
         return next;
       });
 
-      pendingOptimisticRef.current = { sessionID: sessionId, msg: optimisticMsg, prevUserCount, prevServerLen };
-      if (activeSessionIdRef.current === sessionId || !activeSessionIdRef.current) {
-        setMessages((prev) => {
-          if (prev.some((m) => m.id === optimisticMsg.id)) return prev;
-          const next = [...prev, optimisticMsg];
-          lastMsgSigRef.current = msgSignature(next);
-          return next;
-        });
+      if (!isDuplicateRetry) {
+        pendingOptimisticRef.current = { sessionID: sessionId, msg: optimisticMsg, prevUserCount, prevServerLen };
+        if (activeSessionIdRef.current === sessionId || !activeSessionIdRef.current) {
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === optimisticMsg.id)) return prev;
+            const next = [...prev, optimisticMsg];
+            lastMsgSigRef.current = msgSignature(next);
+            return next;
+          });
+        }
       }
 
       const projOverrides = studioState?.settings.projectSettingsById?.[targetProjectId] || {};
@@ -2808,6 +2822,7 @@ export default function App() {
         autoModelReason,
         networkPreference: effectiveNetworkPref,
         allowPaidModels: geminiVault?.activeTier === 'paid',
+        isUserRetry: Boolean(options?.isRetry),
         ...(options?.connectedRunContext ? { connectedRunContext: options.connectedRunContext } : {})
       });
 
@@ -4101,7 +4116,7 @@ export default function App() {
                     });
                   }
                   setFailoverBanner(null);
-                  handleSend(promptText, cloudPick.key);
+                  handleSend(promptText, cloudPick.key, undefined, { isRetry: true });
                 }
               }}
               onInterrupt={handleInterrupt}
